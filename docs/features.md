@@ -35,7 +35,7 @@ cover it but nobody has tried it by hand. A feature counts as done only when thi
 | Screen awareness: route, record on screen, component state | v1 | Built (#9, #21) | Yes (#26: shown in the panel) | scoops | kit |
 | Screens map and navigation buttons | v1 | Built (#3, #21) | Yes (#25: filters kept) | scoops | kit |
 | Chat panel: streaming, markdown, attachments, stop | v1 | Built (#5, #17, #18) | Yes (#26: Stop now stops the server) | none of ours has all of these | assistant-ui |
-| Suggestions above the box: follow-ups to the last reply, and chips for the screen and its record using real names | v1 | Built (#9) | Yes (#26: follow the page mid-chat) | scoops, fixed starters in an empty chat only | kit |
+| Suggestions above the box: follow-ups to the last reply, and chips for the screen and its record using real names | v1 | Built (#9, fixed #78: a reload that continues a remembered conversation no longer drops the screen's chips) | Yes (#26: follow the page mid-chat; #78: reproduced in Scoops on Catalog after a reload, fix covered by a test) | scoops, fixed starters in an empty chat only | kit |
 | Voice input and image reading | v1 | Built (#17) | Pictures yes; voice needs a real microphone | scoops | kit, Vercel AI SDK |
 | Threads and message history | v1 | Built (#4, #13) | Yes | parityai, scobly | kit tables |
 | One rule for what history the model sees, including earlier tool results | v1 | Built (#7, #21) | Tests only | new | kit |

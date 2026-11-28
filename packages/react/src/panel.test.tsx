@@ -749,6 +749,22 @@ describe('chat UI the SDK owns', () => {
     expect(localStorage.getItem('shop.chat')).toBeNull()
   })
 
+  it("still shows the screen's chips after a reload continues a remembered conversation", async () => {
+    const s = server([say('First.')], true, {}, { suggestions: ({ after }) => ({ suggestions: after ? [] : ['Who owes money?'] }) })
+    const view = render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} rememberThread="shop.chat"><AssistantPanel /></AssistantProvider>)
+    await ask('one')
+    await screen.findByText('First.')
+    view.unmount()
+    // The chips answer after the conversation has loaded (a slow request): they must still show.
+    const slow = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/suggestions')) await new Promise((r) => setTimeout(r, 80))
+      return s.fetch(input, init)
+    }) as typeof fetch
+    render(<AssistantProvider endpoint="/api/assistant" fetch={slow} rememberThread="shop.chat"><AssistantPanel /></AssistantProvider>)
+    expect(await screen.findByText('First.')).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'Who owes money?' })).toBeTruthy()
+  })
+
   it('leaves the screen out when the user presses × on the page chip', async () => {
     const s = server([say('ok')])
     render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><Screen path="/orders/142" id="142" /><AssistantPanel /></AssistantProvider>)
