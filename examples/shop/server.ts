@@ -280,6 +280,21 @@ const teovo = createAssistant({
       },
     }),
   ]),
+  // Tick lists: "which of these paid?" shows the unpaid orders with tick boxes; the ticked ones become one card.
+  picks: {
+    settle_orders: {
+      description: 'mark the orders the user ticks as paid in full', key: 'no', label: 'Prepare payments',
+      handle: (nos) => {
+        const list = nos.map((no) => order(Number(no))).filter((o) => due(o) > 0)
+        if (!list.length) throw new Error('None of those orders has money due.')
+        return {
+          kind: 'settle_orders', title: `Mark ${list.length} ${list.length === 1 ? 'order' : 'orders'} paid in full`, payload: { nos: list.map((o) => o.no) },
+          fields: [{ key: 'paid', label: 'Paid', format: 'money' as const }],
+          items: list.map((o) => ({ label: `#${o.no} ${customerOf(o).name}`, before: { paid: paid(o) }, after: { paid: o.total } })),
+        }
+      },
+    },
+  },
   forms: {
     expense: {
       fields: ['amount', 'vendor', 'category', 'date', 'method'],

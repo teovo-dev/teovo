@@ -12,7 +12,7 @@ import { makeUntrusted, UNTRUSTED_RULE } from './untrusted.js'
 
 import { makeRedactor, type RedactOptions } from './redact.js'
 import { alertWatch, type AlertRules } from './alerts.js'
-import { checkForm, formHandler, formsText, missingFields, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type TeovoView } from './views.js'
+import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
 import { checkFormats, DEFAULT_FORMATS, formatsText, todayText, type Formats } from './formats.js'
@@ -116,6 +116,11 @@ export interface AssistantConfig<DB = unknown> {
   views?: readonly TeovoView[]
   /** Turn a submitted form into a card, keyed by the form's submit.kind. A form whose kind isn't here can't be shown. */
   forms?: Record<string, FormHandler<DB> | FormSpec<DB>>
+  /**
+   * Tick lists: the model shows a table with `pick: { kind }`, the person ticks rows, and `handle` turns the ticked
+   * records' ids into one card (mark several orders paid, remind several customers). Needs `views`. See PickSpec.
+   */
+  picks?: Record<string, PickSpec<DB>>
   /** Hide fields and patterns (phones, emails, UPI ids, card numbers) from the model and the run log. See redact.ts. */
   redact?: RedactOptions
   /** Roles that may read and change their tenant's settings (GET/PUT …/settings). Default ['owner', 'admin']. */
@@ -698,7 +703,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // every message (the time, the screen).
     // Screens this person's role may open: the others are never mentioned, and open_screen refuses them.
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
-    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(config.forms ?? {})}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}\n\n${UNTRUSTED_RULE}`
+    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(config.forms ?? {})}${picksText(config.picks ?? {})}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${rc.older.text}` : ''
     const system = `${shared}${tenantPart}${olderText}${todayText(formats, config.now?.() ?? new Date())}${screenText(page, shownSummary, fence)}`
@@ -836,6 +841,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 if (!spec) throw new Error(`There is no form for "${kind}". Use one of: ${Object.keys(config.forms ?? {}).join(', ') || 'none'}.`)
                 const missing = missingFields(spec, data as FormData)
                 if (missing) throw new Error(missing)
+              }
+              const pick = v.name === 'table' ? (data as { pick?: { kind: string }; rows: Record<string, unknown>[] }) : undefined
+              if (pick?.pick) {
+                const spec = config.picks?.[pick.pick.kind]
+                if (!spec) throw new Error(`There is no tick list for "${pick.pick.kind}". Use one of: ${Object.keys(config.picks ?? {}).join(', ') || 'none'}, or show the table without pick.`)
+                if (pick.rows.some((r) => typeof r[spec.key] !== 'string' && typeof r[spec.key] !== 'number')) throw new Error(`Every row of a "${pick.pick.kind}" tick list needs its "${spec.key}".`)
+                // The button's words are the app's, not the model's.
+                pick.pick = { kind: pick.pick.kind, ...(spec.label ? { label: spec.label } : {}) } as { kind: string }
               }
               shown = true
               writer.write({ type: 'data-view', id: toolCallId, data: { view: v.name, data } })
@@ -1504,10 +1517,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const messages = await storage.listMessages(thread.id)
     const message = messages.find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'data-view' && 'id' in p && p.id === viewId))
     const part = message?.parts.find((p) => p.type === 'data-view' && 'id' in p && p.id === viewId) as { id: string; data: { view: string; data: FormData; submitted?: string } } | undefined
-    if (!message || !part || part.data.view !== 'form') return json(404, { error: 'That form was not found.' })
+    const picked = part?.data.view === 'table' && (part.data.data as unknown as { pick?: unknown }).pick
+    if (!message || !part || (part.data.view !== 'form' && !picked)) return json(404, { error: 'That form was not found.' })
     if (part.data.submitted) return json(409, { error: 'This form was already sent.' })
     let body: { values?: unknown }
     try { body = (await req.json()) as { values?: unknown } } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    if (picked) return submitPick(req, identity, thread.id, message, part as never, body.values)
     const checked = checkForm(part.data.data, body.values)
     if ('error' in checked) return json(400, { error: checked.error })
     const spec = config.forms?.[part.data.data.submit.kind]
@@ -1531,6 +1546,36 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       ? [{ type: 'data-view', id: part.id, data: { ...part.data, submitted: card.id, values: checked.values } }, { type: 'data-card', id: card.id, data: publicCard(card) }]
       : [p]))
     await storage.saveMessages(thread.id, [{ ...message, parts }])
+    return json(200, { card: publicCard(card), messageId: message.id })
+  }
+
+  /** A tick list sent: the ticked rows' ids (only ids the table showed) become one card, right under the table. */
+  async function submitPick(req: Request, identity: Identity, threadId: string, message: UIMessage,
+    part: { id: string; data: { view: string; data: { pick: { kind: string }; rows: Record<string, unknown>[] } } }, values: unknown): Promise<Response> {
+    const { storage } = config
+    const spec = config.picks?.[part.data.data.pick.kind]
+    if (!spec) return json(501, { error: 'This app can’t take this list yet.' })
+    // The panel sends the ticked rows' places in the table; the ids are read from the table as it was saved.
+    const rows = part.data.data.rows
+    const raw = (values as { rows?: unknown } | null)?.rows
+    if (!Array.isArray(raw) || !raw.length) return json(400, { error: 'Tick at least one row.' })
+    const at = [...new Set(raw)]
+    if (at.some((i) => !Number.isInteger(i) || (i as number) < 0 || (i as number) >= rows.length)) return json(400, { error: 'Only rows from the list can be ticked.' })
+    if (at.length > (spec.max ?? 50)) return json(400, { error: `Tick at most ${spec.max ?? 50} rows.` })
+    const picked = [...new Set((at as number[]).sort((a, b) => a - b).map((i) => rows[i]![spec.key] as string | number))]
+    const ctx: ToolContext<DB> = { identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)) }
+    let proposal: Proposal
+    try { proposal = await spec.handle(picked, ctx) } catch (e) { return json(422, { error: e instanceof Error ? e.message : String(e) }) }
+    const runId = (message.metadata as { runId?: string } | undefined)?.runId ?? crypto.randomUUID()
+    const recordVersion = await recordVersionOf(proposal, ctx)
+    const card: StoredCard = { ...proposal, id: await stableId(`${threadId}:${part.id}`), threadId, runId, status: 'shown', ...(recordVersion !== undefined ? { recordVersion } : {}) }
+    await storage.saveCard(card)
+    await logEvent(card, 'proposed', identity)
+    config.on?.card?.(card)
+    const parts: UIMessage['parts'] = message.parts.flatMap((p): UIMessage['parts'] => (p === (part as unknown)
+      ? [{ type: 'data-view', id: part.id, data: { ...part.data, submitted: card.id, values: { rows: (at as number[]).sort((a, b) => a - b) } } }, { type: 'data-card', id: card.id, data: publicCard(card) }]
+      : [p]))
+    await storage.saveMessages(threadId, [{ ...message, parts }])
     return json(200, { card: publicCard(card), messageId: message.id })
   }
 

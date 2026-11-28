@@ -90,14 +90,14 @@
 .tv-edit-note { margin: 0; font-size: 0.75em; color: var(--tv-muted); text-align: right; }
 
 /* ---------- Buttons ---------- */
-.tv-btn, .tv-card-buttons button, .tv-form button[type='submit'], .tv-choices-options button, .tv-action, .tv-card-done button {
+.tv-btn, .tv-card-buttons button, .tv-form button[type='submit'], .tv-pick-bar button, .tv-choices-options button, .tv-action, .tv-card-done button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 0 14px;
   border-radius: 10px; border: 1px solid var(--tv-border); background: var(--tv-bg); font-weight: 500; font-size: 0.9375em;
   transition: background 0.15s, border-color 0.15s;
 }
 .tv-card-buttons button:hover:not(:disabled), .tv-choices-options button:hover:not(:disabled), .tv-action:hover, .tv-card-done button:hover { background: var(--tv-subtle); }
-.tv-card-buttons button:first-child, .tv-form button[type='submit'] { background: var(--tv-accent); color: var(--tv-accent-text); border-color: transparent; }
-.tv-card-buttons button:first-child:hover:not(:disabled), .tv-form button[type='submit']:hover:not(:disabled) { filter: brightness(1.08); background: var(--tv-accent); }
+.tv-card-buttons button:first-child, .tv-form button[type='submit'], .tv-pick-bar button { background: var(--tv-accent); color: var(--tv-accent-text); border-color: transparent; }
+.tv-card-buttons button:first-child:hover:not(:disabled), .tv-form button[type='submit']:hover:not(:disabled), .tv-pick-bar button:hover:not(:disabled) { filter: brightness(1.08); background: var(--tv-accent); }
 .tv-action { align-self: flex-start; color: var(--tv-accent); }
 .tv-card-done button { min-height: 28px; padding: 0 10px; font-size: 0.875em; }
 
@@ -145,7 +145,12 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-chart-s3 .tv-chart-line { stroke: var(--tv-chart-3); }
 .tv-chart-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8em; color: var(--tv-muted); }
 .tv-chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
-.tv-chart .tv-table { border: 0; padding: 0; box-shadow: none; }
+.tv-chart .tv-table .tv-pick { width: 1%; padding-right: 0; }
+.tv-table .tv-pick input { width: 16px; height: 16px; accent-color: var(--tv-accent); cursor: pointer; }
+.tv-table tr[aria-selected="true"] td { background: var(--tv-user-bg); }
+.tv-pick-bar { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 12px; }
+.tv-pick-bar button { align-self: flex-start; }
+.tv-table { border: 0; padding: 0; box-shadow: none; }
 .tv-table {
   overflow-x: auto; padding: 0;
   /* Scroll shadows: a soft edge appears on whichever side has more columns, so a wide table shows it scrolls. */
