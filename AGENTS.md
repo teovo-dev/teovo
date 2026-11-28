@@ -136,6 +136,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Done-checks (rules a reply must pass before the user sees it) | `checks: [noClaimedChanges, defineCheck({ name, check })]`, `checkRetries` | Nothing: the panel gets only the reply that passed |
 | Questions the app's read tools don't cover (a guarded query) | `tools: [queryTool({ tables: { name: { description, columns, rows \| from, scope } }, sql? })]`: the model fills in a checked query, never SQL | Nothing needed |
 | Answers from the app's own help | `tools: [helpTool({ docs: [{ title, text (Markdown), path?, roles? }], embeddings? })]` | Nothing: the help page shows as a link under the answer |
+| Tick several rows, get one card (mark these paid) | `picks: { kind: { description, key, handle: (ids, ctx) => proposal, label? } }` with `views` | Nothing: the table gets tick boxes |
 | Dates and money | `formats: { locale, currency, timeZone }` | Applied automatically |
 | Cheap model for simple questions | `route: (ctx) => models \| undefined` | Nothing needed |
 | Alerts when the backup model takes over or replies fail | `alerts: { send: postAlert(webhookUrl) }` (or your own `send`) | Nothing needed |

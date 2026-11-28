@@ -543,6 +543,28 @@ describe('AssistantPanel', () => {
     expect(screen.queryByRole('img', { name: /Sales this week/ })).toBeNull()
   })
 
+  it('a tick list: ticked rows (even after sorting) become one card under the table, and the list locks', async () => {
+    const rows = [{ no: 4, name: 'Riya', due: 250 }, { no: 7, name: 'Kabir', due: 600 }, { no: 9, name: 'Asha', due: 100 }]
+    let got: unknown
+    const s = server([call('show_table', { title: 'Unpaid', columns: [{ key: 'name', label: 'Customer' }, { key: 'due', label: 'Due' }], rows, pick: { kind: 'mark_paid', label: 'Done, all paid' } }), say('Tick the ones that paid.')], true, {}, {
+      views: builtinViews,
+      picks: { mark_paid: { description: 'mark orders paid', key: 'no', label: 'Mark paid', handle: (ids) => { got = ids; return { kind: 'mark_paid', title: `Mark ${ids.length} orders paid`, payload: { ids } } } } },
+    })
+    mount({ fetch: s.fetch })
+    await ask('mark some paid')
+    await screen.findByText('Riya')
+    const button = screen.getByRole('button', { name: 'Mark paid' })
+    expect((button as HTMLButtonElement).disabled).toBe(true)
+    await userEvent.click(screen.getByRole('button', { name: 'Due' }))   // sorted: Asha, Riya, Kabir
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Tick Asha' }))
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Tick Kabir' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Mark paid (2)' }))
+    await screen.findByText('Mark 2 orders paid')
+    expect(got).toEqual([7, 9])
+    expect(screen.getByText('Sent')).toBeTruthy()
+    expect((screen.getByRole('checkbox', { name: 'Tick Riya' }) as HTMLInputElement).disabled).toBe(true)
+  })
+
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
     const { chartView } = await import('@teovo/server')
     expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: '₹4,200' }] }).success).toBe(false)

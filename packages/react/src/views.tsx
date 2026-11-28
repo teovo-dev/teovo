@@ -3,7 +3,7 @@ import type { Formats, TeovoMessage } from './types.js'
 
 type Cell = string | number | boolean | null
 
-export interface ViewPart<D = any> { id: string; view: string; data: D; submitted?: string; values?: Record<string, Cell> }
+export interface ViewPart<D = any> { id: string; view: string; data: D; submitted?: string; values?: Record<string, Cell | number[]> }
 
 /** What a view component gets. `ask` sends text as the user's next message; `submit` sends a form. */
 export interface ViewProps<D = any> {
@@ -11,7 +11,7 @@ export interface ViewProps<D = any> {
   /** False once the conversation has moved on past this reply (e.g. a choice was already made). */
   current: boolean
   ask: (text: string) => void
-  submit: (values: Record<string, Cell>) => Promise<void>
+  submit: (values: Record<string, Cell | number[]>) => Promise<void>
   /** The tenant's formats for this reply, when the server sent them. */
   formats?: Formats
 }
@@ -47,27 +47,72 @@ function Choices({ part, current, ask }: ViewProps<{ question: string; options: 
   )
 }
 
-function Table({ part, formats }: ViewProps<{ title?: string; columns: { key: string; label: string; format?: CellFormat }[]; rows: Record<string, Cell>[] }>) {
+interface TableData { title?: string; columns: { key: string; label: string; format?: CellFormat }[]; rows: Record<string, Cell>[]; pick?: { kind: string; label?: string } }
+
+function Table({ part, formats, submit }: ViewProps<TableData>) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
+  // Rows keep their place in the table as sent (`at`), which is what a tick list reports back.
   const rows = useMemo(() => {
-    if (!sort) return part.data.rows
-    return [...part.data.rows].sort((a, b) => {
-      const x = a[sort.key], y = b[sort.key]
+    const all = part.data.rows.map((r, at) => ({ r, at }))
+    if (!sort) return all
+    return all.sort((a, b) => {
+      const x = a.r[sort.key], y = b.r[sort.key]
       const c = typeof x === 'number' && typeof y === 'number' ? x - y : String(x ?? '').localeCompare(String(y ?? ''))
       return c * sort.dir
     })
   }, [part.data.rows, sort])
+  const pick = part.data.pick
+  const sent = Boolean(part.submitted)
+  const [ticked, setTicked] = useState<Set<number>>(() => new Set(Array.isArray(part.values?.rows) ? part.values.rows : []))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string>()
+  const first = part.data.columns[0]!
+  const toggle = (at: number) => setTicked((t) => { const n = new Set(t); if (n.has(at)) n.delete(at); else n.add(at); return n })
+  const all = ticked.size === part.data.rows.length
+  async function send() {
+    setBusy(true)
+    setError(undefined)
+    try { await submit({ rows: [...ticked].sort((a, b) => a - b) }) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
   return (
     <div className="tv-view tv-table">
       {part.data.title ? <div className="tv-view-title">{part.data.title}</div> : null}
       <table>
-        <thead><tr>{part.data.columns.map((c) => (
-          <th key={c.key} scope="col" aria-sort={sort?.key === c.key ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}>
-            <button type="button" onClick={() => setSort((s) => ({ key: c.key, dir: s?.key === c.key && s.dir === 1 ? -1 : 1 }))}>{c.label}</button>
-          </th>
-        ))}</tr></thead>
-        <tbody>{rows.map((r, i) => <tr key={i}>{part.data.columns.map((c) => <td key={c.key} data-format={c.format}>{formatValue(r[c.key], c.format, formats)}</td>)}</tr>)}</tbody>
+        <thead><tr>
+          {pick ? (
+            <th scope="col" className="tv-pick">
+              <input type="checkbox" aria-label="Tick all" checked={all} disabled={sent}
+                onChange={() => setTicked(all ? new Set() : new Set(part.data.rows.map((_, i) => i)))} />
+            </th>
+          ) : null}
+          {part.data.columns.map((c) => (
+            <th key={c.key} scope="col" aria-sort={sort?.key === c.key ? (sort.dir === 1 ? 'ascending' : 'descending') : undefined}>
+              <button type="button" onClick={() => setSort((s) => ({ key: c.key, dir: s?.key === c.key && s.dir === 1 ? -1 : 1 }))}>{c.label}</button>
+            </th>
+          ))}
+        </tr></thead>
+        <tbody>{rows.map(({ r, at }) => (
+          <tr key={at} aria-selected={pick ? ticked.has(at) : undefined}>
+            {pick ? (
+              <td className="tv-pick">
+                <input type="checkbox" aria-label={`Tick ${formatValue(r[first.key], first.format, formats)}`} checked={ticked.has(at)} disabled={sent} onChange={() => toggle(at)} />
+              </td>
+            ) : null}
+            {part.data.columns.map((c) => <td key={c.key} data-format={c.format}>{formatValue(r[c.key], c.format, formats)}</td>)}
+          </tr>
+        ))}</tbody>
       </table>
+      {pick ? (
+        <div className="tv-pick-bar">
+          {error ? <div className="tv-error" role="alert">{error}</div> : null}
+          {sent ? <div className="tv-card-done">Sent</div> : (
+            // Like a form's, the button only prepares a card: the change waits for Confirm.
+            <button type="button" disabled={busy || !ticked.size} onClick={() => void send()}>
+              {`${pick.label?.trim() || 'Continue'}${ticked.size ? ` (${ticked.size})` : ''}`}
+            </button>
+          )}
+        </div>
+      ) : null}
     </div>
   )
 }

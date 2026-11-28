@@ -28,11 +28,14 @@ export const choicesView = defineView({
 
 export const tableView = defineView({
   name: 'table',
-  description: 'Show rows the user may want to scan or sort, e.g. unpaid orders. Use the keys of each row as column keys. Give money columns format "money" with plain numbers, and dates as YYYY-MM-DD with format "date".',
+  description: 'Show rows the user may want to scan or sort, e.g. unpaid orders. Use the keys of each row as column keys. Give money columns format "money" with plain numbers, and dates as YYYY-MM-DD with format "date". ' +
+    'When the user wants to do one thing to several of the rows (mark these paid, remind these customers), add `pick` with one of the app\'s pick kinds: they tick the rows and get one card.',
   data: z.object({
     title: z.string().max(120).optional(),
     columns: z.array(z.object({ key: z.string(), label: z.string().max(40), format: z.enum(['text', 'number', 'money', 'date']).optional() })).min(1).max(8),
     rows: z.array(z.record(z.string(), cell)).max(50),
+    /** Tick boxes on the rows; the ticked ones become one card through the app's pick of this kind. */
+    pick: z.object({ kind: z.string() }).optional(),
   }),
 })
 
@@ -93,6 +96,34 @@ export interface FormSpec<DB = any> {
 }
 
 export const formHandler = <DB>(f: FormHandler<DB> | FormSpec<DB>): FormHandler<DB> => (typeof f === 'function' ? f : f.handle)
+
+/**
+ * A tick list: the model shows a table with `pick: { kind }`, the person ticks rows, and the ticked rows' ids become
+ * one card. The handler gets only the ids (the values of `key` in the ticked rows) and reads the records itself, so
+ * nothing the model wrote in the table goes into the change.
+ */
+export interface PickSpec<DB = any> {
+  /** What it does, shown to the model, e.g. 'mark several orders as paid'. */
+  description: string
+  /** The row field that names each record, e.g. 'no' for orders. Every row must have it. */
+  key: string
+  /** Make the card for the ticked records. Throw an Error with a sentence to refuse (e.g. one is already paid). */
+  handle: (ids: (string | number)[], ctx: ToolContext<DB>) => Promise<Proposal> | Proposal
+  /** The most rows one card takes. Default 50. */
+  max?: number
+  /**
+   * The button under the list, e.g. 'Prepare payments'. Written by the app, never by the model, and it should not say
+   * the change is done: pressing it only prepares a card. Default 'Continue'.
+   */
+  label?: string
+}
+
+/** What the model is told about the tick lists it may show. */
+export function picksText(picks: Record<string, PickSpec>): string {
+  const list = Object.entries(picks)
+  if (!list.length) return ''
+  return `\n\nTick lists: to let the user pick several rows for one change, call show_table with pick: { kind } and give every row its key field. Kinds: ${list.map(([k, p]) => `${k} (${p.description}; key "${p.key}")`).join('; ')}.`
+}
 
 /** Sentence for the model when a form misses a required field, else null. */
 export function missingFields(f: FormHandler | FormSpec, form: { fields: { name: string }[] }): string | null {
