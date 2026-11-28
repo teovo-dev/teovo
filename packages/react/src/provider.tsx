@@ -140,6 +140,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const page = useRef<Page | undefined>(undefined)
   const [pageKey, setPageKey] = useState('')
   const [suggestions, setSuggestions] = useState<Suggestions>({ suggestions: [] })
+  /** Counts what set the chips last, so a late answer to an older request can't replace newer ones. */
+  const chipsFor = useRef(0)
   const latest = useRef(props)
   latest.current = props
   // The tenant's notice (accepted per exact wording, remembered in this browser) and whether pictures are allowed.
@@ -189,7 +191,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const chat = useChat<TeovoMessage>({
     transport,
     onData: (part) => {
-      if (part.type === 'data-suggestions') setSuggestions(part.data as Suggestions)
+      if (part.type === 'data-suggestions') { chipsFor.current++; setSuggestions(part.data as Suggestions) }
       if ((part as { type: string }).type === 'data-resumed') readAgain.current = true
     },
     onFinish: () => {
@@ -207,7 +209,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
     // Not when a conversation merely starts: the reply brings its own follow-ups.
     if (!empty && shownFor.current === pageKey) return
     shownFor.current = pageKey
-    let live = true
+    // An answer counts unless something newer took its place: another screen's request, a sent message or a reply's
+    // follow-ups. Not when a remembered conversation loads meanwhile (a reload): that used to drop the chips.
+    const asked = ++chipsFor.current
     void (async () => {
       const p = latest.current
       const q = new URLSearchParams()
@@ -218,10 +222,10 @@ export function AssistantProvider(props: AssistantProviderProps) {
       try {
         const h = typeof p.headers === 'function' ? await p.headers() : (p.headers ?? {})
         const res = await (p.fetch ?? fetch)(`${p.endpoint.replace(/\/$/, '')}/suggestions?${q}`, { headers: h })
-        if (res.ok && live) setSuggestions((await res.json()) as Suggestions)
+        const body = res.ok ? (await res.json()) as Suggestions : null
+        if (body && asked === chipsFor.current) setSuggestions(body)
       } catch { /* chips are a nicety; the panel works without them */ }
     })()
-    return () => { live = false }
   }, [empty, pageKey, props.endpoint])
 
   const request = useCallback(async (path: string, init: RequestInit = {}) => {
@@ -304,7 +308,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
     const best = [...all.values()].sort((a, b) => Number(a.fallback) - Number(b.fallback) || b.seq - a.seq)[0]
     setPage(best?.page)
   }, [setPage])
-  const clearSuggestions = useCallback(() => setSuggestions({ suggestions: [] }), [])
+  const clearSuggestions = useCallback(() => { chipsFor.current++; setSuggestions({ suggestions: [] }) }, [])
 
   useEffect(() => {
     let live = true
