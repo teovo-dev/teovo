@@ -517,6 +517,28 @@ describe('AssistantPanel', () => {
     expect(names()).toEqual(['Asha', 'Bina', 'Chand'])
   })
 
+  it('draws a chart with values on hover and a legend, and shows it as a table on request', async () => {
+    const rows = [{ day: '2026-11-23', sales: 4200, orders: 7 }, { day: '2026-11-24', sales: 0, orders: 0 }, { day: '2026-11-25', sales: 6100, orders: 9 }]
+    const s = server([call('show_chart', { title: 'Sales this week', type: 'bar', x: { key: 'day', label: 'Day', format: 'date' }, series: [{ key: 'sales', label: 'Sales', format: 'money' }, { key: 'orders', label: 'Orders' }], rows }), say('Tuesday was best.')], true, {}, {
+      views: builtinViews, formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' },
+    })
+    mount({ fetch: s.fetch })
+    await ask('sales this week?')
+    const chart = await screen.findByRole('img', { name: 'Sales this week: Sales, Orders by Day, 3 points' })
+    expect(chart.querySelectorAll('rect')).toHaveLength(6)
+    expect(Array.from(chart.querySelectorAll('title')).map((t) => t.textContent)).toContain('25 Nov · Sales: ₹6,100.00')
+    expect(screen.getByText('Orders')).toBeTruthy()   // legend
+    await userEvent.click(screen.getByRole('button', { name: 'Show as table' }))
+    expect(screen.getByText('₹4,200.00')).toBeTruthy()
+    expect(screen.queryByRole('img', { name: /Sales this week/ })).toBeNull()
+  })
+
+  it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
+    const { chartView } = await import('@teovo/server')
+    expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: '₹4,200' }] }).success).toBe(false)
+    expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: 4200 }, { d: 'Tue', v: null }] }).success).toBe(true)
+  })
+
   it('sends a corrected form and shows the card it became, right under it', async () => {
     const form = { title: 'New expense', submit: { kind: 'expense' }, fields: [
       { name: 'amount', label: 'Amount', type: 'number', value: 450, required: true }, { name: 'vendor', label: 'Vendor', value: 'Milk depot' }] }

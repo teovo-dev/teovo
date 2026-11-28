@@ -129,6 +129,23 @@
 .tv-card-untrusted { font-size: 0.875em; color: var(--tv-muted); border-left: 3px solid #d97706; padding-left: 8px; }
 
 .tv-choices-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.tv-chart { --tv-chart-1: var(--tv-accent); --tv-chart-2: #0f9d8a; --tv-chart-3: #8a63d2; }
+.tv-chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tv-chart-switch { background: none; border: 0; padding: 0; font: inherit; font-size: 0.8em; color: var(--tv-muted); cursor: pointer; text-decoration: underline; }
+.tv-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.tv-chart-grid { stroke: var(--tv-border); stroke-width: 0.5; }
+.tv-chart-zero { stroke: var(--tv-muted); stroke-width: 0.75; }
+.tv-chart-tick { font-size: 9px; fill: var(--tv-muted); }
+.tv-chart-line { stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+rect.tv-chart-s1, .tv-chart-s1 circle, i.tv-chart-s1 { fill: var(--tv-chart-1); background: var(--tv-chart-1); }
+rect.tv-chart-s2, .tv-chart-s2 circle, i.tv-chart-s2 { fill: var(--tv-chart-2); background: var(--tv-chart-2); }
+rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); background: var(--tv-chart-3); }
+.tv-chart-s1 .tv-chart-line { stroke: var(--tv-chart-1); }
+.tv-chart-s2 .tv-chart-line { stroke: var(--tv-chart-2); }
+.tv-chart-s3 .tv-chart-line { stroke: var(--tv-chart-3); }
+.tv-chart-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 0.8em; color: var(--tv-muted); }
+.tv-chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.tv-chart .tv-table { border: 0; padding: 0; box-shadow: none; }
 .tv-table {
   overflow-x: auto; padding: 0;
   /* Scroll shadows: a soft edge appears on whichever side has more columns, so a wide table shows it scrolls. */

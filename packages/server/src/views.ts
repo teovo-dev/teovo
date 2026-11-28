@@ -58,8 +58,24 @@ export const formView = defineView({
   }),
 })
 
-/** The four views every app gets: `views: builtinViews`, or add your own with `[...builtinViews, myView]`. */
-export const builtinViews: readonly TeovoView[] = [choicesView, tableView, recordView, formView]
+export const chartView = defineView({
+  name: 'chart',
+  description: 'Show how numbers change over time or compare across a few things, e.g. sales per day this week (line) or sales per product (bar). ' +
+    'One row per point, in order; `x` is the row key for the labels (dates as YYYY-MM-DD with format "date"); `series` are the number keys, at most 3, ' +
+    'money with format "money" and plain numbers. Use a table instead when the user needs exact values for many rows.',
+  data: z.object({
+    title: z.string().max(120).optional(),
+    type: z.enum(['bar', 'line']),
+    x: z.object({ key: z.string(), label: z.string().max(40).optional(), format: z.enum(['text', 'date']).optional() }),
+    series: z.array(z.object({ key: z.string(), label: z.string().max(40), format: z.enum(['number', 'money']).optional() })).min(1).max(3),
+    rows: z.array(z.record(z.string(), cell)).min(1).max(60),
+  }).refine((d) => d.rows.every((r) => d.series.every((s) => r[s.key] === null || r[s.key] === undefined || typeof r[s.key] === 'number')), {
+    message: 'Every series value must be a plain number (or null)',
+  }),
+})
+
+/** The views every app gets: `views: builtinViews`, or add your own with `[...builtinViews, myView]`. */
+export const builtinViews: readonly TeovoView[] = [choicesView, tableView, recordView, formView, chartView]
 
 /** Turns a submitted form into the card the user confirms. Keyed by the form's `submit.kind`. Throw to refuse with a sentence. */
 export type FormHandler<DB = any> = (values: Record<string, string | number | null>, ctx: ToolContext<DB>) => Promise<Proposal> | Proposal
@@ -95,11 +111,11 @@ export function formsText(forms: Record<string, FormHandler | FormSpec>): string
 }
 
 /** How the model should use views; added to the prompt when views are on. */
-export const VIEWS_RULE = 'When you show a view (a table, record, form or choices), the user sees it: do not repeat its contents in your text, ' +
+export const VIEWS_RULE = 'When you show a view (a table, record, chart, form or choices), the user sees it: do not repeat its contents in your text, ' +
   'add at most one short, complete sentence (never a heading or a line ending in a colon). Do not show a view of a change you proposed; the card already shows it. ' +
   'After show_choices, stop and wait for the user to pick. ' +
   'What a tool returns is seen only by you: the user sees data only when you show it. When the answer is a list of rows, ' +
-  'call show_table; for one item (an order, a customer), call show_record. Never write "here are", "below" or "the list" without having shown a view in this reply. ' +
+  'call show_table; for one item (an order, a customer), call show_record; for a trend or a comparison the user wants to see at a glance, call show_chart. Never write "here are", "below" or "the list" without having shown a view in this reply. ' +
   'Leave out values shown as [hidden]: they were kept from you on purpose.'
 
 export type FormData = z.infer<typeof formView.data>

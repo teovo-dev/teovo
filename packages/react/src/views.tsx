@@ -120,8 +120,102 @@ function Form({ part, submit }: ViewProps<{ title: string; fields: FormField[]; 
   )
 }
 
-/** The panel's own drawing of the four built-in views. Pass `views` to AssistantPanel to replace or add to them. */
-export const defaultViews: Record<string, ViewComponent> = { choices: Choices, table: Table, record: Record, form: Form }
+interface ChartData {
+  title?: string; type: 'bar' | 'line'
+  x: { key: string; label?: string; format?: 'text' | 'date' }
+  series: { key: string; label: string; format?: 'number' | 'money' }[]
+  rows: Record<string, Cell>[]
+}
+
+/** A short number for an axis: ₹1.2K, 3.4M. */
+function compact(v: number, format: 'number' | 'money' | undefined, f: Formats | undefined): string {
+  try {
+    return new Intl.NumberFormat(f?.locale, { notation: 'compact', maximumFractionDigits: 1, ...(format === 'money' ? { style: 'currency', currency: f?.currency ?? 'USD' } : {}) }).format(v)
+  } catch { return String(v) }
+}
+
+/** Round axis steps (1, 2, 5 × 10ⁿ) from the lowest value (or 0) to the highest. */
+function ticks(lo: number, hi: number, count = 4): number[] {
+  if (lo === hi) hi = lo + 1
+  const raw = (hi - lo) / count
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  const step = ([1, 2, 5, 10].find((m) => m * mag >= raw) ?? 10) * mag
+  const out: number[] = []
+  for (let v = Math.floor(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(Math.round(v / step) * step)
+  if (out[out.length - 1]! < hi) out.push(out[out.length - 1]! + step)
+  return out
+}
+
+/** Short label for a date on the x axis: 27 Nov. */
+function shortDate(v: Cell, f: Formats | undefined): string {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return String(v ?? '')
+  try { return new Intl.DateTimeFormat(f?.locale, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${v}T00:00:00Z`)) } catch { return v }
+}
+
+function Chart(props: ViewProps<ChartData>) {
+  const { part, formats } = props
+  const d = part.data
+  const [asTable, setAsTable] = useState(false)
+  const W = 340, H = 190, L = 46, R = 8, T = 10, B = 26
+  const values = d.rows.flatMap((r) => d.series.map((s) => r[s.key]).filter((v): v is number => typeof v === 'number'))
+  const ys = ticks(Math.min(0, ...values), Math.max(0, ...values))
+  const lo = ys[0]!, hi = ys[ys.length - 1]!
+  const y = (v: number) => T + (H - T - B) * (1 - (v - lo) / (hi - lo || 1))
+  const n = d.rows.length
+  const band = (W - L - R) / n
+  const cx = (i: number) => L + band * (i + 0.5)
+  const every = Math.max(1, Math.ceil(n / 7))   // at most about 7 labels under the chart
+  const xLabel = (r: Record<string, Cell>) => (d.x.format === 'date' ? shortDate(r[d.x.key] ?? null, formats) : String(r[d.x.key] ?? ''))
+  const fmt = (v: Cell, s: ChartData['series'][number]) => formatValue(v, s.format ?? 'number', formats)
+  const summary = `${d.title ?? 'Chart'}: ${d.series.map((s) => s.label).join(', ')} by ${d.x.label ?? d.x.key}, ${n} ${n === 1 ? 'point' : 'points'}`
+  const table: ViewPart = { ...part, data: { title: d.title, columns: [{ key: d.x.key, label: d.x.label ?? d.x.key, format: d.x.format }, ...d.series.map((s) => ({ key: s.key, label: s.label, format: s.format ?? 'number' }))], rows: d.rows } }
+  return (
+    <div className="tv-view tv-chart">
+      <div className="tv-chart-head">
+        {d.title ? <div className="tv-view-title">{d.title}</div> : <span />}
+        <button type="button" className="tv-chart-switch" onClick={() => setAsTable(!asTable)}>{asTable ? 'Show as chart' : 'Show as table'}</button>
+      </div>
+      {asTable ? <Table {...props} part={table} /> : (
+        <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary} className="tv-chart-svg">
+          {ys.map((v) => (
+            <g key={v}>
+              <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className={v === 0 ? 'tv-chart-zero' : 'tv-chart-grid'} />
+              <text x={L - 6} y={y(v)} dy="0.32em" textAnchor="end" className="tv-chart-tick">{compact(v, d.series[0]!.format, formats)}</text>
+            </g>
+          ))}
+          {d.rows.map((r, i) => (i % every === 0 ? <text key={i} x={cx(i)} y={H - 8} textAnchor="middle" className="tv-chart-tick">{xLabel(r)}</text> : null))}
+          {d.type === 'bar' ? d.rows.map((r, i) => {
+            const w = (band * 0.72) / d.series.length
+            return d.series.map((s, k) => {
+              const v = r[s.key]
+              if (typeof v !== 'number') return null
+              const x0 = cx(i) - (band * 0.72) / 2 + k * w
+              return (
+                <rect key={`${i}-${s.key}`} x={x0} width={Math.max(1, w - 1)} y={Math.min(y(v), y(0))} height={Math.max(1, Math.abs(y(v) - y(0)))} rx={2} className={`tv-chart-s${k + 1}`}>
+                  <title>{`${xLabel(r)} · ${s.label}: ${fmt(v, s)}`}</title>
+                </rect>
+              )
+            })
+          }) : d.series.map((s, k) => {
+            const pts = d.rows.map((r, i) => (typeof r[s.key] === 'number' ? [cx(i), y(r[s.key] as number), i] as const : null)).filter((p) => p !== null)
+            return (
+              <g key={s.key} className={`tv-chart-s${k + 1}`}>
+                <polyline fill="none" points={pts.map(([px, py]) => `${px},${py}`).join(' ')} className="tv-chart-line" />
+                {pts.map(([px, py, i]) => <circle key={i} cx={px} cy={py} r={n > 30 ? 1.5 : 2.5}><title>{`${xLabel(d.rows[i]!)} · ${s.label}: ${fmt(d.rows[i]![s.key] ?? null, s)}`}</title></circle>)}
+              </g>
+            )
+          })}
+        </svg>
+      )}
+      {d.series.length > 1 && !asTable ? (
+        <div className="tv-chart-legend">{d.series.map((s, k) => <span key={s.key}><i className={`tv-chart-s${k + 1}`} aria-hidden="true" />{s.label}</span>)}</div>
+      ) : null}
+    </div>
+  )
+}
+
+/** The panel's own drawing of the built-in views. Pass `views` to AssistantPanel to replace or add to them. */
+export const defaultViews: Record<string, ViewComponent> = { choices: Choices, table: Table, record: Record, form: Form, chart: Chart }
 
 /** True when no user message came after this one. */
 export const isCurrent = (messages: TeovoMessage[], id: string) => {
