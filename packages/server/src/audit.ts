@@ -56,6 +56,8 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
     add('check', 'sign-in-brake-off', 'The brake on failed sign-ins counts nothing: set trustProxy (or signIns.key) to say which header holds the real address.')
   }
   if (!config.redact) add('check', 'no-redact', 'redact is not set: phone numbers, emails and other personal details in tool results reach the model and the run log.')
+  const rl = typeof config.replyLimits === 'object' ? config.replyLimits : undefined
+  if (rl?.cost !== undefined && !Object.keys(rl.prices ?? {}).length) add('check', 'reply-cost-without-prices', 'replyLimits.cost is set but replyLimits.prices is empty: every model counts as free, so the cost limit never stops a reply.')
   if (!config.limits) add('check', 'no-limits', 'limits are not set: one person or tenant can send as many messages as they like.')
   if (proposes.length && !(config.checks ?? []).some((c) => c === noClaimedChanges || c.name === noClaimedChanges.name)) {
     add('check', 'no-claimed-changes-check', 'There are propose tools but no noClaimedChanges check: a reply can say a change is done while its card still waits.')

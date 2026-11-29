@@ -41,7 +41,7 @@ export function runTrace(run: RunDetail, opts: { service?: string } = {}): OtlpT
   }
   const spans = run.steps.map((s, i) => {
     const stepEnd = s.at ? Date.parse(s.at) : end
-    const isCheck = s.type === 'check'
+    const isCheck = s.type === 'check' || s.type === 'limit'
     return {
       traceId, spanId: hex(i + 2), parentSpanId: rootId, kind: 1,
       name: isCheck ? `check ${s.name}` : `execute_tool ${s.name}`,

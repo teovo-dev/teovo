@@ -165,6 +165,9 @@ const teovo = createAssistant({
   // For trying the stalled-reply timeout by hand: DEMO_FIRST_CHUNK_MS=300 npm run server. Default: Teovo's (30 s).
   ...(process.env.DEMO_FIRST_CHUNK_MS ? { timeouts: { firstChunkMs: Number(process.env.DEMO_FIRST_CHUNK_MS) } } : {}),
   attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES] },
+  // How far one reply may go. DEMO_REPLY_STEPS=2 shows a long question wrapped up after 2 steps. Prices: Gemini's, in
+  // dollars per million tokens, so a reply's fees are counted (and could be capped with `cost`).
+  replyLimits: { steps: Number(process.env.DEMO_REPLY_STEPS) || 8, prices: { 'gemini-2.5-flash': { input: 0.3, output: 2.5 }, 'gemini-2.5-flash-lite': { input: 0.1, output: 0.4 } } },
   // Long-term memory: personal and bakery-wide; lessons it notices (a correction, a thumbs-down note) start as suggestions.
   memory: true,
   // Pictures go to tv_files, not into the conversation; kept 30 days (call teovo.removeOldFiles() daily).

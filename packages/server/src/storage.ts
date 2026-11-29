@@ -264,7 +264,7 @@ export interface RunRecord {
  * input holds the refused words, error the problem).
  */
 export interface StepRecord {
-  runId: string; seq: number; type: 'tool' | 'check'; toolCallId?: string; name: string
+  runId: string; seq: number; type: 'tool' | 'check' | 'limit'; toolCallId?: string; name: string
   input?: unknown; output?: unknown; truncated: boolean; error?: string; durationMs: number
   /** When the step ended (set by the storage). */
   at?: string

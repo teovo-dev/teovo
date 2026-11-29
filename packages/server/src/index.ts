@@ -1,5 +1,5 @@
 /** @teovo/server: the assistant's handler, tool loop, cards, limits and logs. */
-export { CARDS_RULE, createAssistant, IdentifyError, INTERRUPTED, NO_SPEND, StartError, type AssistantConfig, type RoleSpec, type RunsConfig, type SpendRules, type StartOptions, type StartResult, type WaitUntil } from './assistant.js'
+export { CARDS_RULE, createAssistant, IdentifyError, INTERRUPTED, NO_SPEND, StartError, type AssistantConfig, type ReplyLimits, type RoleSpec, type RunsConfig, type SpendRules, type StartOptions, type StartResult, type WaitUntil } from './assistant.js'
 export { openKey, sealKey, type KeyInfo, type TenantKeys } from './keys.js'
 export { dashboard, type Dashboard, type DashboardRows } from './dashboard.js'
 export { alertWatch, postAlert, type Alert, type AlertRules, type ReplyOutcome } from './alerts.js'

@@ -10,7 +10,7 @@ export interface Limits {
   maxRunning?: number
 }
 
-export interface LimitHit { scope: 'user' | 'tenant' | 'running'; unit?: Unit; period?: Period; limit: number; used: number }
+export interface LimitHit { scope: 'user' | 'tenant' | 'running' | 'reply'; unit?: Unit | 'steps' | 'seconds' | 'cost'; period?: Period; limit: number; used: number }
 
 /**
  * Checked before a model is called. Order of precedence: a tenant's own budget rows (for one person, then for
