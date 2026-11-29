@@ -1,4 +1,4 @@
-import { periodKey, type AuditEntry, type ClaimedRun, type RunState, type CardEvent, type CardPatch, type Miss, type RunSummary, type StepRecord, type Storage, type StoredCard, type Thread, type Totals, type Unit } from '@teovo/server'
+import { periodKey, type AuditEntry, type ClaimedRun, type RunState, type CardEvent, type CardPatch, type Memory, type Miss, type RunSummary, type StepRecord, type Storage, type StoredCard, type Thread, type Totals, type Unit } from '@teovo/server'
 import type { UIMessage } from 'ai'
 import type { Query } from './migrate.js'
 
@@ -317,7 +317,39 @@ export function postgresStorage(query: Query): Storage {
       await query(`delete from tv_usage where ${who}`, args)
       await query(`delete from tv_card_events where ${who}`, args)
       await query(`delete from tv_misses where ${who}`, args)
+      // Everything the person wrote or was offered, business memories they wrote included (it is their data).
+      const hasMemories = (await query(`select to_regclass('tv_memories') is not null as ok`)).rows[0].ok as boolean
+      if (hasMemories) await query(`delete from tv_memories where ${who}`, args)
       return { threads: t.rows.length, files }
+    },
+    async listMemories(tenantId, userId) {
+      const r = await query(`select * from tv_memories where tenant_id = $1 and (user_id = $2 or (business and status = 'active')) order by created_at desc limit 500`, [tenantId, userId])
+      return r.rows.map(memory)
+    },
+    async listBusinessMemories(tenantId) {
+      const r = await query(`select * from tv_memories where tenant_id = $1 and business and status = 'active' order by created_at desc limit 500`, [tenantId])
+      return r.rows.map(memory)
+    },
+    async saveMemory(m) {
+      await query(`insert into tv_memories (id, tenant_id, user_id, business, text, status, created_by, created_role, outside, thread_id${m.createdAt ? ', created_at' : ''})
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10${m.createdAt ? ', $11' : ''})
+        on conflict (id) do update set text = excluded.text, status = excluded.status, updated_at = now()`,
+      [m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, m.createdRole ?? null, json(m.outside), m.threadId ?? null, ...(m.createdAt ? [m.createdAt] : [])])
+    },
+    async updateMemory(tenantId, id, patch) {
+      if (!UUID_RE.test(id)) return null
+      const r = await query(`update tv_memories set text = coalesce($3, text), status = coalesce($4, status), updated_at = now() where tenant_id = $1 and id = $2 returning *`,
+        [tenantId, id, patch.text ?? null, patch.status ?? null])
+      return r.rows[0] ? memory(r.rows[0]) : null
+    },
+    async deleteMemory(tenantId, id) {
+      if (!UUID_RE.test(id)) return null
+      const r = await query('delete from tv_memories where tenant_id = $1 and id = $2 returning *', [tenantId, id])
+      return r.rows[0] ? memory(r.rows[0]) : null
+    },
+    async usedMemories(tenantId, ids) {
+      const ok = ids.filter((i) => UUID_RE.test(i))
+      if (ok.length) await query('update tv_memories set uses = uses + 1, last_used_at = now() where tenant_id = $1 and id = any($2::uuid[])', [tenantId, ok])
     },
     async lastAudit(tenantId) {
       const r = await query('select seq, hash from tv_audit where tenant_id = $1 order by seq desc limit 1', [tenantId])
@@ -397,3 +429,13 @@ export function postgresStorage(query: Query): Storage {
 }
 
 const json = (v: unknown) => (v === undefined ? null : JSON.stringify(v))
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const isoOf = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? new Date(String(v)).toISOString() : undefined)
+function memory(r: any): Memory {
+  return {
+    id: r.id, tenantId: r.tenant_id, userId: r.user_id, business: r.business, text: r.text, status: r.status, createdBy: r.created_by,
+    ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
+    createdAt: isoOf(r.created_at)!, updatedAt: isoOf(r.updated_at)!, uses: Number(r.uses ?? 0), ...(r.last_used_at ? { lastUsedAt: isoOf(r.last_used_at)! } : {}),
+  }
+}

@@ -14,6 +14,32 @@ export interface Thread {
 }
 export interface ThreadSummary { text: string; upTo: string }
 
+/**
+ * Something the assistant remembers (createAssistant `memory`). Personal: only its person's replies use it. Business:
+ * every reply in the tenant uses it. A suggestion is a lesson the assistant noticed itself, waiting for its person to
+ * keep it.
+ */
+export interface Memory {
+  id: string
+  tenantId: string
+  /** The person it belongs to (personal), or who wrote or was offered it (business). */
+  userId: string
+  business: boolean
+  text: string
+  status: 'active' | 'suggested'
+  /** Who wrote it, and their role then. */
+  createdBy: string
+  createdRole?: string
+  /** Outside text read in the conversation it came from (a customer note, a web page): shown with it. */
+  outside?: string[]
+  threadId?: string
+  createdAt?: string
+  updatedAt?: string
+  /** How many replies it was given to, and when last. */
+  uses?: number
+  lastUsedAt?: string
+}
+
 export interface StoredCard extends Proposal {
   id: string
   threadId: string
@@ -154,6 +180,19 @@ export interface Storage {
    */
   wipe(tenantId: string, userId?: string): Promise<{ threads: number; files?: number }>
 
+  /**
+   * Memory (createAssistant `memory`). Optional: without these, memory is off. `listMemories`: this person's memories
+   * and suggestions, and the tenant's active business ones (and business suggestions offered to this person).
+   */
+  listMemories?(tenantId: string, userId: string): Promise<Memory[]>
+  /** Every active business memory in a tenant, for its admins. */
+  listBusinessMemories?(tenantId: string): Promise<Memory[]>
+  saveMemory?(m: Memory): Promise<void>
+  updateMemory?(tenantId: string, id: string, patch: { text?: string; status?: 'active' }): Promise<Memory | null>
+  deleteMemory?(tenantId: string, id: string): Promise<Memory | null>
+  /** These memories were given to a reply: count it. */
+  usedMemories?(tenantId: string, ids: string[]): Promise<void>
+
   /** Long runs (createAssistant's `runs`): a queue on the run log, so a reply outlives its request. Optional. */
   queue?: RunQueue
 }
@@ -273,6 +312,7 @@ export function memoryStorage() {
   const cardEvents: CardEvent[] = []
   const misses: Miss[] = []
   const events = new Map<string, RunEvents[]>()   // `${runId}:${attempt}`
+  const memories = new Map<string, Memory>()
   const sum = (rows: typeof usageRows) => {
     const t: Totals = {}
     for (const r of rows) t[r.unit] = (t[r.unit] ?? 0) + r.amount
@@ -286,8 +326,8 @@ export function memoryStorage() {
     title: threads.get(r.threadId)?.title ?? null,
     usage: sum(usageRows.filter((u) => u.runId === r.id)),
   })
-  const storage: Storage & { queue: RunQueue; events: typeof events; threads: typeof threads; messages: typeof messages; cards: typeof cards; runs: typeof runs; steps: typeof steps; usageRows: typeof usageRows; budgetRows: typeof budgetRows; settings: typeof settings; cardEvents: typeof cardEvents; misses: typeof misses; auditEntries: AuditEntry[] } = {
-    events, threads, messages, cards, runs, steps, usageRows, budgetRows, settings, cardEvents, misses,
+  const storage: Storage & { queue: RunQueue; events: typeof events; threads: typeof threads; messages: typeof messages; cards: typeof cards; runs: typeof runs; steps: typeof steps; usageRows: typeof usageRows; budgetRows: typeof budgetRows; settings: typeof settings; cardEvents: typeof cardEvents; misses: typeof misses; memories: typeof memories; auditEntries: AuditEntry[] } = {
+    events, threads, messages, cards, runs, steps, usageRows, budgetRows, settings, cardEvents, misses, memories,
     async addCardEvent(e) { cardEvents.push({ ...e, at: e.at ?? new Date().toISOString() }) },
     async listCardEvents(tenantId, o) {
       // Newest first; events in the same millisecond keep the order they happened in (as Postgres does by id).
@@ -323,7 +363,32 @@ export function memoryStorage() {
       // Usage rows are this store's daily totals too, so they stay (limits keep counting), as in Postgres.
       for (let i = cardEvents.length - 1; i >= 0; i--) if (mine(cardEvents[i]!)) cardEvents.splice(i, 1)
       for (let i = misses.length - 1; i >= 0; i--) if (mine(misses[i]!)) misses.splice(i, 1)
+      for (const [id, m] of memories) if (mine(m)) memories.delete(id)
       return { threads: n }
+    },
+    async listMemories(tenantId, userId) {
+      return [...memories.values()].filter((m) => m.tenantId === tenantId && (m.userId === userId || (m.business && m.status === 'active')))
+        .sort((a, b) => b.createdAt!.localeCompare(a.createdAt!)).map((m) => ({ ...m }))
+    },
+    async listBusinessMemories(tenantId) {
+      return [...memories.values()].filter((m) => m.tenantId === tenantId && m.business && m.status === 'active').sort((a, b) => b.createdAt!.localeCompare(a.createdAt!)).map((m) => ({ ...m }))
+    },
+    async saveMemory(m) { const at = new Date().toISOString(); memories.set(m.id, { uses: 0, ...m, createdAt: m.createdAt ?? at, updatedAt: at }) },
+    async updateMemory(tenantId, id, patch) {
+      const m = memories.get(id)
+      if (!m || m.tenantId !== tenantId) return null
+      Object.assign(m, { ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), updatedAt: new Date().toISOString() })
+      return { ...m }
+    },
+    async deleteMemory(tenantId, id) {
+      const m = memories.get(id)
+      if (!m || m.tenantId !== tenantId) return null
+      memories.delete(id)
+      return m
+    },
+    async usedMemories(tenantId, ids) {
+      const at = new Date().toISOString()
+      for (const id of ids) { const m = memories.get(id); if (m && m.tenantId === tenantId) { m.uses = (m.uses ?? 0) + 1; m.lastUsedAt = at } }
     },
     async tenantSettings(tenantId) { const s = settings.get(tenantId); return s ? structuredClone(s) : null },
     async saveTenantSettings(tenantId, s) { settings.set(tenantId, structuredClone(s)) },

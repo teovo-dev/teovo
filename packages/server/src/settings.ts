@@ -15,7 +15,7 @@ export interface TenantSettings {
   /** How this business writes dates and money; any part left out uses the app's default. */
   formats?: Partial<Formats>
   /** What people are told before they use the assistant, and whether pictures may be sent to the model. */
-  privacy?: { notice?: string; pictures?: boolean }
+  privacy?: { notice?: string; pictures?: boolean; /** False turns long-term memory off for this tenant. */ memory?: boolean }
   /**
    * How far each kind of change may go without Confirm in this tenant, by card kind: 'confirm', 'low' or 'gated'. It
    * can only lower what the app allows (its applier's `risk`), never raise it.
@@ -97,6 +97,7 @@ export function validateSettings(raw: unknown, tools: readonly TeovoTool[], card
       if (pr.notice.trim()) privacy.notice = pr.notice.trim()
     }
     if (pr.pictures !== undefined && pr.pictures !== null) privacy.pictures = Boolean(pr.pictures)
+    if (pr.memory !== undefined && pr.memory !== null) privacy.memory = Boolean(pr.memory)
     if (Object.keys(privacy).length) out.privacy = privacy
   }
   return out

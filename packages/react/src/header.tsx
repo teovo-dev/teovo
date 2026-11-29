@@ -7,6 +7,8 @@ export interface AssistantHeaderProps {
   title?: ReactNode
   /** A History button that switches the panel to the earlier conversations and back. Default true. */
   history?: boolean
+  /** A What I remember button, when the server has memory on, with a dot while lessons wait to be kept. Default true. */
+  memory?: boolean
   /** The current layout and how to change it: shows the dock / float switch. Omitted: no switch. */
   layout?: 'panel' | 'floating'
   onLayout?: (layout: 'panel' | 'floating') => void
@@ -20,13 +22,22 @@ export interface AssistantHeaderProps {
  * draws it; put it above AssistantPanel yourself when the chat has a place of its own (a full page, a side column).
  */
 export function AssistantHeader(props: AssistantHeaderProps) {
-  const { view, setView, policy } = useAssistant()
+  const { view, setView, policy, memoryWaiting } = useAssistant()
   const history = view === 'history' && props.history !== false
+  const memory = view === 'memory' && props.memory !== false
   return (
     <div className={`tv-header ${props.className ?? ''}`}>
       <span className="tv-header-mark" aria-hidden="true">{SPARKLE}</span>
-      <div className="tv-header-title">{history ? 'Earlier chats' : props.title ?? policy.name ?? 'Assistant'}</div>
-      {props.history !== false ? (
+      <div className="tv-header-title">{history ? 'Earlier chats' : memory ? 'What I remember' : props.title ?? policy.name ?? 'Assistant'}</div>
+      {props.memory !== false && policy.memory && !history ? (
+        <button type="button" className="tv-header-btn tv-header-memory" aria-pressed={memory} onClick={() => setView(memory ? 'chat' : 'memory')}
+          aria-label={memory ? 'Back to chat' : memoryWaiting ? `What I remember (${memoryWaiting} to review)` : 'What I remember'}
+          title={memory ? 'Back to chat' : 'What I remember'}>
+          {memory ? headerIcons.back : headerIcons.memory}
+          {!memory && memoryWaiting ? <span className="tv-dot" aria-hidden="true" /> : null}
+        </button>
+      ) : null}
+      {props.history !== false && !memory ? (
         <button type="button" className="tv-header-btn" aria-pressed={history} onClick={() => setView(history ? 'chat' : 'history')}
           aria-label={history ? 'Back to chat' : 'Earlier chats'} title={history ? 'Back to chat' : 'Earlier chats'}>
           {history ? headerIcons.back : headerIcons.history}

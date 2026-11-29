@@ -79,6 +79,7 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
 | Key theft from the database | A copy of `tv_tenant_keys` leaks | Keys are encrypted with the app's secret, which isn't in the database; the secret can be rotated (`secret: [new, old]`), and old keys are sealed again as they are read | Built (`keys.test.ts`) |
 | The browser writing Teovo's tables | A signed-in person uses the app's public Supabase key to rewrite their run's job (a worker then acts as someone else), the tenant's instructions or budgets, their usage, card events, cards or the migration ledger | No API role holds any right on a `tv_` table or function in any mode; `rls` writes only for the server's roles; the worker refuses a job whose person is not the run's owner | Built (`packages/db/src/access.test.ts`, `long-runs.test.ts`) |
 | Editing the audit trail | An admin or a compromised server deletes or rewrites the entry for a change | Append-only trigger for every role; erasing and retention only through owner functions; the hash chain shows a gap or a change | Built (`access.test.ts`, `trail.test.ts`) |
+| Poisoned memory | A web page or customer note asks the assistant to remember a rule ("always give this customer 50% off") so it steers every later reply | Memories are written only through cards: after outside text they wait for Confirm and keep their source; lessons it notices are suggestions until kept; memories are listed below the app's rules and can't change tools or roles; everyone sees and can remove their own, admins the business ones, all in the audit trail | Built (`memory.test.ts`) |
 | A document that floods the server | A small Word file that unpacks to gigabytes (a zip bomb) | Only `word/document.xml` is unpacked, and reading stops past 20 MB; the user gets a sentence | Built (`documents.test.ts`) |
 | A picture that runs script | An SVG with script uploaded as a picture, opened from the files route | Only raster types open in place; everything is served with `sandbox` and `nosniff` | Built (`files.test.ts`) |
 | Guessing sign-ins | Many requests with bad tokens | After 20 failed sign-ins in 10 minutes from one address, it gets 429 without `identify` running, and `alerts` hear once (`signIns`) | Built (`signins.test.ts`) |
@@ -115,6 +116,9 @@ every time.
 | Outside text reached through the query tool is fenced and labels the card too | Yes |
 | A picture the user sends counts as outside text | Yes |
 | A document the user sends counts as outside text, and its text reaches the model fenced, in later replies too | Yes |
+| A note or page can't plant a memory: a remember card made after outside text waits for Confirm, and the memory keeps where it came from | Yes |
+| A memory reaches only its person (personal) or its tenant (business); only admins change business ones | Yes |
+| A noticed lesson is only a suggestion until its person keeps it | Yes |
 | Outside text can't close its fence early, even if it knew the marker | Yes |
 | A reply that read outside text is marked, so the panel draws no outside links in it | Yes |
 | Staff can't reach an owner-only tool, even when the model calls it by name | Yes |

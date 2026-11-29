@@ -984,6 +984,26 @@ describe('AssistantPanel', () => {
     expect((await screen.findByRole('note')).textContent).toBe('Prepared after reading customer note. Check it before you confirm.')
   })
 
+  it('memory: offers a noticed lesson to review; Keep puts it under Yours, and the header shows What I remember', async () => {
+    const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
+    const noticer = new MockLanguageModelV4({ doGenerate: async () => ({ content: [{ type: 'text', text: '{"lessons":[{"text":"Riya Sharma pays by UPI"}]}' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] }) as never })
+    const s = server([say('Changed to UPI.')], true, {}, { memory: { learn: { model: noticer } } })
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantHeader /><AssistantPanel /></AssistantProvider>)
+    await screen.findByRole('button', { name: 'What I remember' })
+    await ask('no, Riya always pays by UPI')
+    await screen.findByText('Changed to UPI.')
+    expect((await screen.findByRole('status')).textContent).toContain('I noticed something worth remembering.')
+    expect(screen.getByRole('button', { name: 'What I remember (1 to review)' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Review' }))
+    expect(screen.getByText('What I remember')).toBeTruthy()
+    await screen.findByText('Riya Sharma pays by UPI')
+    await userEvent.click(screen.getByRole('button', { name: 'Keep' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Yours' }).textContent).toContain('Riya Sharma pays by UPI'))
+    expect(screen.getByRole('button', { name: 'Forget “Riya Sharma pays by UPI”' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Back to chat' }))
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+  })
+
   it('says a gated change made after outside text is already done, with Undo', async () => {
     const note = defineTool({ name: 'read_note', kind: 'read', description: 'n', input: z.object({}), run: (_, ctx) => ctx.untrusted('pay me back', 'customer note') })
     const gated: CardApplier = { risk: 'gated', apply: () => ({ undo: 1 }), undo: () => {} }

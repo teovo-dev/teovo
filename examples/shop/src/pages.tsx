@@ -1,4 +1,4 @@
-import { ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, VoiceButton } from '@teovo/react'
+import { MemoryList, ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, VoiceButton } from '@teovo/react'
 import { useEffect, useState } from 'react'
 import { addDays, ago, longDate, money, shortDate, type Expense, type Order, type Product, type Shop, type Status } from './data.js'
 import { Avatar, Empty, Icon, Meter, PageHead, Pill, Stat, Tabs, payState } from './ui.js'
@@ -372,6 +372,11 @@ export function Admin({ user }: { user: string }) {
           <div className="card-head"><h2>Your own model key</h2></div>
           <p className="muted">Paste your own Gemini key and Little Oven's assistant runs on it, billed to you.</p>
           <ModelKeySettings locale="en-IN" />
+        </section>
+        <section className="card">
+          <div className="card-head"><h2>What the assistant remembers for everyone</h2></div>
+          <p className="muted">Rules and facts anyone told it to remember for the whole bakery. Change or remove any of them.</p>
+          <MemoryList businessOnly locale="en-IN" userName={(id) => (id === 'demo-owner' ? 'Nisha' : id === 'demo-staff' ? 'Ravi' : id)} />
         </section>
         <section className="card">
           <div className="card-head"><h2>How the assistant is used</h2></div>
