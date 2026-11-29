@@ -47,6 +47,9 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
 
   if (config.links?.hosts === '*') add('risk', 'links-anywhere', 'links.hosts is \'*\': a reply can link anywhere, and a link can carry data out. List the hosts instead.')
   if (config.allowedOrigins === '*') add('risk', 'origins-anywhere', 'allowedOrigins is \'*\': pages on any site can send changes. Safe only if identify never reads cookies; list the origins instead.')
+  if (config.signIns !== false && !config.trustProxy && !(config.signIns && config.signIns.key)) {
+    add('check', 'sign-in-brake-off', 'The brake on failed sign-ins counts nothing: set trustProxy (or signIns.key) to say which header holds the real address.')
+  }
   if (!config.redact) add('check', 'no-redact', 'redact is not set: phone numbers, emails and other personal details in tool results reach the model and the run log.')
   if (!config.limits) add('check', 'no-limits', 'limits are not set: one person or tenant can send as many messages as they like.')
   if (proposes.length && !(config.checks ?? []).some((c) => c === noClaimedChanges || c.name === noClaimedChanges.name)) {

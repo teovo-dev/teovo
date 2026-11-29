@@ -8,22 +8,28 @@ export interface SignInRules {
   /** The window they are counted in, and how long the address is refused. Default 10 minutes. */
   windowMs?: number
   /**
-   * Who is signing in, as a string, e.g. the address the app's proxy reports. Default: the first of cf-connecting-ip,
-   * x-real-ip and x-forwarded-for. With none of those (and no key of yours), nothing is counted.
+   * Who is signing in, as a string: the person's address as your own proxy reports it. Only your app knows which
+   * header its proxy sets and that clients can't set it themselves, so nothing is counted until you say: give a key,
+   * or set createAssistant's `trustProxy` ('cloudflare' reads cf-connecting-ip; true reads the last address in
+   * x-forwarded-for, the one your proxy added). A header a client can set would let anyone dodge the brake, or
+   * lock someone else out by sending their address.
    */
   key?: (req: Request) => string | null | undefined
 }
 
 const MAX_KEYS = 10_000
 
-export function defaultSignInKey(req: Request): string | null {
-  return req.headers.get('cf-connecting-ip') ?? req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ?? null
+/** The person's address, read the way `trustProxy` says to trust; null when it says not to trust any header. */
+export function proxyAddress(req: Request, trustProxy: boolean | 'cloudflare' | undefined): string | null {
+  if (trustProxy === 'cloudflare') return req.headers.get('cf-connecting-ip')
+  if (trustProxy === true) return req.headers.get('x-forwarded-for')?.split(',').map((s) => s.trim()).filter(Boolean).at(-1) ?? null
+  return null
 }
 
 export function signInGuard(rules: SignInRules, onLimit: (failures: number, windowMs: number) => void, now: () => number = Date.now) {
   const limit = rules.limit ?? 20
   const windowMs = rules.windowMs ?? 10 * 60_000
-  const keyOf = rules.key ?? defaultSignInKey
+  const keyOf = rules.key ?? (() => null)
   const failures = new Map<string, number[]>()
   const recent = (key: string) => {
     const t = now()

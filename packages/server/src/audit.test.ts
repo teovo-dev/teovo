@@ -20,7 +20,7 @@ describe('audit', () => {
         defineTool({ name: 'refund', kind: 'propose', description: 'Refund', input: z.object({}), run: () => ({ kind: 'refund', title: 'Refund', payload: {} }) }),
       ],
       cards: { refund: { current: () => 1, apply: () => ({ undo: {} }), undo: () => {} } },
-      links: { hosts: ['docs.shop.test'] },
+      links: { hosts: ['docs.shop.test'] }, trustProxy: 'cloudflare',
     })).toEqual([])
   })
 
@@ -36,7 +36,7 @@ describe('audit', () => {
       links: { hosts: '*' }, allowedOrigins: '*',
     })).toEqual([
       'check:browser-tool-trusted', 'check:card-without-current', 'check:no-claimed-changes-check', 'check:no-limits', 'check:no-redact',
-      'check:propose-without-applier', 'check:read-tool-may-return-outside-text',
+      'check:propose-without-applier', 'check:read-tool-may-return-outside-text', 'check:sign-in-brake-off',
       'risk:card-without-undo', 'risk:links-anywhere', 'risk:origins-anywhere',
     ])
   })

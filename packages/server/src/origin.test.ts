@@ -23,7 +23,9 @@ describe('requests from other sites', () => {
   it('lets through its own origin, allowed origins, a proxy\'s host, and servers with no Origin', () => {
     expect(sameSite(post({ origin: 'https://shop.test' }), undefined)).toBe(true)
     expect(sameSite(post({ origin: 'https://app.shop.test' }), ['https://app.shop.test/'])).toBe(true)
-    expect(sameSite(post({ origin: 'https://shop.test', 'x-forwarded-host': 'shop.test' }, 'http://10.0.0.4:8080/api/chat'), undefined)).toBe(true)
+    expect(sameSite(post({ origin: 'https://shop.test', 'x-forwarded-host': 'shop.test' }, 'http://10.0.0.4:8080/api/chat'), undefined, true)).toBe(true)
+    // Without a trusted proxy, x-forwarded-host is the client's own word, and doesn't count.
+    expect(sameSite(post({ origin: 'https://evil.test', 'x-forwarded-host': 'evil.test' }), undefined)).toBe(false)
     expect(sameSite(post({}), undefined)).toBe(true)
   })
 
