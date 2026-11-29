@@ -617,6 +617,7 @@ function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessag
         </>
       ) : null}
       {last ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Try again" title="Try again" onClick={() => void chat.regenerate()}>{icons.again}</button> : null}
+      {last && message.metadata?.earlier?.length ? <Versions message={message} onError={setError} /> : null}
       {thanked ? <span className="tv-why-thanks" role="status">Thanks, noted.</span> : null}
       {error ? <span className="tv-error" role="alert">{error}</span> : null}
       {asking ? (
@@ -650,6 +651,31 @@ function dayOf(iso: string | undefined, locale?: string): string | undefined {
   try { return new Intl.DateTimeFormat(locale, { weekday: ago < 7 ? 'long' : undefined, day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }).format(d) } catch { return d.toDateString() }
 }
 const timeOf = (iso: string, locale?: string) => { try { return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(iso)) } catch { return '' } }
+
+/** ‹ 2/3 › on the last reply when Try again kept earlier versions: switch which one the conversation goes on from. */
+function Versions({ message, onError }: { message: TeovoMessage; onError: (e: string) => void }) {
+  const { chat, request, threadId } = useAssistant()
+  const count = (message.metadata?.earlier?.length ?? 0) + 1
+  const at = message.metadata?.version ?? count - 1   // the newest is current until another is chosen
+  const [busy, setBusy] = useState(false)
+  async function go(index: number) {
+    if (index < 0 || index >= count || busy || !threadId) return
+    setBusy(true)
+    try {
+      const res = await request(`/threads/${threadId}/messages/${encodeURIComponent(message.id)}/version`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ index }) })
+      const body = (await res.json().catch(() => ({}))) as { message?: TeovoMessage; error?: string }
+      if (!res.ok || !body.message) throw new Error(body.error ?? 'Could not switch.')
+      chat.setMessages(chat.messages.map((m) => (m.id === message.id ? { ...m, parts: body.message!.parts, metadata: body.message!.metadata as TeovoMessage['metadata'] } : m)))
+    } catch (e) { onError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
+  return (
+    <span className="tv-versions" role="group" aria-label="Versions of this reply">
+      <button type="button" className="tv-icon tv-icon-sm" aria-label="Earlier version" disabled={busy || at === 0} onClick={() => void go(at - 1)}>‹</button>
+      <span className="tv-versions-at">{at + 1}/{count}</span>
+      <button type="button" className="tv-icon tv-icon-sm" aria-label="Later version" disabled={busy || at === count - 1} onClick={() => void go(at + 1)}>›</button>
+    </span>
+  )
+}
 
 /** The reply now being read aloud (one at a time across the panel). */
 let speakingNow: string | undefined

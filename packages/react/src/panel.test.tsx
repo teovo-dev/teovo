@@ -453,6 +453,20 @@ describe('AssistantPanel', () => {
     await screen.findByText('No conversations with “880xyz”.')
   })
 
+  it('Try again keeps the earlier answer: ‹ 2/2 ›, and switching shows the first again', async () => {
+    const s = server([say('First try.'), say('Second try.')])
+    mount({ fetch: s.fetch })
+    await ask('sales?')
+    await screen.findByText('First try.')
+    await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await screen.findByText('Second try.')
+    expect(screen.getByRole('group', { name: 'Versions of this reply' }).textContent).toContain('2/2')
+    await userEvent.click(screen.getByRole('button', { name: 'Earlier version' }))
+    await screen.findByText('First try.')
+    expect(screen.queryByText('Second try.')).toBeNull()
+    expect(screen.getByRole('group', { name: 'Versions of this reply' }).textContent).toContain('1/2')
+  })
+
   it('History: rename one in place, and pin it to the top', async () => {
     const s = server([say('A.'), say('B.')])
     const view = mount({ fetch: s.fetch })

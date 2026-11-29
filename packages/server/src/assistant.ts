@@ -345,6 +345,8 @@ interface ReplyCtx<DB> {
   held: number
   /** The tenant's own key answers this reply: the app's spend rules are skipped. */
   ownKey?: boolean
+  /** The reply this one replaces (Try again): kept as an earlier version of it. */
+  prior?: UIMessage
   /** Browser tools the person's open screen has; others aren't offered. A reply picked up by another server has none. */
   browserTools?: string[]
   /** The conversation's older messages: the summary the model gets, and those not summarized yet (summary). */
@@ -592,6 +594,20 @@ function transcript(m: UIMessage): string {
 }
 
 /** A conversation's title until something better exists: the start of its first question. */
+const wordsOf = (m: UIMessage) => m.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' ').replace(/\s+/g, ' ').trim()
+
+/** A reply's earlier versions (Try again), oldest first, at most 4; each without its own list. */
+type Version = { parts: UIMessage['parts']; metadata?: Record<string, unknown> }
+const earlierOf = (m: UIMessage): Version[] => ((m.metadata as { earlier?: Version[] } | undefined)?.earlier ?? [])
+const asVersion = (m: UIMessage): Version => {
+  const { earlier: _, ...metadata } = (m.metadata ?? {}) as Record<string, unknown>
+  return { parts: m.parts, metadata }
+}
+function withEarlier(reply: UIMessage, prior: UIMessage): UIMessage {
+  const earlier = [...earlierOf(prior), asVersion(prior)].slice(-4)
+  return { ...reply, metadata: { ...(reply.metadata as object | undefined), earlier } }
+}
+
 /** Tells the model which tools read the person's screen as it is now, and when to use them over the app's own. */
 function browserRule(tools: readonly TeovoTool[]): string {
   if (!tools.length) return ''
@@ -744,8 +760,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId) })
     if (config.runs?.inline === false) return null
     const claimed = await queue!.claim(rc.runId, worker, leaseMs)
-    const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools } = rc
-    return claimed ? { done: drive(claimed, { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools }) } : null
+    const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior } = rc
+    return claimed ? { done: drive(claimed, { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior }) } : null
   }
 
   /**
@@ -785,8 +801,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // A message the thread already has: the user edited it, or asked for the reply again (same id). Everything from
     // it on is replaced. Only the user's own messages can be sent again.
     const again = earlier.findIndex((m) => m.id === message.id)
+    // Try again (the same words, on the last turn): the reply it replaces is kept as an earlier version of the new one.
+    let prior: UIMessage | undefined
     if (again >= 0) {
       if (earlier[again]!.role !== 'user') return no(400, { error: 'Only your own messages can be sent again.' })
+      const tail = earlier.slice(again + 1)
+      if (wordsOf(earlier[again]!) === wordsOf(message) && !tail.some((m) => m.role === 'user')) prior = tail.filter((m) => m.role === 'assistant').at(-1)
       await storage.removeMessagesFrom(thread.id, message.id)
       earlier = earlier.slice(0, again)
     }
@@ -836,7 +856,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     await storage.saveMessages(thread.id, [saved])
 
     await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first.provider, model: first.modelId, unit: 'messages', amount: 1 }])
-    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}) } }
+    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}), ...(prior ? { prior } : {}) } }
   }
 
   /** One reply, as the panel's stream: from the screen and instructions to the checked, saved answer. */
@@ -982,7 +1002,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // The panel draws numbers and dates in views the same way.
         // A resumed run first sends again what the last try finished, then carries on from there.
         if (rc.replay?.length) for (const c of rc.replay) writer.write(c)
-        else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, at: new Date().toISOString(), ...(seen.size ? { outside: true } : {}) } })
+        else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, at: new Date().toISOString(), ...(seen.size ? { outside: true } : {}), ...(rc.prior ? { earlier: [...earlierOf(rc.prior), asVersion(rc.prior)].slice(-4) } : {}) } as never })
         // Once this reply has read outside text, the panel draws only the app's own links in it (see `links`).
         let outsideSent = seen.size > 0
         const markOutside = () => { if (seen.size && !outsideSent) { outsideSent = true; writer.write({ type: 'message-metadata', messageMetadata: { outside: true } } as never) } }
@@ -1398,7 +1418,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const reply = messages.at(-1)
         // A reply the user stopped keeps what was written so far, marked, so a reload shows it was cut short.
         if (reply && reply.role === 'assistant') {
-          await storage.saveMessages(thread.id, [signal.aborted ? { ...reply, metadata: { ...(reply.metadata as object | undefined), stopped: true } } : reply])
+          const versions = rc.prior ? withEarlier(reply, rc.prior) : reply
+          await storage.saveMessages(thread.id, [signal.aborted ? { ...versions, metadata: { ...(versions.metadata as object | undefined), stopped: true } } : versions])
           // The first reply of a conversation: name it.
           if (config.titles && !signal.aborted && (await storage.listMessages(thread.id)).filter((m) => m.role === 'user').length === 1) {
             await nameThread(reply).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
@@ -1509,7 +1530,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * Run a claimed reply to the end on this server: the stream goes to the log in batches (and straight to anyone this
    * server is sending it to), a heartbeat keeps the lease and listens for Stop, and the run is finished last.
    */
-  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools'>): Promise<void> {
+  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools' | 'prior'>): Promise<void> {
     const q = queue!
     const { identity } = claim.job
     const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: claim.threadId })
@@ -1794,6 +1815,30 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       }
     }
     return json(200, { settings: (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS, tools })
+  }
+
+  /**
+   * POST …/threads/:id/messages/:mid/version { index }: show another version of the last reply (Try again keeps the
+   * earlier ones). Versions are counted oldest first, the current one among them; the chosen one becomes the reply the
+   * conversation continues from.
+   */
+  async function chooseVersion(req: Request, threadId: string, messageId: string): Promise<Response> {
+    const identity = await config.identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    const thread = await config.storage.getThread(identity.tenantId, identity.userId, threadId)
+    if (!thread) return json(404, { error: 'That conversation was not found.' })
+    let body: { index?: unknown }
+    try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    const messages = await config.storage.listMessages(thread.id)
+    const last = messages.at(-1)
+    if (!last || last.id !== messageId || last.role !== 'assistant') return json(409, { error: 'Only the latest reply can be switched.' })
+    const all = [...earlierOf(last), asVersion(last)]
+    const i = typeof body.index === 'number' && Number.isInteger(body.index) ? body.index : -1
+    if (i < 0 || i >= all.length) return json(400, { error: 'There is no such version.' })
+    const chosen = all[i]!
+    const next: UIMessage = { id: last.id, role: 'assistant', parts: chosen.parts, metadata: { ...chosen.metadata, earlier: all.filter((_, k) => k !== i), version: i } }
+    await config.storage.saveMessages(thread.id, [next])
+    return json(200, { message: next })
   }
 
   /** PATCH …/threads/:id { title?, pinned? }: the person renames or pins one of their conversations. */
@@ -2510,6 +2555,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if ((req.method === 'GET' || req.method === 'PUT') && path.endsWith('/settings')) return tenantSettings(req)
         if ((req.method === 'GET' || req.method === 'POST') && path.endsWith('/threads')) return threads(req)
         const t = /\/threads\/([0-9a-f-]{36})(\/archive)?$/i.exec(path)
+        const mv = /\/threads\/([0-9a-f-]{36})\/messages\/([^/]{1,100})\/version$/i.exec(path)
+        if (req.method === 'POST' && mv) return chooseVersion(req, mv[1]!.toLowerCase(), decodeURIComponent(mv[2]!))
         if (req.method === 'PATCH' && t && !t[2]) return renameOrPin(req, t[1]!.toLowerCase())
         const f = /\/threads\/([0-9a-f-]{36})\/views\/([^/]{1,100})\/submit$/i.exec(path)
         if (req.method === 'POST' && f) { const v = decoded(f[2]!); return v === null ? json(400, { error: 'Bad address.' }) : submitForm(req, f[1]!.toLowerCase(), v) }

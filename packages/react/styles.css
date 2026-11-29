@@ -526,6 +526,9 @@ ol.tv-dash-list { counter-reset: q; }
 .tv-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
 .tv-panel .tv-zoom-close { position: absolute; top: 12px; right: 12px; color: #fff; background: rgb(255 255 255 / 0.15); border-radius: 50%; }
 
+/* Versions of a reply (Try again keeps them) */
+.tv-versions { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; font-size: 0.8em; color: var(--tv-muted); font-variant-numeric: tabular-nums; }
+.tv-versions .tv-icon { font-size: 1.2em; line-height: 1; }
 /* History: pin and rename */
 .tv-threads li[data-pinned] .tv-thread-act[aria-pressed='true'] { opacity: 1; color: var(--tv-accent); }
 .tv-thread-name { flex: 1; min-width: 0; margin: 4px 6px; padding: 6px 8px; border: 1px solid var(--tv-accent); border-radius: 8px; background: var(--tv-bg); color: inherit; font: inherit; }
