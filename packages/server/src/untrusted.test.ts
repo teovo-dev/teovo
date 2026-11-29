@@ -36,9 +36,14 @@ it('labels a card prepared after reading outside text, and sends the label to th
   expect(r.body).toContain('"untrustedSources":["customer note"]')
 })
 
-it("doesn't label cards from the app's own data or from the screen", async () => {
-  const r = await run([call('get_total'), call('refund'), say()], text('refund it'), { path: '/orders/142', record: { type: 'order', id: '142' } })
+it("doesn't label cards from the app's own data", async () => {
+  const r = await run([call('get_total'), call('refund'), say()], text('refund it'))
   expect(r.card.untrustedSources).toBeUndefined()
+})
+
+it('counts what the screen says as outside text (records hold what customers wrote)', async () => {
+  const r = await run([call('get_total'), call('refund'), say()], text('refund it'), { path: '/orders/142', record: { type: 'order', id: '142' } })
+  expect(r.card.untrustedSources).toEqual(['screen'])
 })
 
 it('counts a picture the user attached as outside text', async () => {

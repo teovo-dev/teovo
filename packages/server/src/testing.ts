@@ -219,7 +219,8 @@ export function toolErrors(prompt: unknown): string[] {
   for (const m of (Array.isArray(prompt) ? prompt : []) as { role: string; content: unknown }[]) {
     if (m.role !== 'tool' || !Array.isArray(m.content)) continue
     for (const p of m.content as { type: string; output?: { type: string; value: unknown } }[]) {
-      if (p.type === 'tool-result' && p.output?.type === 'error-text') out.push(String(p.output.value))
+      // Errors reach the model fenced as outside text, with a marker that changes every run: compare the words.
+      if (p.type === 'tool-result' && p.output?.type === 'error-text') out.push(String(p.output.value).replace(/<untrusted-[0-9a-f]{8} source="[^"]*">\n?([\s\S]*?)\n?<\/untrusted-[0-9a-f]{8}>/g, '$1'))
     }
   }
   return out

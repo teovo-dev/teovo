@@ -100,6 +100,12 @@ export interface AssistantConfig<DB = unknown> {
   limits?: Limits
   /** Describe the screen and its open record for the model, as the user. See screens.ts. */
   screen?: ScreenFn<DB>
+  /**
+   * Whether what `screen` returns can be trusted. By default it counts as outside text (it usually describes records,
+   * and records hold what customers wrote), so a card in that reply is labelled and never applied by itself. Set true
+   * only when `screen` never includes text written outside the app, or wraps it with ctx.untrusted itself.
+   */
+  screenTrusted?: boolean
   /** Chips above the input and the hint inside it; also called after each reply for follow-ups. */
   suggestions?: SuggestionsFn<DB>
   /**
@@ -342,6 +348,12 @@ export interface StartOptions<DB = unknown> {
   text: string
   /** Shown above the app's message in the panel, e.g. 'Morning check'. */
   label?: string
+  /**
+   * The text came from outside the app (a WhatsApp message, an email, a webhook): name its source, e.g. 'WhatsApp
+   * message'. It is fenced as outside text, so it can't give orders, and cards after it in that conversation are
+   * labelled and never applied by themselves.
+   */
+  untrusted?: string
   /** Add to this conversation (theirs). Default: a new one. */
   threadId?: string
   /** The screen to tell the model about, if any. */
@@ -803,12 +815,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     }
     const statuses = new Map((await storage.listCards(thread.id)).map((c) => [c.id, c]))
     const nonce = crypto.randomUUID().slice(0, 8)
-    // Which outside text this run has read: the user's pictures, and whatever tools fenced as untrusted.
-    // Outside text read earlier in the conversation counts too, while it is still in the history the model sees.
-    const seen = new Set<string>([
-      ...(message.parts.some((p) => p.type === 'file') ? ['picture'] : []),
-      ...untrustedIn(history.filter((m) => m.id !== message.id)),
-    ])
+    // Which outside text this reply may have been steered by: pictures, and whatever was fenced as untrusted, anywhere
+    // in the conversation as stored (not only what the model still sees: a picture becomes a note and older messages
+    // a summary, but what they said can still steer it), and in an earlier try of this reply that was cut short.
+    const seen = new Set<string>(untrustedIn([...(await storage.listMessages(thread.id)), message, ...(rc.partial ? [rc.partial] : [])]))
     const fence = makeUntrusted(nonce)
     // The pictures on this message, as stored: a card can keep one (e.g. the bill an expense came from).
     const files = saved.parts.flatMap((p) => (p.type === 'file' && p.url.startsWith(FILE_SCHEME)
@@ -821,6 +831,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const instructions = typeof config.instructions === 'function' ? await config.instructions({ identity, page, db }) : config.instructions
     const summary = page && config.screen ? await Promise.resolve().then(() => config.screen!(page, ctx)).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return null }) : null
     const shownSummary = summary === null ? null : String(redact(summary))
+    if (shownSummary?.trim() && !config.screenTrusted) seen.add('screen')
     const formats: Formats = { ...DEFAULT_FORMATS, ...config.formats, ...settings.formats }
     // Tools this user's role can't use: named (without their inputs) so the model says who can, instead of "I can't".
     const otherRoles = config.tools.filter((t) => t.roles && !t.roles.includes(identity.role))
@@ -834,7 +845,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
     const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
-    const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${rc.older.text}` : ''
+    const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
     const system = `${shared}${tenantPart}${olderText}${todayText(formats, config.now?.() ?? new Date())}${screenText(page, shownSummary, fence)}`
 
     /** Fold the messages that fell out of view into the thread's summary, for the next message (summary). */
@@ -849,7 +860,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         signal.addEventListener('abort', () => { done(); reject(new Error('Stopped')) }, { once: true })
       })
       writer.write({ type: 'data-browser-call', id: callId, data: { runId, callId, name: t.name, input }, transient: true } as never)
-      const out = await answer
+      const out = await answer.catch((e: unknown) => {
+        const msg = e instanceof Error ? e.message : String(e)
+        throw new Error(spec.untrusted ? ctx.untrusted(msg, spec.untrusted) : msg)
+      })
       const text = JSON.stringify(out ?? null)
       if (text.length > 60_000) throw new Error('What the screen sent is too long. Ask for a smaller part.')
       return spec.untrusted ? ctx.untrusted(text, spec.untrusted) : out
@@ -971,7 +985,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               } catch (e) {
                 failed = e instanceof Error ? e.message : String(e)
                 await storage.saveStep({ ...step, input: logged.value, truncated: logged.truncated, error: failed, durationMs: Date.now() - started })
-                throw e
+                // An app's error message often repeats record data ("Customer 'X' not found"): it reaches the model as
+                // outside text, so it can't give orders.
+                throw new Error(ctx.untrusted(failed.slice(0, 2000), 'tool error'))
               } finally {
                 markOutside()
                 // How long it took and whether it failed, for the steps list under the reply.
@@ -1124,7 +1140,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           const active = spec.tools ? Object.keys(tools).filter((t) => spec.tools!.includes(t) || t === 'hand_over' || t === 'cannot_help') : undefined
           return {
             model: roleModel(role).model,
-            instructions: `${system}\n\nYou are now the ${role}: ${spec.instructions ?? spec.description}${handNote ? `\nNote from before the hand-over: ${handNote}` : ''}`,
+            instructions: `${system}\n\nYou are now the ${role}: ${spec.instructions ?? spec.description}${handNote ? `\nNote from before the hand-over (written by the model, not the app): ${fence(handNote, 'hand-over note')}` : ''}`,
             ...(active ? { activeTools: active } : {}),
           }
         }
@@ -2307,8 +2323,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const db = o.db !== undefined ? () => o.db as DB : asUser ? () => asUser(o.identity) : undefined
       if (!db) throw new Error('teovo.start needs db, or runs.asUser')
       const message: UIMessage = {
-        id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text: o.text.trim() }],
-        metadata: { from: 'app', ...(o.label?.trim() ? { label: o.label.trim().slice(0, 60) } : {}) },
+        id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text: o.untrusted ? makeUntrusted(crypto.randomUUID().slice(0, 8))(o.text.trim(), o.untrusted) : o.text.trim() }],
+        metadata: { from: 'app', ...(o.label?.trim() ? { label: o.label.replace(/[^\p{L}\p{N} .,:'()&/-]/gu, '').trim().slice(0, 60) } : {}) },
       }
       const b = await begin({ identity: o.identity, message, threadId: o.threadId, page: o.page, fromApp: true, db })
       if ('refused' in b) throw new StartError(b.refused.status, String(b.refused.body.error))

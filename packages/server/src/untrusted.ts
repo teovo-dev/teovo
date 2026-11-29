@@ -28,7 +28,8 @@ export function untrustedIn(messages: readonly { role: string; parts: readonly u
 
 export function makeUntrusted(nonce: string) {
   return (text: string, source: string): string => {
-    const clean = text.replaceAll(`untrusted-${nonce}`, 'untrusted')   // it can't close the fence early
+    // It can't close the fence early, nor fake another fence's ends: any marker inside is defused, whatever its case.
+    const clean = text.replace(/<\s*\/?\s*untrusted-[^>]{0,80}>/gi, '[marker removed]').replace(new RegExp(`untrusted-${nonce}`, 'gi'), 'untrusted')
     const src = source.replace(/[^\w .-]/g, '').slice(0, 40)
     return `<untrusted-${nonce} source="${src}">\n${clean}\n</untrusted-${nonce}>`
   }
