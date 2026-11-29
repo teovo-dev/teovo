@@ -316,6 +316,12 @@ export interface AssistantConfig<DB = unknown> {
     auditFailed?: (entry: Omit<AuditInput, 'request'>, error: unknown) => void
     /** A done-check refused a reply (attempt 0 is the first try). `final` when no try is left and the user got CHECK_FAILED. */
     check?: (c: { runId: string; name: string; problem: string; attempt: number; final: boolean }, identity: Identity) => void
+    /**
+     * A reply ended (done, failed or stopped), once, after it was saved, on whichever server ran it: the whole of it
+     * in one event, for the app's own learning, analytics or follow-up work. Personal details are hidden as in the run
+     * log (`redact`). A hook that throws goes to `error` and never affects the reply.
+     */
+    reply?: (event: ReplyEvent, identity: Identity) => void | Promise<void>
   }
 }
 
@@ -503,6 +509,33 @@ function decoded(s: string): string | null {
 }
 
 /** The admin powers `powers` can give to different roles. */
+/** What happened in one reply (on.reply). */
+export interface ReplyEvent {
+  runId: string
+  threadId: string
+  status: 'done' | 'failed' | 'stopped'
+  error?: string
+  /** The person's message, and any they added while it was being written (midReply 'join'). */
+  question: string
+  joined: string[]
+  /** The reply's words as the person saw them. */
+  answer: string
+  /** The screen they were on. */
+  page?: Page
+  /** The app's tools the reply called, in order: input as in the run log, and whether it worked. */
+  tools: { name: string; input: unknown; ok: boolean }[]
+  /** Cards it made, and whether each was applied at once (its level) or waits for the person. */
+  cards: { id: string; kind: string; title: string; applied: boolean }[]
+  /** Reports it wrote. */
+  reports: { id: string; title: string; version: number }[]
+  /** Outside text it read (sources), if any. */
+  outside: string[]
+  /** The models that answered, what it used, and how long it took. */
+  models: string[]
+  used: Totals
+  ms: number
+}
+
 export interface ReplyLimits {
   steps?: number
   seconds?: number
@@ -1029,6 +1062,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const spend = rc.ownKey ? undefined : config.spend
     let held = rc.held
     const used: Totals = { messages: 1 }
+    // What this reply did, for on.reply when it has ended (filled in as it goes).
+    const happened = { started: Date.now(), tools: [] as ReplyEvent['tools'], cards: [] as ReplyEvent['cards'], reports: [] as ReplyEvent['reports'], joined: [] as string[], status: 'done' as ReplyEvent['status'], error: undefined as string | undefined }
     let outOf: string | undefined
     const reserve = async (amount: number, reason?: string, auto = false): Promise<boolean> => {
       if (!spend) return true
@@ -1232,6 +1267,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 }
                 const result = clip(t.kind === 'read' ? out : redact(out), max)   // a card's payload stays whole on the card, not in the log
                 await storage.saveStep({ ...step, input: logged.value, output: result.value, truncated: logged.truncated || result.truncated, durationMs: Date.now() - started })
+                happened.tools.push({ name: t.name, input: logged.value, ok: true })
                 if (t.kind === 'propose') {
                   const p = out as Proposal
                   const recordVersion = await recordVersionOf(p, ctx)
@@ -1259,6 +1295,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                     }
                   }
                   runCards.push({ kind: card.kind, title: card.title, ...(applied ? { applied: true } : {}) })
+                  happened.cards.push({ id: card.id, kind: card.kind, title: card.title, applied: Boolean(applied) })
                   shown = true
                   writer.write({ type: 'data-card', id: card.id, data: publicCard(applied ?? card) })
                   if (applied) {
@@ -1280,6 +1317,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               } catch (e) {
                 failed = e instanceof Error ? e.message : String(e)
                 await storage.saveStep({ ...step, input: logged.value, truncated: logged.truncated, error: failed, durationMs: Date.now() - started })
+                happened.tools.push({ name: t.name, input: logged.value, ok: false })
                 // An app's error message often repeats record data ("Customer 'X' not found"): it reaches the model as
                 // outside text, so it can't give orders.
                 throw new Error(ctx.untrusted(failed.slice(0, 2000), 'tool error'))
@@ -1356,6 +1394,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               made++
               shown = true
               writer.write({ type: 'data-report', id, data: { id, firstId: firstId ?? id, version, title: name, sections: checked.sections.length } })
+              happened.reports.push({ id, title: name, version })
               return `Saved as report ${reportRef(id)} "${name}"${version > 1 ? `, version ${version}` : ''}. It is shown to the user as a card they can open. ` +
                 'Do not repeat its contents; say in one sentence what is in it.'
             },
@@ -1579,6 +1618,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         }))[0] as UserModelMessage
         const takeJoined = (m: UIMessage) => {
           joinedTaken.add(m.id)
+          happened.joined.push(String(redact(wordsOf(m))))
           used.messages = (used.messages ?? 1) + 1
           for (const src of untrustedIn([m])) seen.add(src)   // a joined picture or document is outside text too
         }
@@ -1724,6 +1764,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
         async function finish(status: 'done' | 'failed' | 'stopped', error?: unknown) {
           joinedPolling = false
+          happened.status = status
+          if (error) happened.error = error instanceof Error ? error.message : String(error)
           if (await (rc.owns?.() ?? true)) await rc.end({ status, model: answering().modelId, ...(error ? { error: error instanceof Error ? error.message : String(error) } : {}) })
           if (watch && status !== 'stopped') {
             const why = status === 'failed' ? error : fellFrom?.error
@@ -1773,6 +1815,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           if (!signal.aborted && LOOKS_LIKE_A_LESSON.test(text) && memoryOn(settings)) {
             await learn(identity, thread.id, 'The person may have corrected the assistant or given it a lasting rule.').catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
           }
+        }
+        // The whole reply, once, for the app (on.reply).
+        if (config.on?.reply) {
+          const event: ReplyEvent = {
+            runId, threadId: thread.id, status: signal.aborted ? 'stopped' : happened.status, ...(happened.error ? { error: happened.error } : {}),
+            question: String(redact(text)), joined: happened.joined,
+            answer: String(redact(reply && reply.role === 'assistant' ? wordsOf(reply) : '')),
+            ...(page ? { page } : {}), tools: happened.tools, cards: happened.cards, reports: happened.reports,
+            outside: [...seen], models: [...byModel.values()].map((m) => m.model), used: { ...used }, ms: Date.now() - happened.started,
+          }
+          await Promise.resolve().then(() => config.on!.reply!(event, identity)).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
         }
       },
     })
