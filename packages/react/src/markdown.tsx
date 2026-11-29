@@ -4,12 +4,41 @@ import { Fragment, type ReactNode } from 'react'
  * A small Markdown renderer for replies: paragraphs, line breaks, headings, bullet and numbered lists, bold,
  * italics, inline code, code blocks and links. It builds React elements and never inserts HTML, so a reply can't
  * carry a script or a fake form. Links open in a new tab and must be http(s) or mailto.
+ *
+ * A link is also a way to send data out of the app: injected text can ask the model for a link with a customer's
+ * phone number in its address. So a link is drawn only to this app's own site or to a host in `links.hosts`, its real
+ * host is shown beside it, and a reply that read outside text (`links.outside`) links only to this app. Any other link
+ * is shown as plain text, address and all, so the user sees where it would go.
  */
-export function Markdown({ text }: { text: string }) {
-  return <div className="tv-md">{blocks(text)}</div>
+export interface LinkRules {
+  /** Other sites a reply may link to, e.g. ['docs.example.com', '*.example.com'], or '*' for any. Default: none. */
+  hosts?: readonly string[] | '*'
+  /** This reply read outside text (a note, a picture, a web page): only links to this app's own site. */
+  outside?: boolean
 }
 
-function blocks(text: string): ReactNode[] {
+export function Markdown({ text, links }: { text: string; links?: LinkRules }) {
+  return <div className="tv-md">{blocks(text, links ?? {})}</div>
+}
+
+/** Whether a reply may link to this address, and the host to show beside it ('' for this app's own pages). */
+export function linkCheck(href: string, rules: LinkRules, here: string | undefined = globalThis.location?.host): { ok: boolean; host: string } {
+  if (/^mailto:/i.test(href)) return { ok: !rules.outside, host: '' }
+  if (!/^https?:\/\//i.test(href)) return { ok: false, host: '' }
+  let host: string
+  try { host = new URL(href).host.toLowerCase() } catch { return { ok: false, host: '' } }
+  if (here && host === here.toLowerCase()) return { ok: true, host: '' }
+  if (rules.outside) return { ok: false, host }
+  const hosts = rules.hosts ?? []
+  const ok = hosts === '*' || hosts.some((h) => {
+    const x = h.toLowerCase()
+    return x.startsWith('*.') ? host.endsWith(x.slice(1)) : host === x
+  })
+  return { ok, host }
+}
+
+function blocks(text: string, links: LinkRules): ReactNode[] {
+  const inline = (t: string) => inlineWith(t, links)
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   const out: ReactNode[] = []
   let i = 0
@@ -57,9 +86,8 @@ function blocks(text: string): ReactNode[] {
   return out
 }
 
-const SAFE_LINK = /^(https?:\/\/|mailto:)/i
-
-function inline(text: string): ReactNode[] {
+function inlineWith(text: string, links: LinkRules): ReactNode[] {
+  const inline = (t: string) => inlineWith(t, links)
   const out: ReactNode[] = []
   // Code first, then links, bold, italics. Each match is drawn as an element; everything else stays text.
   const re = /`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*\s][^*]*)\*|_([^_\s][^_]*)_/g
@@ -69,7 +97,13 @@ function inline(text: string): ReactNode[] {
     if (m.index > last) out.push(text.slice(last, m.index))
     const k = out.length
     if (m[1] !== undefined) out.push(<code key={k}>{m[1]}</code>)
-    else if (m[2] !== undefined) out.push(SAFE_LINK.test(m[3]!) ? <a key={k} href={m[3]} target="_blank" rel="noopener noreferrer">{m[2]}</a> : `${m[2]} (${m[3]})`)
+    else if (m[2] !== undefined) {
+      const { ok, host } = linkCheck(m[3]!, links)
+      const shown = host && !m[2].toLowerCase().includes(host)
+      out.push(ok
+        ? <Fragment key={k}><a href={m[3]} target="_blank" rel="noopener noreferrer">{m[2]}</a>{shown ? <span className="tv-link-host"> ({host})</span> : null}</Fragment>
+        : `${m[2]} (${m[3]})`)
+    }
     else if (m[4] !== undefined || m[5] !== undefined) out.push(<strong key={k}>{inline(m[4] ?? m[5]!)}</strong>)
     else out.push(<em key={k}>{inline(m[6] ?? m[7]!)}</em>)
     last = re.lastIndex

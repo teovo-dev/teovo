@@ -8,7 +8,7 @@ import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
 import type { ClaimedRun, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
 import { toolsFor, type Action, type Identity, type RecordLink, type Proposal, type TeovoTool, type ToolContext } from './tools.js'
-import { makeUntrusted, UNTRUSTED_RULE } from './untrusted.js'
+import { makeUntrusted, untrustedIn, UNTRUSTED_RULE } from './untrusted.js'
 
 import { makeRedactor, type RedactOptions } from './redact.js'
 import { alertWatch, type AlertRules } from './alerts.js'
@@ -27,6 +27,14 @@ export type { Page } from './screens.js'
 export interface AssistantConfig<DB = unknown> {
   /** Who is asking, from the request (cookie, token, header). Return null to refuse with 401. Required. */
   identify: (req: Request) => Promise<Identity | null> | Identity | null
+  /**
+   * Other sites whose pages may send changes here (POST, PUT, DELETE), e.g. ['https://app.example.com'] when the
+   * page and the API are on different origins. A browser request from any other site is refused with 403, so a page
+   * elsewhere can't use a signed-in person's cookie to confirm a card. Requests with no Origin header (servers,
+   * scripts) are let through: they carry no browser cookie. Default: only the API's own origin. `'*'` turns the
+   * check off (only when `identify` never reads cookies).
+   */
+  allowedOrigins?: readonly string[] | '*'
   /** A database client acting as this person; every tool receives it as ctx.db. Required. */
   asUser: (identity: Identity, req: Request) => Promise<DB> | DB
   tools: readonly TeovoTool<any, any, DB>[]
@@ -87,6 +95,13 @@ export interface AssistantConfig<DB = unknown> {
   formats?: Partial<Formats>
   /** Let users attach pictures (a bill, a screenshot). Off unless given. The model must be able to read images. */
   attachments?: AttachmentRules
+  /**
+   * Which other websites a reply may link to. A link can carry data out of the app (injected text can ask for a link
+   * with a customer's phone number in it), so by default the panel draws links only to the app's own site and shows
+   * any other address as plain text. `hosts: ['docs.example.com', '*.example.com']` allows those, `'*'` allows any
+   * (not recommended). In a reply that read outside text, only the app's own links are drawn, whatever this says.
+   */
+  links?: { hosts?: readonly string[] | '*' }
   /**
    * Readers: one input (text, a picture or a recording) in, one answer in a fixed shape out, e.g. a WhatsApp order →
    * an order draft, a bill photo → an expense draft. Same models, fallback, limits and usage as the chat; no
@@ -739,7 +754,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const statuses = new Map((await storage.listCards(thread.id)).map((c) => [c.id, c]))
     const nonce = crypto.randomUUID().slice(0, 8)
     // Which outside text this run has read: the user's pictures, and whatever tools fenced as untrusted.
-    const seen = new Set<string>(message.parts.some((p) => p.type === 'file') ? ['picture'] : [])
+    // Outside text read earlier in the conversation counts too, while it is still in the history the model sees.
+    const seen = new Set<string>([
+      ...(message.parts.some((p) => p.type === 'file') ? ['picture'] : []),
+      ...untrustedIn(history.filter((m) => m.id !== message.id)),
+    ])
     const fence = makeUntrusted(nonce)
     // The pictures on this message, as stored: a card can keep one (e.g. the bill an expense came from).
     const files = saved.parts.flatMap((p) => (p.type === 'file' && p.url.startsWith(FILE_SCHEME)
@@ -830,7 +849,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // The panel draws numbers and dates in views the same way.
         // A resumed run first sends again what the last try finished, then carries on from there.
         if (rc.replay?.length) for (const c of rc.replay) writer.write(c)
-        else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats } })
+        else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, ...(seen.size ? { outside: true } : {}) } })
+        // Once this reply has read outside text, the panel draws only the app's own links in it (see `links`).
+        let outsideSent = seen.size > 0
+        const markOutside = () => { if (seen.size && !outsideSent) { outsideSent = true; writer.write({ type: 'message-metadata', messageMetadata: { outside: true } } as never) } }
         const tools: ToolSet = {}
         const off = new Set(settings.toolsOff ?? [])
         for (const t of toolsFor(config.tools, identity).filter((x) => !off.has(x.name) && (!x.browser || rc.browserTools?.includes(x.name)))) {
@@ -901,6 +923,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 await storage.saveStep({ ...step, input: logged.value, truncated: logged.truncated, error: failed, durationMs: Date.now() - started })
                 throw e
               } finally {
+                markOutside()
                 // How long it took and whether it failed, for the steps list under the reply.
                 writer.write({ type: 'data-step', id: toolCallId, data: { name: t.name, kind: t.kind, state: 'done', ...(t.label ? { label: t.label } : {}), ms: Date.now() - started, ...(failed ? { error: failed.slice(0, 300) } : {}) } })
               }
@@ -1908,6 +1931,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       readers: (config.readers ?? []).filter((r) => !r.roles || r.roles.includes(identity.role)).map((r) => r.name),
       ...(config.name?.trim() ? { name: config.name.trim() } : {}),
       ...(config.formats?.locale ? { locale: config.formats.locale } : {}),
+      ...(config.links?.hosts ? { linkHosts: config.links.hosts } : {}),
       ...(p.notice ? { notice: p.notice, noticeId: await noticeId(p.notice) } : {}),
     })
   }
@@ -2112,6 +2136,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     },
     /** Mount under any path, e.g. app.all('/api/assistant/*', teovo.fetch). Handles POST …/chat (a message sent again replaces it and what came after), POST …/runs/:id/rating, GET …/threads, GET …/threads/:id, POST …/threads/:id/archive, GET …/suggestions, GET/PUT …/settings and POST …/cards/:id/(confirm|skip|undo). */
     async fetch(req: Request, ctx?: WaitUntil): Promise<Response> {
+      if (!sameSite(req, config.allowedOrigins)) return json(403, { error: 'This request came from another site.' })
       const route = async (): Promise<Response> => {
         const path = new URL(req.url).pathname
         if (req.method === 'POST' && path.endsWith('/chat')) return chat(req, ctx)
@@ -2156,6 +2181,25 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       try { return await route() } catch (e) { if (e instanceof IdentifyError) return json(e.status, { error: e.message }); throw e }
     },
   }
+}
+
+/**
+ * Whether a request that changes something came from the app's own pages (or an allowed origin), not another site
+ * using the person's cookies. Reads are let through: a page on another site can't read the answer.
+ */
+export function sameSite(req: Request, allowed: AssistantConfig['allowedOrigins']): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' || allowed === '*') return true
+  const origin = req.headers.get('origin')
+  if (!origin || origin === 'null') {
+    // No Origin: a server or a script, unless the browser says it is another site (or sent an opaque 'null').
+    return origin !== 'null' && req.headers.get('sec-fetch-site') !== 'cross-site'
+  }
+  let host: string
+  try { host = new URL(origin).host.toLowerCase() } catch { return false }
+  if ((allowed ?? []).some((a) => a.replace(/\/+$/, '').toLowerCase() === origin.toLowerCase())) return true
+  // The API's own host, as the browser addressed it: behind a proxy the request URL may be internal.
+  const own = [new URL(req.url).host, req.headers.get('host'), req.headers.get('x-forwarded-host')?.split(',')[0]?.trim()]
+  return own.some((h) => h && h.toLowerCase() === host)
 }
 
 /** Spread into a ToolContext: adds `file` only when the assistant keeps files. */

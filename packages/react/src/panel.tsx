@@ -253,7 +253,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
 }
 
 function Message({ message, ask, stopped, last, busy, ...props }: { message: TeovoMessage; ask: (t: string) => void; stopped?: boolean; last: boolean; busy: boolean } & AssistantPanelProps) {
-  const { runAction, submitForm, chat } = useAssistant()
+  const { runAction, submitForm, chat, policy } = useAssistant()
   const [editing, setEditing] = useState<string | null>(null)
   const ownText = message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n')
   if (editing !== null) {
@@ -283,7 +283,7 @@ function Message({ message, ask, stopped, last, busy, ...props }: { message: Teo
       {message.parts.map((p, i) => [p, i] as const).sort(([a], [b]) => Number(a.type === 'data-action') - Number(b.type === 'data-action')).map(([p, i]) => {
         if (p.type === 'text') {
           if (!p.text) return null
-          const drawn = props.renderText ? props.renderText(p.text) : message.role === 'assistant' ? <Markdown text={p.text} /> : p.text
+          const drawn = props.renderText ? props.renderText(p.text) : message.role === 'assistant' ? <Markdown text={p.text} links={{ hosts: policy.linkHosts ?? [], outside: message.metadata?.outside === true }} /> : p.text
           return <div key={i} className="tv-text">{drawn}</div>
         }
         if (p.type === 'file') {

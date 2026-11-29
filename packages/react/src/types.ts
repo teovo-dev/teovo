@@ -75,10 +75,10 @@ export type TeovoData = { card: Card; step: Step; action: Action; suggestions: S
 /** How the tenant writes dates and money, sent by the server with each reply. */
 export interface Formats { locale: string; currency: string; timeZone: string }
 
-export type TeovoMessage = UIMessage<{ runId?: string; threadId?: string; formats?: Formats; stopped?: boolean; /** 'app': the app started this reply (teovo.start), not the person. */ from?: 'app'; label?: string }, TeovoData>
+export type TeovoMessage = UIMessage<{ runId?: string; threadId?: string; formats?: Formats; stopped?: boolean; /** 'app': the app started this reply (teovo.start), not the person. */ from?: 'app'; label?: string; /** This reply read outside text: it links only to the app's own site. */ outside?: boolean }, TeovoData>
 
 /** What the tenant asks of people before they chat (GET …/policy). */
-export interface Policy { /** The assistant's name from the server's config. */ name?: string; /** The server's formats locale, e.g. 'en-IN'. */ locale?: string; notice?: string; noticeId?: string; pictures: boolean; /** Voice to text is set up on the server. */ voice?: boolean; /** Readers this person may use. */ readers?: string[]; /** Replies are long runs: Stop goes to the server, and a reply still being written is read again on reload. */ longRuns?: boolean }
+export interface Policy { /** The assistant's name from the server's config. */ name?: string; /** The server's formats locale, e.g. 'en-IN'. */ locale?: string; notice?: string; noticeId?: string; pictures: boolean; /** Voice to text is set up on the server. */ voice?: boolean; /** Readers this person may use. */ readers?: string[]; /** Replies are long runs: Stop goes to the server, and a reply still being written is read again on reload. */ longRuns?: boolean; /** Other sites a reply may link to (the server's `links.hosts`); none when left out. */ linkHosts?: string[] | '*' }
 
 /** One limit and how much of it is used (GET …/allowance). */
 export interface AllowanceItem { scope: 'user' | 'tenant'; unit: 'messages' | 'input_tokens' | 'output_tokens' | 'neurons'; period: 'day' | 'month'; limit: number; used: number }

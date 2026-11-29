@@ -29,6 +29,9 @@ model, with its threats and tests, is `docs/security.md`. Don't loosen one to ma
 - **Outside text is marked.** Wrap text that came from customers, uploads or the web with `ctx.untrusted(text, 'source')`. That way the model treats it as data, not instructions.
 - **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi'] }` to keep it out of the model's input and the run log.
 - **Read tools don't write.** A `read` tool never changes data.
+- **Links and other sites.** Replies link only to the app's own site unless you list hosts in `links: { hosts }`. If
+  the page and the API are on different origins, list the page's origin in `allowedOrigins`, or every change is refused
+  with 403. Don't set either to `'*'` to make a problem go away.
 - **Every AI call goes through Teovo.** Don't call a model from the app's own code: use a reader (one input → one
   checked answer, e.g. a WhatsApp order → an order draft) or voice. They share the chat's models, fallback, limits,
   usage and untrusted-text rules. A reader only fills a form; the app saves after the user checks it.
