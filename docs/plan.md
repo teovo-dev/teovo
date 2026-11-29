@@ -30,7 +30,8 @@ Each phase ends with a test in a real app.
    ([decision 0002](decisions/0002-secure-by-default.md)). Every gap in [security](security.md) is closed, and the
    attack suite runs in CI with its pass rate published. Runs alongside phases 4 to 6; its gaps go before new v2 rows.
    - Ends when: security.md lists no gaps, and someone outside the team has tried to break it and reported back.
-   - Status: every listed gap is closed and the attack suite (17 attacks against a hijacked model) holds in CI.
+   - Status: the first six gaps (from a quick read, not an audit) are closed and the attack suite (17 attacks against a
+     hijacked model) holds in CI. A full audit is under way; its findings go in security.md.
      Left: the attacks against real models, and an outside test.
 8. **Public release.** Docs site, example app and a versioning policy.
    - Ends when: someone outside the team installs it from the docs alone.

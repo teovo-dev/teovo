@@ -103,9 +103,17 @@ forgotten: no `redact`, no `limits`, no `noClaimedChanges`, a card with no `curr
 returns outside text without `untrusted` fields). The command exits 1 on a risk, so it can run in CI. An app can also
 put `expect(teovo.audit().filter((f) => f.level === 'risk')).toEqual([])` in its own tests.
 
-## Closing the gaps
+## Full audit: in progress
 
-Every gap listed when Teovo took on the "most secure" claim is closed:
+The first six gaps below came from one quick read of the code, not from an audit, so closing them does not mean
+Teovo has no security problems. A full audit is under way (started 29 Nov 2026), area by area: every endpoint, every
+way outside text gets in, runs without a person present, the database and its row-level rules, the browser panel, and
+the change path with its audit trail and permissions. Its findings, ranked by severity, will be listed here with what
+was done about each. Until it is finished, read "Built" above as "built and tested", not "proven safe".
+
+## The first gaps
+
+The gaps listed when Teovo took on the "most secure" claim:
 
 1. ~~Remember outside text for the whole conversation.~~ Built.
 2. ~~Links only to the app and hosts it allows.~~ Built.
