@@ -208,9 +208,11 @@ export interface RunJob {
   ownKey?: boolean
   /** When it was queued (ISO). A run that waits longer than runs.maxWaitMs is not started. */
   queuedAt?: string
+  /** Higher goes first: 10 for a person waiting, 0 for a reply the app started (teovo.start). Default 0. */
+  priority?: number
 }
 export interface ClaimedRun { id: string; threadId: string; tenantId: string; userId: string; attempts: number; job: RunJob; stopRequested: boolean }
-export interface RunState { id: string; threadId: string; tenantId: string; userId: string; status: RunStatus; attempts: number; job?: RunJob }
+export interface RunState { id: string; threadId: string; tenantId: string; userId: string; status: RunStatus; attempts: number; job?: RunJob; /** While running: until when its server holds it (ISO). */ leaseUntil?: string }
 /** A batch of a reply's stream, as the panel reads it; seq counts batches from 0 within one try. */
 export interface RunEvents { seq: number; chunks: unknown[] }
 
@@ -226,6 +228,11 @@ export interface RunQueue {
   waiting(limit: number): Promise<string[]>
   /** Take a run if it is still waiting; attempts go up by one. Null when another server got it first, or it ended. */
   claim(id: string, worker: string, leaseMs: number): Promise<ClaimedRun | null>
+  /**
+   * Take the next waiting run, the highest priority first, then the oldest; one statement, so many servers each get a
+   * different one (Postgres: FOR UPDATE SKIP LOCKED). Optional: without it, servers try `waiting` one by one.
+   */
+  claimNext?(worker: string, leaseMs: number): Promise<ClaimedRun | null>
   /** Keep holding a run. Null when this worker no longer holds it (its lease ran out and another server took it). */
   renew(id: string, worker: string, leaseMs: number): Promise<{ stop: boolean } | null>
   /** Give a run back unfinished (a server shutting down): another server can take it at once, and the try doesn't count. */
@@ -498,6 +505,12 @@ export function memoryStorage() {
     },
     queue: {
       async enqueue(id, job) { const r = runs.get(id); if (r) r.job = structuredClone(job) },
+      async claimNext(worker, leaseMs) {
+        const now = Date.now()
+        const next = [...runs.values()].filter((r) => r.job && (r.status === 'queued' || (r.status === 'running' && (r.leaseUntil ?? 0) < now)))
+          .sort((a, b) => (b.job!.priority ?? 0) - (a.job!.priority ?? 0) || a.startedAt.getTime() - b.startedAt.getTime())[0]
+        return next ? this.claim(next.id, worker, leaseMs) : null
+      },
       async waiting(limit) {
         const now = Date.now()
         return [...runs.values()].filter((r) => r.job && (r.status === 'queued' || (r.status === 'running' && (r.leaseUntil ?? 0) < now)))
@@ -529,7 +542,7 @@ export function memoryStorage() {
       },
       async state(id) {
         const r = runs.get(id)
-        return r ? { id, threadId: r.threadId, tenantId: r.tenantId, userId: r.userId, status: r.status, attempts: r.attempts ?? 0, ...(r.job ? { job: structuredClone(r.job) } : {}) } : null
+        return r ? { id, threadId: r.threadId, tenantId: r.tenantId, userId: r.userId, status: r.status, attempts: r.attempts ?? 0, ...(r.job ? { job: structuredClone(r.job) } : {}), ...(r.status === 'running' && r.leaseUntil ? { leaseUntil: new Date(r.leaseUntil).toISOString() } : {}) } : null
       },
       async active(threadId) {
         return [...runs.values()].filter((r) => r.threadId === threadId && (r.status === 'queued' || r.status === 'running'))

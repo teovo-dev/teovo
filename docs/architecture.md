@@ -101,6 +101,15 @@ and hears Stop then; one that misses its lease is taken over, and the new try fi
 last finished tool step. A panel reading a reply that is taken over gets a transient `data-resumed` part and reads it
 afresh.
 
+Scheduling and running are separate. Teovo's own workers take the next reply with `FOR UPDATE SKIP LOCKED` (on
+Postgres), highest priority first: 10 for a person waiting, 0 for a reply the app started. An app that already has a
+job queue (pg-boss, BullMQ, Cloud Tasks, Cloudflare Queues) gives `runs.enqueue`: Teovo hands it each reply, the queue
+decides when and where it runs (its priorities, concurrency and autoscaling), and the app's job calls
+`teovo.runQueued(runId)`, which claims and runs it with the same lease, resume, Stop and stream. A reply whose server
+died is handed back to the queue (`again`) within seconds, by `teovo.sweep()` or by a server streaming it, whatever the
+queue's own redelivery time. At scale the limits are the model providers and each running reply's writes (a heartbeat
+every 2 s, stream batches every 300 ms), not the queue.
+
 ## Stream parts
 
 Teovo uses the Vercel AI SDK's UI message stream (decision [0001](decisions/0001-wire-format.md)), so its React hooks read it as is.

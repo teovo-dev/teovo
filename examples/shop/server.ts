@@ -22,6 +22,10 @@ const dbUrl = process.env.TEOVO_DATABASE_URL
 if (!dbUrl) throw new Error('Set TEOVO_DATABASE_URL in examples/shop/.env')
 
 // ---------- Teovo -------------------------------------------------------------------------------------------------
+type AppJob = { runId: string; priority: number; again: boolean }
+/** DEMO_APP_QUEUE: the shop's own job queue (in memory, standing in for pg-boss). */
+const appJobs: AppJob[] = []
+
 const pool = new pg.Pool({ connectionString: dbUrl, options: '-c search_path=teovo_demo' })
 await pool.query('create schema if not exists teovo_demo')
 const query = (text: string, params?: unknown[]) => pool.query(text, params as unknown[])
@@ -119,7 +123,12 @@ const teovo = createAssistant({
   storage: postgresStorage(query),
   // Long runs: a reply goes on when the panel closes, Stop works from any server, and a reply this server was writing
   // when it stopped is carried on from its last finished step by the next server to start (startWorker below).
-  runs: { asUser: (identity) => ({ role: identity.role }), leaseMs: 10_000 },
+  runs: {
+    asUser: (identity) => ({ role: identity.role }), leaseMs: 10_000,
+    // DEMO_APP_QUEUE=1: replies go to the shop's own job queue (below, standing in for pg-boss or BullMQ), whose
+    // worker runs each with teovo.runQueued; Teovo still keeps the reply's lease, resume, Stop and stream.
+    ...(process.env.DEMO_APP_QUEUE ? { enqueue: (job: AppJob) => { appJobs.push(job); console.log(`app queue: got ${job.runId.slice(0, 8)} (priority ${job.priority}${job.again ? ', again' : ''})`) } } : {}),
+  },
   // For trying the summary by hand: DEMO_SUMMARY=1 npm run server keeps only 4 messages whole, so older ones are
   // summarized after a couple of questions (normally 30 are kept).
   ...(process.env.DEMO_SUMMARY ? { historyMessages: 4, summary: true } : {}),
@@ -492,6 +501,22 @@ createServer(async (req, res) => {
   }
 }).listen(port, () => console.log(`Teovo example shop API on http://localhost:${port}`))
 
-// Picks up replies a stopped or crashed server left (and on shutdown hands this one's back for the next).
-const worker = teovo.startWorker()
-for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void worker.stop({ waitMs: 3000 }).then(() => process.exit(0)) })
+if (process.env.DEMO_APP_QUEUE) {
+  // The shop's own queue's worker: highest priority first, two at a time; a sweep every 10 s hands back replies whose
+  // server stopped. A real app's job handler is this one call: teovo.runQueued(job.runId).
+  let running = 0
+  setInterval(() => {
+    while (running < 2 && appJobs.length) {
+      appJobs.sort((a, b) => b.priority - a.priority)
+      const job = appJobs.shift()!
+      running++
+      console.log(`app queue: running ${job.runId.slice(0, 8)}`)
+      void teovo.runQueued(job.runId).then((r) => console.log(`app queue: ${job.runId.slice(0, 8)} ${r.status}`)).finally(() => { running-- })
+    }
+  }, 500)
+  setInterval(() => { void teovo.sweep() }, 10_000)
+} else {
+  // Picks up replies a stopped or crashed server left (and on shutdown hands this one's back for the next).
+  const worker = teovo.startWorker()
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) process.once(signal, () => { void worker.stop({ waitMs: 3000 }).then(() => process.exit(0)) })
+}
