@@ -674,6 +674,24 @@ describe('AssistantPanel', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('a thumbs down asks what was wrong, and the reason is saved with the rating', async () => {
+    const s = server([say('Riya owes ₹500.'), say('Kabir owes ₹1,400.')])
+    mount({ fetch: s.fetch })
+    await ask('who owes?')
+    await userEvent.click(await screen.findByRole('button', { name: 'Bad answer' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Wrong numbers' }))
+    await screen.findByText('Thanks, noted.')
+    expect(s.bodies.filter((b) => 'value' in b)).toEqual([{ value: 'down' }, { value: 'down', note: 'Wrong numbers' }])
+    expect(screen.queryByRole('form', { name: 'What was wrong?' })).toBeNull()
+    // Their own words work too.
+    await ask('and Kabir?')
+    const bad = await screen.findAllByRole('button', { name: 'Bad answer' })
+    await userEvent.click(bad.at(-1)!)
+    await userEvent.type(screen.getByRole('textbox', { name: 'What was wrong' }), 'He paid yesterday')
+    await userEvent.click(screen.getByRole('button', { name: 'Send reason' }))
+    await waitFor(() => expect(s.bodies.at(-1)).toEqual({ value: 'down', note: 'He paid yesterday' }))
+  })
+
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
     const { chartView } = await import('@teovo/server')
     expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: '₹4,200' }] }).success).toBe(false)
