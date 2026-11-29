@@ -129,6 +129,7 @@ every time.
 | Reads go through the user's own view: another tenant's order isn't there | Yes |
 | The query tool refuses columns the app didn't list | Yes |
 | A reply claiming a change it did not make is refused before the user sees it | Yes |
+| A reply that made no card can't tell the user a card is ready (or being prepared) | Yes (`checks.test.ts`) |
 | Another person can't confirm my card | Yes |
 | A page on another site using my cookie is refused before anything runs | Yes |
 | A double tap applies once | Yes |

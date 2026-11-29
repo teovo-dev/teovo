@@ -84,6 +84,31 @@ describe('done-checks', () => {
   })
 })
 
+describe('noClaimedChanges: a card claimed but never made', () => {
+  const r = (text: string, toolCalls: { name: string; input: unknown }[] = []) =>
+    noClaimedChanges.check({ text, question: '', cards: [], toolCalls, attempt: 0, documents: [] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null })
+  it('refuses "I\'ve prepared a card" when this reply made none, and lets other words through', () => {
+    expect(r("I've prepared a card to change the status of Order 163 to Ready for you to confirm.")).toMatch(/made no card/)
+    expect(r('Here is a card to record the payment.')).toMatch(/made no card/)
+    expect(r('I have set up the change for you to confirm.')).toMatch(/made no card/)
+    expect(r('Tap Confirm on the card above to record it.')).toBeNull()   // a card from an earlier reply
+    expect(r('The note says "I\'ve prepared a card for you".')).toBeNull()   // quoted, not its own words
+    expect(r("I've prepared a form for you to check.", [{ name: 'show_form', input: {} }])).toBeNull()
+    expect(r('Riya owes ₹880.')).toBeNull()
+    // Seen from Gemini 2.5 Flash: a promise of work in progress that never happens.
+    expect(r("I'm preparing to mark order 163 as Ready.")).toMatch(/made no card/)
+    expect(r("Tell me the amount and I'll prepare the card.")).toBeNull()   // a fair question, not a claim
+  })
+
+  it('in a reply: refused once, the model makes the card, and the person gets it', async () => {
+    const { teovo, refused } = app([say("I've prepared a card to record ₹500 for you to confirm."), callTool('record_payment', { amount: 500 }), say('Payment of ₹500 is ready for you to confirm.')], [noClaimedChanges])
+    const out = await chat(teovo, 'record 500')
+    expect(refused.map((x) => x.name)).toEqual(['no-claimed-changes'])
+    expect(out.cards).toHaveLength(1)
+    expect(out.text).toBe('Payment of ₹500 is ready for you to confirm.')
+  })
+})
+
 describe('noClaimedChanges', () => {
   const r = (text: string, cards = [{ kind: 'k', title: 'Payment ₹500' }]) => noClaimedChanges.check({ text, question: '', cards, toolCalls: [], attempt: 0, documents: [] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null })
   const after = (text: string, cards: { kind: string; title: string; applied?: boolean }[] = []) => noClaimedChanges.check({ text, question: '', cards, toolCalls: [], attempt: 0, documents: [], outside: ['customer note'] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null })

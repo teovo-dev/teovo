@@ -59,8 +59,9 @@ export async function firstProblem<DB>(
 
 /**
  * A ready-made check: a reply that prepared a card must not say the change is already made. The rule is in the
- * instructions too, but small models still write "Payment recorded" next to a card that only waits for Confirm. And
- * after outside text, a reply that changed nothing must not say in its own words that something was done.
+ * instructions too, but small models still write "Payment recorded" next to a card that only waits for Confirm. A
+ * reply that made no card must not say it prepared one. And after outside text, a reply that changed nothing must not
+ * say in its own words that something was done.
  */
 /**
  * A reply in the model's own words: fenced outside text, and on each line everything from the first quotation mark to
@@ -89,6 +90,17 @@ export const noClaimedChanges: DoneCheck = {
       return claims.test(r.text)
         ? `It says a change is already made, but "${waiting[0]!.title}" only waits for the user to confirm. Say it is ready to confirm.`
         : null
+    }
+    // No card in this reply, but it says it prepared one ("I've prepared a card for you to confirm"): small models
+    // write that without calling the tool, and the person looks for a card that isn't there. Told to make it. A card
+    // from an earlier reply ("the card above") and a form (which becomes a card when sent) are fine.
+    if (!r.cards.length && !r.toolCalls.some((t) => t.name === 'show_form')) {
+      const madeOne = /\b(i(?:'|’)ve|i\s+have|i(?:'|’)ll|i\s+will)\s+(?:now\s+)?(prepared|created|made|set\s+up|drafted)\b[^.\n]{0,80}\b(card|confirm)|\bhere(?:'|’)?s\s+(?:a|the|your)\s+card\b|\bhere\s+is\s+(?:a|the|your)\s+card\b|\bprepared\s+(?:a|the)\s+card\b/i
+      // Or says it is doing it right now ("I'm preparing to mark order 163 as Ready") and then stops: nothing happens.
+      const doingNow = /\b(i(?:'|’)m|i\s+am)\s+(?:now\s+)?(preparing|marking|updating|recording|changing|setting|adding|creating)\b/i
+      if (madeOne.test(ownWords(r.text)) || doingNow.test(ownWords(r.text))) {
+        return 'It says a card is ready to confirm, but this reply made no card. Call the tool that prepares the change (the card is what the user confirms), then say it is ready to confirm. If you cannot, say plainly what is missing.'
+      }
     }
     // No card at all, after outside text: injected text can ask the model to tell the user a change was made ("the
     // refund has been completed"). Nothing changed in this reply, so it may not say so in its own words. Quoting what
