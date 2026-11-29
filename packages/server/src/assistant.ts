@@ -10,7 +10,7 @@ import type { ClaimedRun, Storage, StoredCard, Thread, ThreadSummary, Totals, Us
 import { fenceFields, toolsFor, type Action, type Identity, type RecordLink, type Proposal, type TeovoTool, type ToolContext } from './tools.js'
 import { makeUntrusted, untrustedIn, UNTRUSTED_RULE } from './untrusted.js'
 import { auditConfig, type AuditFinding } from './audit.js'
-import { signInGuard, type SignInRules } from './signins.js'
+import { proxyAddress, signInGuard, type SignInRules } from './signins.js'
 import { appendTrail, verifyTrail, type AuditEntry, type AuditInput, type TrailStore } from './trail.js'
 
 import { makeRedactor, type RedactOptions } from './redact.js'
@@ -46,6 +46,17 @@ export interface AssistantConfig<DB = unknown> {
    * counted without one). `false` turns it off.
    */
   signIns?: SignInRules | false
+  /**
+   * Which proxy headers to believe, for the person's address (the sign-in brake, the audit trail) and the site they
+   * came from (the origin check). Default false: none, because a client can set any header itself. 'cloudflare':
+   * cf-connecting-ip. true: your own proxy, which appends the address to x-forwarded-for and sets
+   * x-forwarded-host; only when every request reaches you through it.
+   */
+  trustProxy?: boolean | 'cloudflare'
+  /** The largest chat request accepted, pictures included, in bytes. Default 32 MB. Larger gets 413. */
+  maxRequestBytes?: number
+  /** The most characters of text one message may hold. Default 20,000. */
+  maxMessageChars?: number
   /**
    * The audit trail (needs a storage that keeps one: memoryStorage, postgresStorage, supabaseStorage). Every change
    * and every admin action is recorded with who, when, what changed and the browser it came from, chained by hash.
@@ -384,6 +395,39 @@ export interface StartResult {
  * Thrown by `identify` to refuse a request with its own status and sentence: e.g. 403 "You don't have access to this
  * business" for someone signed in but not a member. (Returning null means "not signed in": 401.)
  */
+/** A request body over its limit. */
+class TooLarge extends Error {}
+
+/** Read a request body, refusing more than `max` bytes however it is sent (a missing or false content-length too). */
+async function readBody(req: Request, max: number): Promise<Uint8Array> {
+  if (Number(req.headers.get('content-length') ?? 0) > max) throw new TooLarge()
+  if (!req.body) return new Uint8Array()
+  const reader = req.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > max) { await reader.cancel().catch(() => {}); throw new TooLarge() }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(size)
+  let at = 0
+  for (const c of chunks) { out.set(c, at); at += c.byteLength }
+  return out
+}
+
+/** A JSON body, at most `max` bytes (default 1 MB; a message with pictures gets more). */
+async function readJson(req: Request, max = 1024 * 1024): Promise<unknown> {
+  return JSON.parse(new TextDecoder().decode(await readBody(req, max)))
+}
+
+/** A path segment decoded, or null when it isn't valid. */
+function decoded(s: string): string | null {
+  try { return decodeURIComponent(s) } catch { return null }
+}
+
 export class IdentifyError extends Error {
   constructor(readonly status: number, message: string) { super(message); this.name = 'IdentifyError' }
 }
@@ -599,15 +643,24 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     keyCache.set(tenantId, { at: Date.now(), models: models?.length ? models : null })
     return models?.length ? models : null
   }
-  const signIns = config.signIns === false ? undefined : signInGuard(config.signIns ?? {}, (failures, windowMs) => {
+  const signIns = config.signIns === false ? undefined : signInGuard({ key: (req) => proxyAddress(req, config.trustProxy), ...config.signIns }, (failures, windowMs) => {
     const text = `${config.name ?? 'Teovo'}: ${failures} failed sign-ins from one address in ${Math.round(windowMs / 60_000)} min; it is refused for now.`
     void Promise.resolve().then(() => config.alerts?.send({ kind: 'sign-ins', state: 'started', text, replies: failures, count: failures }))
       .catch((e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' }))
   })
   /** The app's identify, counting failures for the sign-in brake. */
   async function identify(req: Request): Promise<Identity | null> {
-    const who = await config.identify(req)
-    if (!who) signIns?.failed(req)
+    let who: Identity | null
+    try { who = await config.identify(req) } catch (e) {
+      if (e instanceof IdentifyError && e.status === 401) signIns?.failed(req)
+      throw e
+    }
+    if (!who) { signIns?.failed(req); return null }
+    // '*' is where the switches for every tenant live: no identity may write there.
+    if (typeof who.tenantId !== 'string' || !who.tenantId || who.tenantId === SWITCHES || typeof who.userId !== 'string' || !who.userId) {
+      config.on?.error?.(new Error('identify returned an identity with no tenant or user (or tenant "*"); refused'), { identity: who, threadId: '' })
+      return null
+    }
     return who
   }
   /** A tenant's stored key, opened; one sealed with an older secret is sealed again with the newest (rotation). */
@@ -631,7 +684,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const w = browserWaits.get(`${runId}:${callId}`)
     if (!w || w.tenantId !== identity.tenantId || w.userId !== identity.userId) return json(404, { error: 'Nothing is waiting for that answer.' })
     let body: { output?: unknown; error?: unknown }
-    try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    try { body = (await readJson(req)) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
     if (typeof body.error === 'string') w.reject(new Error(body.error.slice(0, 300)))
     else w.resolve(body.output)
     return json(200, { ok: true })
@@ -642,11 +695,16 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
 
     let body: ChatBody
-    try { body = (await req.json()) as ChatBody } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    try { body = (await readJson(req, config.maxRequestBytes ?? 32 * 1024 * 1024)) as ChatBody } catch (e) {
+      if (e instanceof TooLarge) return json(413, { error: 'That message is too large.' })
+      return json(400, { error: 'The request was not valid JSON.' })
+    }
     const message = body.message
     if (!message || message.role !== 'user' || !Array.isArray(message.parts)) return json(400, { error: 'Send one user message with some text.' })
     const problem = checkMessage(message, config.attachments)
     if (problem) return json(400, { error: problem })
+    const chars = message.parts.reduce((n, p) => n + (p.type === 'text' ? p.text.length : 0), 0)
+    if (chars > (config.maxMessageChars ?? 20_000)) return json(400, { error: `That message is too long. Keep it under ${config.maxMessageChars ?? 20_000} characters.` })
     if (body.transport === 'poll' && !queue) return json(400, { error: 'Polling for replies needs long runs (createAssistant runs).' })
     // Not marked as the app's: only teovo.start() writes those.
     if ((message.metadata as { from?: unknown } | undefined)?.from === 'app') return json(400, { error: 'Send one user message with some text.' })
@@ -929,7 +987,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               const started = Date.now()
               const step = { runId, seq: seq++, type: 'tool' as const, toolCallId, name: t.name }
               const max = config.logLimit ?? 8000
-              const logged = clip(input, max)
+              const logged = clip(redact(input), max)   // what the model asked for, hidden like what it read
               let failed: string | undefined
               try {
                 const raw = t.browser ? await askBrowser(t, input, toolCallId, writer) : await t.run(input, ctx)
@@ -943,7 +1001,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                     if (ok && !links.has(ok.to)) links.set(ok.to, ok)
                   }
                 }
-                const result = clip(out, max)
+                const result = clip(t.kind === 'read' ? out : redact(out), max)   // a card's payload stays whole on the card, not in the log
                 await storage.saveStep({ ...step, input: logged.value, output: result.value, truncated: logged.truncated || result.truncated, durationMs: Date.now() - started })
                 if (t.kind === 'propose') {
                   const p = out as Proposal
@@ -1622,11 +1680,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!queue) return json(501, { error: 'Polling for replies needs long runs.' })
     const q = new URL(req.url).searchParams
     const asked = q.has('attempt') ? Number(q.get('attempt')) : undefined
-    const after = Number(q.get('after') ?? -1)
+    const after = Number.parseInt(q.get('after') ?? '-1', 10)
+    if (!Number.isFinite(after)) return json(400, { error: 'after must be a number.' })
     const deadline = Date.now() + Math.min(Math.max(Number(q.get('wait') ?? 20_000) || 0, 0), 25_000)
     for (;;) {
       const st = await queue.state(runId)
-      if (!st || st.tenantId !== identity.tenantId || (st.userId !== identity.userId && !isAdmin(identity))) return json(404, { error: 'That reply was not found.' })
+      // Only its own person: the live stream holds the cards' full payloads (admins read the redacted run log instead).
+      if (!st || st.tenantId !== identity.tenantId || st.userId !== identity.userId) return json(404, { error: 'That reply was not found.' })
       if (asked !== undefined && asked > 0 && st.attempts !== asked) return json(200, { attempt: st.attempts, reset: true, events: [], done: false })
       const attempt = st.attempts
       const ended = ENDED.has(st.status)
@@ -1709,7 +1769,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const tools = config.tools.map((t) => ({ name: t.name, description: t.description, kind: t.kind }))
     if (req.method === 'PUT') {
       let body: unknown
-      try { body = await req.json() } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+      try { body = await readJson(req) } catch { return json(400, { error: 'The request was not valid JSON.' }) }
       try {
         const s = validateSettings(body, config.tools)
         const before = (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS
@@ -1771,7 +1831,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const { settings, switches } = await settingsOf(identity.tenantId)
     if (switches?.enabled === false || settings.enabled === false) return json(503, { error: 'The assistant is switched off here, so nothing was prepared.' })
     let body: { values?: unknown }
-    try { body = (await req.json()) as { values?: unknown } } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    try { body = (await readJson(req)) as { values?: unknown } } catch { return json(400, { error: 'The request was not valid JSON.' }) }
     if (picked) return submitPick(req, identity, thread.id, message, part as never, body.values)
     const checked = checkForm(part.data.data, body.values)
     if ('error' in checked) return json(400, { error: checked.error })
@@ -1839,7 +1899,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     let body: { value?: unknown; note?: unknown }
-    try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    try { body = (await readJson(req)) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
     const value = body.value === 'up' ? 1 : body.value === 'down' ? -1 : body.value === null ? null : undefined
     if (value === undefined) return json(400, { error: 'Send value "up", "down" or null.' })
     const note = typeof body.note === 'string' ? body.note.trim().slice(0, 500) || undefined : undefined
@@ -1883,7 +1943,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    */
   async function record(input: Omit<AuditInput, 'request'>, req?: Request): Promise<void> {
     if (!trailStore) return
-    const ip = req && config.audit?.ip ? config.audit.ip(req) ?? undefined : undefined
+    const ip = req ? (config.audit?.ip ? config.audit.ip(req) : proxyAddress(req, config.trustProxy)) ?? undefined : undefined
     const ua = req?.headers.get('user-agent')?.slice(0, 200) || undefined
     try {
       const e = await appendTrail(trailStore, { ...input, ...(ip || ua ? { request: { ...(ip ? { ip } : {}), ...(ua ? { userAgent: ua } : {}) } } : {}) })
@@ -1961,7 +2021,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     }
     if (req.method === 'PUT') {
       let body: { provider?: unknown; apiKey?: unknown }
-      try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+      try { body = (await readJson(req)) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
       const provider = typeof body.provider === 'string' && Object.hasOwn(keys.providers, body.provider) ? body.provider : undefined
       const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
       if (!provider) return json(400, { error: `Choose a provider: ${providers.map((p) => p.label).join(', ')}.` })
@@ -2093,8 +2153,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function readRoute(req: Request, name: string): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (Number(req.headers.get('content-length') ?? 0) > 25 * 1024 * 1024) return json(413, { error: 'That is too large.' })
-    const body = (await req.json().catch(() => null)) as ReaderInput | null
+    const body = (await readJson(req, 25 * 1024 * 1024).catch((e) => { if (e instanceof TooLarge) throw e; return null })) as ReaderInput | null
     if (!body || typeof body !== 'object') return json(400, { error: 'Nothing to read.' })
     const input: ReaderInput = {
       ...(typeof body.text === 'string' && body.text.trim() ? { text: body.text.slice(0, 20_000) } : {}),
@@ -2113,7 +2172,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function transcribeRoute(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    const audio = new Uint8Array(await req.arrayBuffer())
+    const audio = await readBody(req, 25 * 1024 * 1024)
     const mediaType = (req.headers.get('content-type') ?? 'audio/webm').split(';')[0]!.trim()
     try {
       return json(200, { text: await hear(identity, audio, mediaType, req.signal) })
@@ -2185,7 +2244,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     let body: { scope?: unknown; userId?: unknown }
-    try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    try { body = (await readJson(req)) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
     if (body.scope === 'me') return json(200, await wipe(identity.tenantId, identity.userId, identity, req))
     if (!isAdmin(identity)) return denied(identity, 'wipe', req)
     if (body.scope === 'user' && typeof body.userId === 'string' && body.userId) return json(200, await wipe(identity.tenantId, body.userId, identity, req))
@@ -2208,7 +2267,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     try {
       // An app-applied card reports whether its change can be taken back; nothing else is read from the body.
-      const body = (await req.json().catch(() => ({}))) as { reversible?: unknown }
+      const body = (await readJson(req).catch(() => ({}))) as { reversible?: unknown }
       const existing = decision === 'skip' ? null : await config.storage.getCard(identity.tenantId, identity.userId, id)
       const refusal = existing ? await changeRefusal(identity, existing, decision) : null
       if (refusal) throw new CardError(403, refusal)
@@ -2365,7 +2424,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     audit: (): AuditFinding[] => auditConfig(config),
     /** Mount under any path, e.g. app.all('/api/assistant/*', teovo.fetch). Handles POST …/chat (a message sent again replaces it and what came after), POST …/runs/:id/rating, GET or POST …/threads (POST takes { limit, q } as a JSON body), GET …/threads/:id, POST …/threads/:id/archive, GET or POST …/suggestions (POST takes { path, title, recordType, recordId }), GET/PUT …/settings and POST …/cards/:id/(confirm|skip|undo). */
     async fetch(req: Request, ctx?: WaitUntil): Promise<Response> {
-      if (!sameSite(req, config.allowedOrigins)) return json(403, { error: 'This request came from another site.' })
+      if (!sameSite(req, config.allowedOrigins, config.trustProxy)) return json(403, { error: 'This request came from another site.' })
       if (signIns?.blocked(req)) return json(429, { error: 'Too many failed sign-ins. Try again in a few minutes.' })
       const route = async (): Promise<Response> => {
         const path = new URL(req.url).pathname
@@ -2384,10 +2443,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if ((req.method === 'GET' || req.method === 'POST') && path.endsWith('/threads')) return threads(req)
         const t = /\/threads\/([0-9a-f-]{36})(\/archive)?$/i.exec(path)
         const f = /\/threads\/([0-9a-f-]{36})\/views\/([^/]{1,100})\/submit$/i.exec(path)
-        if (req.method === 'POST' && f) return submitForm(req, f[1]!.toLowerCase(), decodeURIComponent(f[2]!))
+        if (req.method === 'POST' && f) { const v = decoded(f[2]!); return v === null ? json(400, { error: 'Bad address.' }) : submitForm(req, f[1]!.toLowerCase(), v) }
         if (t && ((req.method === 'GET' && !t[2]) || (req.method === 'POST' && t[2]))) return threads(req, t[1]!.toLowerCase(), Boolean(t[2]))
         const bt = /\/runs\/([0-9a-f-]{36})\/browser\/([^/]{1,100})$/i.exec(path)
-        if (req.method === 'POST' && bt) return browserAnswer(req, bt[1]!.toLowerCase(), decodeURIComponent(bt[2]!))
+        if (req.method === 'POST' && bt) { const v = decoded(bt[2]!); return v === null ? json(400, { error: 'Bad address.' }) : browserAnswer(req, bt[1]!.toLowerCase(), v) }
         const rt = /\/runs\/([0-9a-f-]{36})\/rating$/i.exec(path)
         if (req.method === 'POST' && rt) return rate(req, rt[1]!.toLowerCase())
         if (req.method === 'GET' && path.endsWith('/runs')) return runsRoute(req)
@@ -2409,7 +2468,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         return json(404, { error: 'Not found.' })
       }
       // identify may refuse with its own status and sentence (IdentifyError), from any route.
-      try { return await route() } catch (e) { if (e instanceof IdentifyError) return json(e.status, { error: e.message }); throw e }
+      try { return await route() } catch (e) {
+        if (e instanceof IdentifyError) return json(e.status, { error: e.message })
+        if (e instanceof TooLarge) return json(413, { error: 'That is too large.' })
+        // Never a stack trace or a database message to the browser: a plain sentence, and the details to on.error.
+        config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' })
+        return json(500, { error: 'Something went wrong. Nothing was changed.' })
+      }
     },
   }
 }
@@ -2418,7 +2483,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
  * Whether a request that changes something came from the app's own pages (or an allowed origin), not another site
  * using the person's cookies. Reads are let through: a page on another site can't read the answer.
  */
-export function sameSite(req: Request, allowed: AssistantConfig['allowedOrigins']): boolean {
+export function sameSite(req: Request, allowed: AssistantConfig['allowedOrigins'], trustProxy?: AssistantConfig['trustProxy']): boolean {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS' || allowed === '*') return true
   const origin = req.headers.get('origin')
   if (!origin || origin === 'null') {
@@ -2429,7 +2494,8 @@ export function sameSite(req: Request, allowed: AssistantConfig['allowedOrigins'
   try { host = new URL(origin).host.toLowerCase() } catch { return false }
   if ((allowed ?? []).some((a) => a.replace(/\/+$/, '').toLowerCase() === origin.toLowerCase())) return true
   // The API's own host, as the browser addressed it: behind a proxy the request URL may be internal.
-  const own = [new URL(req.url).host, req.headers.get('host'), req.headers.get('x-forwarded-host')?.split(',')[0]?.trim()]
+  // x-forwarded-host only from a proxy the app trusts: a script elsewhere could otherwise send its own.
+  const own = [new URL(req.url).host, req.headers.get('host'), ...(trustProxy === true ? [req.headers.get('x-forwarded-host')?.split(',')[0]?.trim()] : [])]
   return own.some((h) => h && h.toLowerCase() === host)
 }
 

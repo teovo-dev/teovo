@@ -37,7 +37,21 @@ export async function paramsOf(req: Request): Promise<URLSearchParams> {
   const q = new URL(req.url).searchParams
   if (req.method !== 'POST') return q
   let body: Record<string, unknown> | null = null
-  try { body = await req.clone().json() as Record<string, unknown> | null } catch { /* no body, or not JSON: the query alone */ }
+  try {
+    // At most 64 KB: a screen and a search are small, and nothing reads more than that.
+    if (Number(req.headers.get('content-length') ?? 0) > 65_536) throw new Error('too large')
+    const reader = req.clone().body?.getReader()
+    let text = ''
+    const dec = new TextDecoder()
+    for (let size = 0; reader;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > 65_536) { await reader.cancel(); throw new Error('too large') }
+      text += dec.decode(value, { stream: true })
+    }
+    body = text ? JSON.parse(text) as Record<string, unknown> | null : null
+  } catch { /* no body, too large, or not JSON: the query alone */ }
   if (body && typeof body === 'object') {
     for (const [k, v] of Object.entries(body)) if (typeof v === 'string' || typeof v === 'number') q.set(k, String(v))
   }
