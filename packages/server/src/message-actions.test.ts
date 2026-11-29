@@ -79,7 +79,12 @@ describe('a model that goes quiet after a tool', () => {
     expect(model.doStreamCalls).toHaveLength(4)
     expect(model.doStreamCalls[2]!.toolChoice).not.toEqual({ type: 'none' })
     expect(model.doStreamCalls[3]!.toolChoice).toEqual({ type: 'none' })
-    const saved = (await storage.listMessages(r.threadId!)).at(-1)!
+    // The last try ends with a short turn asking for the answer: with only the system prompt changed, gemini-2.5-flash-lite
+    // went quiet again in 4 of 10 real runs; with this turn, 0 of 10. It goes to the model only and is never stored.
+    expect(JSON.stringify(model.doStreamCalls[3]!.prompt.at(-1))).toContain('Answer my last message in words now')
+    const all = await storage.listMessages(r.threadId!)
+    expect(JSON.stringify(all)).not.toContain('Answer my last message in words now')
+    const saved = all.at(-1)!
     expect(JSON.stringify(saved.parts)).toContain('Riya K owes ₹250.')
   })
 
