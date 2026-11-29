@@ -7,7 +7,7 @@ import { approveCard, CardError, cardForModel, changeLevel, decide, publicCard, 
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
 import type { ClaimedRun, Memory, RunStatus, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
-import { fenceFields, toolsFor, type Action, type Identity, type RecordLink, type Proposal, type TeovoTool, type ToolContext } from './tools.js'
+import { fenceFields, ToolError, toolsFor, type Action, type Identity, type RecordLink, type Proposal, type TeovoTool, type ToolContext } from './tools.js'
 import { makeUntrusted, untrustedIn, UNTRUSTED_RULE } from './untrusted.js'
 import { auditConfig, type AuditFinding } from './audit.js'
 import { proxyAddress, signInGuard, type SignInRules } from './signins.js'
@@ -1385,8 +1385,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 failed = e instanceof Error ? e.message : String(e)
                 await storage.saveStep({ ...step, input: logged.value, truncated: logged.truncated, error: failed, durationMs: Date.now() - started })
                 happened.tools.push({ name: t.name, input: logged.value, ok: false })
-                // An app's error message often repeats record data ("Customer 'X' not found"): it reaches the model as
-                // outside text, so it can't give orders.
+                // The app's own refusal (ToolError) goes as it is. Any other message often repeats record data
+                // ("Customer 'X' not found"): it reaches the model as outside text, so it can't give orders.
+                if (e instanceof ToolError) throw new Error(failed.slice(0, 2000))
                 throw new Error(ctx.untrusted(failed.slice(0, 2000), 'tool error'))
               } finally {
                 markOutside()

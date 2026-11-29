@@ -31,6 +31,8 @@ model, with its threats and tests, is `docs/security.md`. Don't loosen one to ma
   picture, a tool error, an app-started message with `untrusted`, or the screen summary), its later cards are labelled
   and never applied by themselves. `screen` text counts as outside text unless you set `screenTrusted: true`; wrap
   customer text in it with `ctx.untrusted` instead. Start replies from webhooks with `teovo.start({ …, untrusted: 'WhatsApp message' })`.
+  A tool's own refusal ("No Search Console is connected.") is thrown as `new ToolError(sentence)` so it doesn't count;
+  never put record, customer or web text in a `ToolError`.
 - **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi'] }` to keep it out of the model's input and the run log.
 - **Read tools don't write.** A `read` tool never changes data.
 - **Rules on the change, and a second person.** Put limits that depend on the change itself in the applier's `allow`

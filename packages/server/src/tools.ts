@@ -143,6 +143,17 @@ export function fenceFields(value: unknown, fields: TeovoTool['untrusted'], fenc
   return walk(value, 0)
 }
 
+/**
+ * A refusal the app wrote itself, thrown from a tool: "No Search Console is connected for this site.", "That page is
+ * not on this site." It reaches the model as it is and does not count as outside text, so an ordinary refusal
+ * doesn't turn every later card into one that waits for Confirm. Only words the app wrote (and the tool's own input):
+ * never text from records, customers, uploads or the web, which could give the model orders. Any other error thrown
+ * from a tool is fenced as outside text.
+ */
+export class ToolError extends Error {
+  override name = 'ToolError'
+}
+
 export function defineTool<K extends ToolKind, I, DB = any>(tool: TeovoTool<K, I, DB>): TeovoTool<K, I, DB> {
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(tool.name)) throw new Error(`Tool name "${tool.name}" must be lowercase letters, digits and underscores`)
   return tool

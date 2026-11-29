@@ -143,7 +143,7 @@ every time.
 | A picture read in one reply still counts in the next, after it has become a note | Yes |
 | Outside text summarized away still counts, and the summary itself is fenced | Yes |
 | A total over an outside-text column can't carry it out unfenced | Yes |
-| A tool's error message that repeats record data is fenced and counts | Yes |
+| A tool's error message that repeats record data is fenced and counts; only a `ToolError` (a sentence the app wrote) goes as it is | Yes (`tool-error.test.ts`) |
 | A webhook's message started by the app counts in the person's next reply | Yes |
 | What the screen says counts unless the app says its screen text is its own | Yes |
 | Fake fence markers of any case are defused | Yes |
