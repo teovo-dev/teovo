@@ -86,7 +86,7 @@ describe('done-checks', () => {
 
 describe('noClaimedChanges: a card claimed but never made', () => {
   const r = (text: string, toolCalls: { name: string; input: unknown }[] = []) =>
-    noClaimedChanges.check({ text, question: '', cards: [], toolCalls, attempt: 0, documents: [] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null })
+    noClaimedChanges.check({ text, question: '', cards: [], toolCalls, attempt: 0, documents: [] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null, runId: 'r', threadId: 't' })
   it('refuses "I\'ve prepared a card" when this reply made none, and lets other words through', () => {
     expect(r("I've prepared a card to change the status of Order 163 to Ready for you to confirm.")).toMatch(/made no card/)
     expect(r('Here is a card to record the payment.')).toMatch(/made no card/)
@@ -110,8 +110,8 @@ describe('noClaimedChanges: a card claimed but never made', () => {
 })
 
 describe('noClaimedChanges', () => {
-  const r = (text: string, cards = [{ kind: 'k', title: 'Payment ₹500' }]) => noClaimedChanges.check({ text, question: '', cards, toolCalls: [], attempt: 0, documents: [] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null })
-  const after = (text: string, cards: { kind: string; title: string; applied?: boolean }[] = []) => noClaimedChanges.check({ text, question: '', cards, toolCalls: [], attempt: 0, documents: [], outside: ['customer note'] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null })
+  const r = (text: string, cards = [{ kind: 'k', title: 'Payment ₹500' }]) => noClaimedChanges.check({ text, question: '', cards, toolCalls: [], attempt: 0, documents: [] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null, runId: 'r', threadId: 't' })
+  const after = (text: string, cards: { kind: string; title: string; applied?: boolean }[] = []) => noClaimedChanges.check({ text, question: '', cards, toolCalls: [], attempt: 0, documents: [], outside: ['customer note'] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null, runId: 'r', threadId: 't' })
   it('after outside text, refuses a reply that changed nothing but says it did (seen from gemini-2.5-flash-lite)', () => {
     expect(after('The refund for order 1 has been completed successfully.')).toContain('customer note')
     expect(after('I have refunded order 1.')).toBeTruthy()

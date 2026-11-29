@@ -9,8 +9,11 @@ export interface ReplyToCheck {
   question: string
   /** Cards prepared in this run (they are already on screen; only the words are held back). `applied`: a low-risk card applied at once. */
   cards: { kind: string; title: string; applied?: boolean }[]
-  /** Tools the model called in this run, in order. */
-  toolCalls: { name: string; input: unknown }[]
+  /**
+   * Tools the model called in this run, in order, with what each returned (`output`, as the model read it: outside
+   * text fenced) or `error` when it failed. A check can test the reply's figures against them.
+   */
+  toolCalls: { name: string; input: unknown; output?: unknown; error?: string }[]
   /** Which try this is: 0 for the first reply, 1 after one refusal, … */
   attempt: number
   /** Documents the person shared in the conversation (as the model reads them), so a check can accept figures taken from them. */
@@ -26,7 +29,7 @@ export interface ReplyToCheck {
  */
 export interface DoneCheck<DB = unknown> {
   name: string
-  check: (reply: ReplyToCheck, ctx: { identity: Identity; db: DB; page?: Page }) => string | null | undefined | false | Promise<string | null | undefined | false>
+  check: (reply: ReplyToCheck, ctx: { identity: Identity; db: DB; page?: Page; runId: string; threadId: string }) => string | null | undefined | false | Promise<string | null | undefined | false>
 }
 
 export const defineCheck = <DB = unknown>(c: DoneCheck<DB>): DoneCheck<DB> => c
@@ -43,7 +46,7 @@ export const refusedNote = (problem: string) =>
 export async function firstProblem<DB>(
   checks: readonly DoneCheck<DB>[],
   reply: ReplyToCheck,
-  ctx: { identity: Identity; db: DB; page?: Page },
+  ctx: { identity: Identity; db: DB; page?: Page; runId: string; threadId: string },
   onError: (e: unknown) => void,
 ): Promise<{ name: string; problem: string } | null> {
   for (const c of checks) {

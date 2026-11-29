@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tools get `ctx.runId`, `ctx.threadId` and `ctx.signal` (aborted on Stop); `instructions` as a function gets the
+  message's `text`, `runId` and `threadId`; done-checks get each tool call's `output` or `error`, and `runId` and
+  `threadId`.
 - `ToolError`: a refusal the app wrote itself, thrown from a tool, reaches the model as it is and does not make the
   conversation count as having read outside text. Other errors are still fenced.
 - Pictures and PDFs in one message may be at most 12 MB together (`attachments.maxTotalBytes`). Four 5 MB pictures

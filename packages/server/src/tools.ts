@@ -78,6 +78,15 @@ export interface ToolContext<DB = unknown> {
   files?: { id: string; mediaType: string; filename?: string }[]
   /** Read a picture this person shared, by id (from `files`). Null when it is missing, removed or someone else's. */
   file?: (id: string) => Promise<StoredFile | null>
+  /** While chatting: the reply this tool runs in (the run viewer's id; e.g. to key the app's own usage or credits). */
+  runId?: string
+  /** While chatting: the conversation. */
+  threadId?: string
+  /**
+   * While chatting: aborted when the reply stops (the person pressed Stop, a limit was reached, its server let it
+   * go). Pass it to long work (fetches, crawls) so it stops too.
+   */
+  signal?: AbortSignal
 }
 
 type ToolResult<K extends ToolKind> = K extends 'propose' ? Proposal : K extends 'action' ? Action : unknown
