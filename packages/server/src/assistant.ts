@@ -11,6 +11,7 @@ import { fenceFields, toolsFor, type Action, type Identity, type RecordLink, typ
 import { makeUntrusted, untrustedIn, UNTRUSTED_RULE } from './untrusted.js'
 import { auditConfig, type AuditFinding } from './audit.js'
 import { signInGuard, type SignInRules } from './signins.js'
+import { appendTrail, verifyTrail, type AuditEntry, type AuditInput, type TrailStore } from './trail.js'
 
 import { makeRedactor, type RedactOptions } from './redact.js'
 import { alertWatch, type AlertRules } from './alerts.js'
@@ -44,6 +45,14 @@ export interface AssistantConfig<DB = unknown> {
    * counted without one). `false` turns it off.
    */
   signIns?: SignInRules | false
+  /**
+   * The audit trail (needs a storage that keeps one: memoryStorage, postgresStorage, supabaseStorage). Every change
+   * and every admin action is recorded with who, when, what changed and the browser it came from, chained by hash.
+   * `ip`: how to read the person's address from a request (only your app knows which proxy header to trust); without
+   * it no address is recorded. `send`: also hand each entry to your own log or SIEM, so a copy lives outside the
+   * database. A failure to record is reported to on.error and on.auditFailed; it doesn't undo the change.
+   */
+  audit?: { ip?: (req: Request) => string | null | undefined; send?: (entry: AuditEntry) => void | Promise<void> }
   /** A database client acting as this person; every tool receives it as ctx.db. Required. */
   asUser: (identity: Identity, req: Request) => Promise<DB> | DB
   tools: readonly TeovoTool<any, any, DB>[]
@@ -225,6 +234,8 @@ export interface AssistantConfig<DB = unknown> {
     miss?: (miss: Miss) => void
     /** A reader answered (or failed: error set). */
     read?: (r: { name: string; ok: boolean; error?: string; ms: number }, identity: Identity) => void
+    /** An entry could not be added to the audit trail (the action itself went ahead). Alert on this. */
+    auditFailed?: (entry: Omit<AuditInput, 'request'>, error: unknown) => void
     /** A done-check refused a reply (attempt 0 is the first try). `final` when no try is left and the user got CHECK_FAILED. */
     check?: (c: { runId: string; name: string; problem: string; attempt: number; final: boolean }, identity: Identity) => void
   }
@@ -933,7 +944,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                     (!applier.roles || applier.roles.includes(identity!.role)) && (message.metadata as { from?: string } | undefined)?.from !== 'app') {
                     try {
                       applied = await decide({ storage, appliers: config.cards!, rules, identity: identity!, id: card.id, decision: 'confirm', ctx: async () => ctx })
-                      await logEvent(applied, 'confirmed', identity!)
+                      await logEvent(applied, 'confirmed', identity!, { action: 'card.applied_at_once' })
                       config.on?.decision?.(applied, 'confirm', identity!)
                     } catch (e) {
                       // Not applied (the app refused it): the card waits for the user like any other.
@@ -1639,14 +1650,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function tenantSettings(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!(config.settingsRoles ?? ['owner', 'admin']).includes(identity.role)) return json(403, { error: 'Only an admin can change assistant settings.' })
+    if (!isAdmin(identity)) return denied(identity, 'settings', req)
     const tools = config.tools.map((t) => ({ name: t.name, description: t.description, kind: t.kind }))
     if (req.method === 'PUT') {
       let body: unknown
       try { body = await req.json() } catch { return json(400, { error: 'The request was not valid JSON.' }) }
       try {
         const s = validateSettings(body, config.tools)
+        const before = (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS
         await config.storage.saveTenantSettings(identity.tenantId, s)
+        const changed = [...new Set([...Object.keys(before), ...Object.keys(s)])].filter((k) => JSON.stringify((before as unknown as Record<string, unknown>)[k]) !== JSON.stringify((s as unknown as Record<string, unknown>)[k]))
+        await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'settings.changed', target: { type: 'settings', id: identity.tenantId },
+          summary: changed.length ? `Changed assistant settings: ${changed.join(', ')}` : 'Saved assistant settings (no change)', details: { changed, before, after: s } }, req)
         return json(200, { settings: s, tools })
       } catch (e) {
         if (e instanceof SettingsError) return json(400, { error: e.message })
@@ -1785,9 +1800,41 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     } })
   }
 
-  async function logEvent(c: StoredCard, event: CardEventKind, who: Identity) {
+  async function logEvent(c: StoredCard, event: CardEventKind, who: Identity, opts: { req?: Request; action?: AuditInput['action']; reason?: string } = {}) {
     await config.storage.addCardEvent({ cardId: c.id, threadId: c.threadId, tenantId: who.tenantId, userId: who.userId, kind: c.kind, title: c.title, event })
       .catch((e) => config.on?.error?.(e, { identity: who, threadId: c.threadId }))
+    await record({
+      tenantId: who.tenantId, actor: actorOf(who), action: opts.action ?? `card.${event}`, target: { type: 'card', id: c.id },
+      threadId: c.threadId, ...(c.runId ? { runId: c.runId } : {}), summary: c.title,
+      details: redact({
+        kind: c.kind, status: c.status, before: c.before, after: c.after, payload: c.payload,
+        ...(c.items ? { items: c.items } : {}), ...(c.untrustedSources ? { untrustedSources: c.untrustedSources } : {}),
+        ...(c.version ? { version: c.version } : {}), ...(opts.reason ? { reason: opts.reason } : {}),
+      }) as Record<string, unknown>,
+    }, opts.req)
+  }
+
+  const trailStore = config.storage.appendAudit && config.storage.lastAudit ? config.storage as Storage & TrailStore : undefined
+  const actorOf = (i: Identity): AuditInput['actor'] => ({ userId: i.userId, role: i.role, kind: 'user' })
+  /**
+   * Add to the audit trail. A failure is reported (on.error, on.auditFailed); the action it describes has happened.
+   */
+  async function record(input: Omit<AuditInput, 'request'>, req?: Request): Promise<void> {
+    if (!trailStore) return
+    const ip = req && config.audit?.ip ? config.audit.ip(req) ?? undefined : undefined
+    const ua = req?.headers.get('user-agent')?.slice(0, 200) || undefined
+    try {
+      const e = await appendTrail(trailStore, { ...input, ...(ip || ua ? { request: { ...(ip ? { ip } : {}), ...(ua ? { userAgent: ua } : {}) } } : {}) })
+      await Promise.resolve(config.audit?.send?.(e)).catch((err) => config.on?.error?.(err, { identity: { tenantId: input.tenantId, userId: input.actor.userId, role: input.actor.role ?? '' }, threadId: input.threadId ?? '' }))
+    } catch (err) {
+      config.on?.error?.(err, { identity: { tenantId: input.tenantId, userId: input.actor.userId, role: input.actor.role ?? '' }, threadId: input.threadId ?? '' })
+      config.on?.auditFailed?.(input, err)
+    }
+  }
+  /** An admin-only route refused someone: that attempt is on the record too. */
+  async function denied(identity: Identity, what: string, req: Request): Promise<Response> {
+    await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'access.denied', target: { type: 'route', id: what }, summary: `Refused: ${what}` }, req)
+    return json(403, { error: 'Only an admin can see or change this.' })
   }
 
   /**
@@ -1797,7 +1844,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function runsRoute(req: Request, id?: string, trace = false): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return json(403, { error: 'Only an admin can see this.' })
+    if (!isAdmin(identity)) return denied(identity, 'runs', req)
     const { storage } = config
     if (!storage.listRuns || !storage.getRun) return json(501, { error: 'This storage does not keep a run log to browse.' })
     if (!id) {
@@ -1811,10 +1858,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         ...(status === 'running' || status === 'done' || status === 'failed' || status === 'stopped' ? { status } : {}),
         ...(rating ? { rating } : {}),
       })
+      await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'runs.viewed', summary: `Listed replies${q.get('userId') ? ` of ${q.get('userId')}` : ''}` }, req)
       return json(200, { runs })
     }
     const run = await storage.getRun(identity.tenantId, id)
     if (!run) return json(404, { error: 'That run was not found.' })
+    await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: trace ? 'run.exported' : 'runs.viewed', target: { type: 'run', id: run.id }, runId: run.id, summary: `${trace ? 'Downloaded the trace of' : 'Opened'} a reply by ${run.userId}` }, req)
     if (trace) {
       return new Response(JSON.stringify(runTrace(run, { service: config.name?.trim() || 'teovo' }), null, 2), { headers: {
         'content-type': 'application/json', 'content-disposition': `attachment; filename="teovo-run-${run.id}.json"`,
@@ -1837,7 +1886,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function modelKeyRoute(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return json(403, { error: 'Only an admin can change the model key.' })
+    if (!isAdmin(identity)) return denied(identity, 'settings/model-key', req)
     const keys = config.tenantKeys
     if (!keys) return json(404, { error: 'This app doesn’t take a team’s own model key.' })
     const providers = Object.entries(keys.providers).map(([id, p]) => ({ id, label: p.label ?? id }))
@@ -1845,6 +1894,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (req.method === 'DELETE') {
       await config.storage.setTenantKey!(tenantId, null)
       keyCache.delete(tenantId)
+      await record({ tenantId, actor: actorOf(identity), action: 'model_key.removed', target: { type: 'model_key', id: tenantId }, summary: 'Removed the team\'s own model key' }, req)
       return json(200, { key: null, providers })
     }
     if (req.method === 'PUT') {
@@ -1862,6 +1912,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const k = { provider, apiKey, setAt: new Date().toISOString() }
       await config.storage.setTenantKey!(tenantId, await sealKey(secretsOf(keys)[0]!, tenantId, k))
       keyCache.delete(tenantId)
+      await record({ tenantId, actor: actorOf(identity), action: 'model_key.set', target: { type: 'model_key', id: tenantId }, summary: `Set the team's own model key (${keyInfo(keys, k).label}, …${apiKey.slice(-4)})`, details: { provider } }, req)
       return json(200, { key: keyInfo(keys, k), providers })
     }
     const sealed = await config.storage.tenantKey!(tenantId)
@@ -1873,7 +1924,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function dashboardRoute(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return json(403, { error: 'Only an admin can see this.' })
+    if (!isAdmin(identity)) return denied(identity, 'dashboard', req)
     if (!config.storage.dashboardRows) return json(501, { error: 'This storage keeps no history for a dashboard.' })
     const days = Math.min(90, Math.max(1, Math.floor(Number(new URL(req.url).searchParams.get('days')) || 30)))
     const now = new Date()
@@ -1882,6 +1933,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const { settings } = await settingsOf(identity.tenantId)
     const timeZone = settings.formats?.timeZone ?? config.formats?.timeZone ?? 'UTC'
     const rows = await config.storage.dashboardRows(identity.tenantId, since, 20_000)
+    await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'dashboard.viewed', summary: `Viewed the usage dashboard (${days} days)` }, req)
     return json(200, { dashboard: dashboard(rows, { days, timeZone, now }) })
   }
 
@@ -1889,13 +1941,26 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function adminList(req: Request, what: 'audit' | 'misses'): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return json(403, { error: 'Only an admin can see this.' })
+    if (!isAdmin(identity)) return denied(identity, 'audit', req)
     const q = new URL(req.url).searchParams
     const limit = Math.min(200, Math.max(1, Number(q.get('limit')) || 50))
     const before = q.get('before') && !Number.isNaN(Date.parse(q.get('before')!)) ? new Date(q.get('before')!).toISOString() : undefined
     if (what === 'misses') return json(200, { misses: await config.storage.listMisses(identity.tenantId, { limit, ...(before ? { before } : {}) }) })
     const userId = q.get('userId') || undefined
-    return json(200, { events: await config.storage.listCardEvents(identity.tenantId, { limit, ...(before ? { before } : {}), ...(userId ? { userId } : {}) }) })
+    await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'audit.viewed', summary: 'Viewed the audit trail' }, req)
+    const beforeSeq = Number(q.get('beforeSeq'))
+    const action = q.get('action') || undefined
+    const entries = trailStore ? await trailStore.listAudit(identity.tenantId, { limit, ...(Number.isInteger(beforeSeq) && beforeSeq > 0 ? { beforeSeq } : {}), ...(userId ? { actorId: userId } : {}), ...(action ? { action } : {}) }) : undefined
+    return json(200, { events: await config.storage.listCardEvents(identity.tenantId, { limit, ...(before ? { before } : {}), ...(userId ? { userId } : {}) }), ...(entries ? { entries } : {}) })
+  }
+
+  /** GET …/audit/verify: check the tenant's audit trail is whole and unchanged (admins). */
+  async function verifyRoute(req: Request): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!isAdmin(identity)) return denied(identity, 'audit/verify', req)
+    if (!trailStore) return json(501, { error: 'This storage keeps no audit trail.' })
+    return json(200, { check: await verifyTrail(trailStore, identity.tenantId) })
   }
 
   /** GET …/policy: the assistant's name, what this person must know before chatting (the tenant's notice and its id), and whether pictures are allowed. */
@@ -2036,10 +2101,21 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   /** Conversations, pictures and logs of one person, or a whole tenant, gone. */
-  async function wipe(tenantId: string, userId?: string): Promise<{ threads: number; files: number }> {
+  /**
+   * Delete a person's (or a tenant's) conversations, pictures and logs. The audit trail keeps that each action
+   * happened (who, what kind, when) but its summaries and details about them are erased; the wipe itself is recorded.
+   */
+  async function wipe(tenantId: string, userId?: string, by?: Identity, req?: Request): Promise<{ threads: number; files: number }> {
     const elsewhere = await config.files?.store.removeFor?.(tenantId, userId)   // pictures kept outside the tables
     const { threads, files } = await config.storage.wipe(tenantId, userId)
-    return { threads, files: elsewhere ?? files ?? 0 }
+    const erased = trailStore ? await trailStore.eraseAudit(tenantId, userId).catch((e) => { config.on?.error?.(e, { identity: by ?? { tenantId, userId: userId ?? '', role: '' }, threadId: '' }); return 0 }) : 0
+    const counts = { threads, files: elsewhere ?? files ?? 0 }
+    await record({
+      tenantId, actor: by ? actorOf(by) : { userId: 'app', kind: 'app' }, action: 'data.wiped', target: { type: userId ? 'user' : 'tenant', id: userId ?? tenantId },
+      summary: userId ? `Deleted the conversations of ${by?.userId === userId ? 'themselves' : userId}` : 'Deleted every conversation in the tenant',
+      details: { ...counts, auditEntriesErased: erased },
+    }, req)
+    return counts
   }
 
   /** POST …/wipe { scope: 'me' } for one's own data; { scope: 'user', userId } or { scope: 'tenant' } for admins. */
@@ -2048,10 +2124,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     let body: { scope?: unknown; userId?: unknown }
     try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
-    if (body.scope === 'me') return json(200, await wipe(identity.tenantId, identity.userId))
-    if (!isAdmin(identity)) return json(403, { error: 'Only an admin can delete other people\'s conversations.' })
-    if (body.scope === 'user' && typeof body.userId === 'string' && body.userId) return json(200, await wipe(identity.tenantId, body.userId))
-    if (body.scope === 'tenant') return json(200, await wipe(identity.tenantId))
+    if (body.scope === 'me') return json(200, await wipe(identity.tenantId, identity.userId, identity, req))
+    if (!isAdmin(identity)) return denied(identity, 'wipe', req)
+    if (body.scope === 'user' && typeof body.userId === 'string' && body.userId) return json(200, await wipe(identity.tenantId, body.userId, identity, req))
+    if (body.scope === 'tenant') return json(200, await wipe(identity.tenantId, undefined, identity, req))
     return json(400, { error: 'Send scope "me", "user" with a userId, or "tenant".' })
   }
 
@@ -2075,14 +2151,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         storage: config.storage, appliers: config.cards ?? {}, rules, identity, id, decision, reversible: body.reversible === true,
         ctx: async () => ({ identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)), ...withFile(fileOf(identity)) }),
       })
-      await logEvent(done, ({ confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const)[decision], identity)
+      await logEvent(done, ({ confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const)[decision], identity, { req })
       config.on?.decision?.(done, decision, identity)
       return json(200, { card: publicCard(done) })
     } catch (e) {
       if (e instanceof CardError) {
         // Refused because it was too old or the record changed: the card expired, which belongs in the trail too.
-        const now = e.status === 409 || e.status === 410 ? await config.storage.getCard(identity.tenantId, identity.userId, id) : null
-        if (now?.status === 'expired') await logEvent(now, 'expired', identity)
+        const now = await config.storage.getCard(identity.tenantId, identity.userId, id)
+        if (now) {
+          if (now.status === 'expired' && (e.status === 409 || e.status === 410)) await logEvent(now, 'expired', identity, { req, reason: e.message })
+          else await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'card.refused', target: { type: 'card', id }, threadId: now.threadId, summary: now.title, details: { decision, status: e.status, reason: e.message } }, req)
+        }
         return json(e.status, { error: e.message })
       }
       config.on?.error?.(e, { identity, threadId: '' })
@@ -2114,7 +2193,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
      * next message. Pass {} to switch everything back on.
      */
     async setSwitches(sw: { enabled?: boolean; toolsOff?: string[]; modelsOff?: string[] }): Promise<void> {
-      await config.storage.saveTenantSettings(SWITCHES, { enabled: sw.enabled !== false, ...(sw.toolsOff?.length ? { toolsOff: sw.toolsOff } : {}), ...(sw.modelsOff?.length ? { modelsOff: sw.modelsOff } : {}) })
+      const next = { enabled: sw.enabled !== false, ...(sw.toolsOff?.length ? { toolsOff: sw.toolsOff } : {}), ...(sw.modelsOff?.length ? { modelsOff: sw.modelsOff } : {}) }
+      await config.storage.saveTenantSettings(SWITCHES, next)
+      await record({ tenantId: SWITCHES, actor: { userId: 'app', kind: 'app' }, action: 'switches.changed', summary: `Switches for every tenant: ${next.enabled ? 'on' : 'PAUSED'}${next.toolsOff ? `, tools off: ${next.toolsOff.join(', ')}` : ''}${next.modelsOff ? `, models off: ${next.modelsOff.join(', ')}` : ''}`, details: next })
     },
     /**
      * Delete pictures older than `files.keepDays`. Call it on a schedule (a cron, a Worker scheduled event).
@@ -2254,11 +2335,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if (req.method === 'GET' && path.endsWith('/allowance')) return allowanceRoute(req)
         if (req.method === 'GET' && path.endsWith('/completions')) return completionsRoute(req)
         if (req.method === 'GET' && path.endsWith('/audit')) return adminList(req, 'audit')
+        if (req.method === 'GET' && path.endsWith('/audit/verify')) return verifyRoute(req)
         if (req.method === 'GET' && path.endsWith('/misses')) return adminList(req, 'misses')
         if (req.method === 'GET' && path.endsWith('/dashboard')) return dashboardRoute(req)
         if (req.method === 'POST' && path.endsWith('/wipe')) return wipeRoute(req)
         const m = /\/cards\/([0-9a-f-]{36})\/(confirm|skip|undo)$/i.exec(path)
-        if (req.method === 'POST' && m) return card(req, m[1]!.toLowerCase(), m[2] as Decision)
+        if (req.method === 'POST' && m) return card(req, m[1]!.toLowerCase(), m[2]!.toLowerCase() as Decision)
         return json(404, { error: 'Not found.' })
       }
       // identify may refuse with its own status and sentence (IdentifyError), from any route.
