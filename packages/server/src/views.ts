@@ -109,7 +109,7 @@ export interface PickSpec<DB = any> {
   description: string
   /** Roles that may use this tick list. Others never hear of it, can't send it, and can't confirm its cards. Default: every role. */
   roles?: readonly string[]
-  /** The row field that names each record, e.g. 'no' for orders. Every row must have it. */
+  /** The row field that names each record, e.g. 'no' for orders. Every row must have it, and the table must show it as a column. */
   key: string
   /** Make the card for the ticked records. Throw an Error with a sentence to refuse (e.g. one is already paid). */
   handle: (ids: (string | number)[], ctx: ToolContext<DB>) => Promise<Proposal> | Proposal
@@ -126,7 +126,7 @@ export interface PickSpec<DB = any> {
 export function picksText(picks: Record<string, PickSpec>): string {
   const list = Object.entries(picks)
   if (!list.length) return ''
-  return `\n\nTick lists: to let the user pick several rows for one change, call show_table with pick: { kind } and give every row its key field. Kinds: ${list.map(([k, p]) => `${k} (${p.description}; key "${p.key}")`).join('; ')}.`
+  return `\n\nTick lists: to let the user pick several rows for one change, call show_table with pick: { kind }, give every row its key field, and show the key as a column. Kinds: ${list.map(([k, p]) => `${k} (${p.description}; key "${p.key}")`).join('; ')}.`
 }
 
 /** Sentence for the model when a form misses a required field, else null. */

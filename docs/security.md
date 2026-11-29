@@ -21,8 +21,28 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
 - **The model never writes SQL.** `queryTool` takes a structured query, checks every table and column against the
   app's list, adds the app's `scope` to every query, and runs one parameterized SELECT as the user.
 - **Replies can't carry scripts or smuggle data out.** The panel's markdown has no raw HTML and no images. Links must
-  be `http(s)` or `mailto`, open in a new tab with `noopener`, and go only to the app's own site or hosts the app lists
-  in `links.hosts`; any other address is shown as plain text.
+  be `http(s)` or `mailto`, open in a new tab with `noopener`, and go only to the app's own site (the same origin,
+  scheme included: `http://` to an `https` app is another site) or hosts the app lists in `links.hosts`; any other
+  address is shown as plain text. A `mailto` link goes only to the app's own domain or a listed host, loses its
+  `?subject`, `body`, `cc` and `bcc`, and shows the address beside it. In a reply that read outside text, a link to the
+  app loses its query and fragment (`markdown.test.tsx`, `hardening.test.tsx`).
+- **Buttons and links open only the app's own screens.** Every path handed to `onAction` as `navigate` (read tools'
+  `links`, help pages' `path`, a card's after-confirm `link`, action tools' and `open_screen`'s buttons) must pass
+  `isAppPath`: one leading `/`, no backslash, control character or whitespace, and the same origin when read against a
+  made-up one. So `//evil.test`, `/\evil.test` and `/<tab>/evil.test` are dropped. The server checks, and the panel
+  checks again before `onAction`. `onAction` should hand the path to the app's router only (`paths.test.ts`,
+  `hardening.test.tsx`).
+- **A screen left out stays out.** After × on the page chip ("Don't use this screen"), the panel sends neither the
+  screen nor its browser tools, and refuses a browser call for it (`hardening.test.tsx`).
+- **Nothing one person typed is kept for the next.** With `userKey` on the provider, drafts, the remembered
+  conversation, the phrases used for ↑ and completions, chip taps and an accepted notice are kept per person (under a
+  hash, not the id itself); without it, phrases last only for the browser tab. `forgetAssistant()` on sign-out clears
+  every Teovo key (`hardening.test.tsx`).
+- **Personal words stay out of addresses.** The panel sends the screen (path, title, record) for chips and the history
+  search as POST bodies, not query strings, so they don't land in access logs or browser history. The GET forms still
+  work for older panels (`paths.test.ts`).
+- **A tick list shows what is ticked.** A table with `pick` must show its key column, so the user sees which records
+  the card will name; the app's `handle` gets the ids only and reads the records itself (`picks.test.ts`).
 - **Other sites can't send changes.** A POST, PUT or DELETE from a page on another origin is refused before the
   person is identified, so a cookie sign-in can't be used to confirm a card from elsewhere (`allowedOrigins`).
 - **Tenant model keys are sealed.** A tenant's own key is encrypted with AES-GCM, bound to the tenant id, and never

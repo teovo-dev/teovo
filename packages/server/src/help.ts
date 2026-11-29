@@ -2,6 +2,7 @@
 // without the whole guide in every prompt. The guide is split into sections at its headings and ranked by words
 // (BM25), or by words and meaning together when an embedding model is given.
 import { cosineSimilarity, embedMany, type EmbeddingModel } from 'ai'
+import { isAppPath } from './paths.js'
 import { z } from 'zod'
 import { defineTool, type TeovoTool, type ToolContext } from './tools.js'
 
@@ -10,7 +11,10 @@ export interface HelpDoc {
   title: string
   /** Markdown. Split into sections at its headings; a long section is split again at paragraphs. */
   text: string
-  /** The app's page for it, shown under the answer as a link (it goes to onAction as navigate). */
+  /**
+   * The app's page for it, shown under the answer as a link (it goes to onAction as navigate). It must be a path inside
+   * the app, e.g. '/help/refunds'; anything else (another site, '//host', a backslash) is left out.
+   */
   path?: string
   /** Roles that may read it. Omitted: every role. */
   roles?: readonly string[]
@@ -55,7 +59,7 @@ export function splitHelp(doc: HelpDoc): HelpSection[] {
     body = []
     if (!text) return
     const title = [doc.title, ...trail.filter((h, i) => !(i === 0 && h === doc.title))].filter(Boolean).join(' › ')
-    for (const piece of pieces(text)) out.push({ title, text: piece, ...(doc.path ? { path: doc.path } : {}) })
+    for (const piece of pieces(text)) out.push({ title, text: piece, ...(isAppPath(doc.path) ? { path: doc.path } : {}) })
   }
   let fenced = false
   for (const line of doc.text.split('\n')) {

@@ -27,8 +27,8 @@ function app(steps: Step[]) {
   })
   return { teovo, storage, model, got }
 }
-const table = (pick?: object, rows: object[] = [{ no: 4, name: 'Riya', due: 250 }, { no: 7, name: 'Kabir', due: 9999 }, { no: 9, name: 'Asha', due: 0 }]) =>
-  callTool('show_table', { title: 'Unpaid', columns: [{ key: 'name', label: 'Customer' }, { key: 'due', label: 'Due', format: 'money' }], rows, ...(pick ? { pick } : {}) })
+const table = (pick?: object, rows: object[] = [{ no: 4, name: 'Riya', due: 250 }, { no: 7, name: 'Kabir', due: 9999 }, { no: 9, name: 'Asha', due: 0 }], showKey = true) =>
+  callTool('show_table', { title: 'Unpaid', columns: [...(showKey ? [{ key: 'no', label: 'Order' }] : []), { key: 'name', label: 'Customer' }, { key: 'due', label: 'Due', format: 'money' }], rows, ...(pick ? { pick } : {}) })
 const viewOf = async (storage: ReturnType<typeof memoryStorage>, threadId: string) =>
   ((await storage.listMessages(threadId))[1]!.parts.find((p) => p.type === 'data-view') as { id: string }).id
 const send = (teovo: ReturnType<typeof createAssistant>, threadId: string, viewId: string, values: unknown) =>
@@ -72,5 +72,12 @@ describe('tick lists: ticked rows become one card', () => {
     const results = JSON.stringify(wrong.model.doStreamCalls.slice(1).map((c) => c.prompt))
     expect(results).toContain('There is no tick list for \\"delete_all\\"')
     expect(results).toContain('Every row of a \\"mark_paid\\" tick list needs its \\"no\\"')
+  })
+
+  it('refuses a tick list that hides its key column, so the user sees which records they tick', async () => {
+    const hidden = app([table({ kind: 'mark_paid' }, undefined, false), say('Sorry.')])
+    const out = await chat(hidden.teovo, 'mark paid')
+    expect(JSON.stringify(hidden.model.doStreamCalls[1]!.prompt)).toContain('must show its \\"no\\" column')
+    expect((await hidden.storage.listMessages(out.threadId!))[1]!.parts.some((p) => p.type === 'data-view')).toBe(false)
   })
 })

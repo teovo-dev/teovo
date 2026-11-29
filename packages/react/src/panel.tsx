@@ -5,6 +5,8 @@ import { SPARKLE } from './icons.js'
 import { themeStyle, type Theme } from './sheet.js'
 import { ThreadList } from './threads.js'
 import { useAssistant } from './provider.js'
+import { isAppPath } from './paths.js'
+import { store } from './storage.js'
 import type { Action, AllowanceItem, Card, CardDecision, Formats, Page, Sources, Step, TeovoMessage, View } from './types.js'
 import { defaultViews, formatValue, isCurrent, type CellFormat, type ViewComponent } from './views.js'
 
@@ -68,15 +70,16 @@ export type CardState = {
 
 /** A ready-made chat panel. Unstyled apart from `tv-` class names; import '@teovo/react/styles.css' for defaults. */
 export function AssistantPanel(props: AssistantPanelProps) {
-  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, leaveOutPage, transcribe: transcribeAudio, threadId } = useAssistant()
+  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
   const [text, setText] = useState('')
   const busy = chat.status === 'submitted' || chat.status === 'streaming'
   // Unsent words are kept per conversation (in this tab), so switching chats or reloading doesn't lose them.
-  const draftKey = `teovo-draft:${threadId ?? 'new'}`
+  // Kept under the signed-in person (the provider's userKey), so the next person on the device doesn't see them.
+  const draftKey = keyFor(`teovo-draft:${threadId ?? 'new'}`)
   const draftFor = useRef(draftKey)
   useEffect(() => {
     // A new chat just got its id: what is being typed belongs to it, so it carries over.
-    const fromNew = draftFor.current === 'teovo-draft:new' && threadId
+    const fromNew = draftFor.current === keyFor('teovo-draft:new') && threadId
     draftFor.current = draftKey
     let saved: string | null = null
     try { saved = sessionStorage.getItem(draftKey) } catch { /* no storage: nothing kept */ }
@@ -113,9 +116,11 @@ export function AssistantPanel(props: AssistantPanelProps) {
   // The empty box shows the screen's example questions in turn; Tab takes the one showing.
   const examples = suggestions.examples ?? []
   // Data checks and habits first, the ones this person taps most at the front (counted in this browser).
-  const [taps, setTaps] = useState<Record<string, number>>(() => readTaps())
+  const tapsKey = keyFor(TAPS)
+  const [taps, setTaps] = useState<Record<string, number>>(() => readTaps(tapsKey))
+  useEffect(() => setTaps(readTaps(tapsKey)), [tapsKey])
   const nudges = [...(suggestions.nudges ?? [])].map((n, i) => ({ n, i })).sort((a, b) => (taps[b.n.id] ?? 0) - (taps[a.n.id] ?? 0) || a.i - b.i).map(({ n }) => n).slice(0, 3)
-  const tapped = (id: string) => setTaps((t) => { const next = { ...t, [id]: (t[id] ?? 0) + 1 }; writeTaps(next); return next })
+  const tapped = (id: string) => setTaps((t) => { const next = { ...t, [id]: (t[id] ?? 0) + 1 }; writeTaps(tapsKey, next); return next })
   const [exampleAt, setExampleAt] = useState(0)
   useEffect(() => {
     setExampleAt(0)
@@ -126,7 +131,12 @@ export function AssistantPanel(props: AssistantPanelProps) {
   // Only an example question can be taken with Tab. The screen's placeholder is a plain prompt ("Ask about stock"),
   // so it shows as the box's placeholder and Tab leaves it alone.
   const hint = examples.length ? examples[exampleAt % examples.length] : undefined
-  const [phrases, setPhrases] = useState<string[]>(() => { try { return JSON.parse(localStorage.getItem('teovo-phrases') ?? '[]') as string[] } catch { return [] } })
+  // What this person wrote, for ↑ and completions. With a userKey it is kept on this device under them; without one,
+  // for this browser tab only, since another person may sign in next.
+  const phrasesAt = userKey ? 'local' as const : 'session' as const
+  const phrasesKey = keyFor('teovo-phrases')
+  const [phrases, setPhrases] = useState<string[]>(() => readPhrases(phrasesAt, phrasesKey))
+  useEffect(() => setPhrases(readPhrases(phrasesAt, phrasesKey)), [phrasesAt, phrasesKey])
   const completion = complete(text, words, phrases)
   const [files, setFiles] = useState<PendingFile[]>([])
   const [stopped, setStopped] = useState<Set<string>>(() => new Set())
@@ -169,7 +179,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
     if (said.length >= 6 && said.length <= 80) {
       const next = [said, ...phrases.filter((p) => p !== said)].slice(0, 40)
       setPhrases(next)
-      try { localStorage.setItem('teovo-phrases', JSON.stringify(next)) } catch { /* fine without */ }
+      store.set(phrasesAt, phrasesKey, JSON.stringify(next))
     }
     setText('')
     clearSuggestions()
@@ -402,7 +412,8 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
             submit={(values) => submitForm(message.id, id, values)} />
         }
         if (p.type === 'data-sources') {
-          const links = (p.data as Sources).links ?? []
+          // Only paths inside the app: the server checks them too, but the panel doesn't rely on it.
+          const links = ((p.data as Sources).links ?? []).filter((l) => isAppPath(l?.to))
           if (!links.length) return null
           return (
             <div key={p.id ?? i} className="tv-sources">
@@ -415,6 +426,7 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
         }
         if (p.type === 'data-action') {
           const a = p.data as Action
+          if (a.action === 'navigate' && !isAppPath(a.args?.to)) return null
           // The app draws the buttons it wants to (e.g. a real WhatsApp link); Teovo draws the rest.
           const own = props.renderAction?.(a)
           if (own !== undefined && own !== null) return <span key={p.id ?? i} className="tv-action-own">{own}</span>
@@ -659,12 +671,17 @@ export function spoken(markdown: string): string {
 }
 
 const TAPS = 'teovo-nudge-taps'
-function readTaps(): Record<string, number> {
-  try { const v = JSON.parse(localStorage.getItem(TAPS) ?? '{}') as unknown; return v && typeof v === 'object' ? v as Record<string, number> : {} } catch { return {} }
+function readTaps(key: string): Record<string, number> {
+  try { const v = JSON.parse(store.get('local', key) ?? '{}') as unknown; return v && typeof v === 'object' ? v as Record<string, number> : {} } catch { return {} }
 }
-function writeTaps(t: Record<string, number>) {
+function writeTaps(key: string, t: Record<string, number>) {
   // Keep the 50 most tapped, so the list never grows without end.
-  try { localStorage.setItem(TAPS, JSON.stringify(Object.fromEntries(Object.entries(t).sort((a, b) => b[1] - a[1]).slice(0, 50)))) } catch { /* storage off: no ranking */ }
+  store.set('local', key, JSON.stringify(Object.fromEntries(Object.entries(t).sort((a, b) => b[1] - a[1]).slice(0, 50))))
+}
+function readPhrases(where: 'local' | 'session', key: string): string[] {
+  // Older panels kept everyone's phrases together in localStorage: that list belongs to no one, so it goes.
+  store.set('local', 'teovo-phrases', null)
+  try { const v = JSON.parse(store.get(where, key) ?? '[]') as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [] } catch { return [] }
 }
 
 const FINAL = { confirmed: 'confirmed', skipped: 'skipped', undone: 'undone', expired: 'expired' } as const
@@ -698,7 +715,7 @@ function StoredPicture({ id, alt, onZoom }: { id: string; alt: string; onZoom?: 
 function CardView({ card, renderCard, formats }: { card: Card; formats?: Formats } & AssistantPanelProps) {
   const { decideCard, runAction } = useAssistant()
   // A low-risk card arrives already applied, with what applying it said.
-  const [state, setState] = useState<CardState>({ status: FINAL[card.status as keyof typeof FINAL] ?? 'open', reversible: card.reversible, ...(card.note ? { note: card.note } : {}), ...(card.link ? { link: card.link } : {}) })
+  const [state, setState] = useState<CardState>({ status: FINAL[card.status as keyof typeof FINAL] ?? 'open', reversible: card.reversible, ...(card.note ? { note: card.note } : {}), ...(isAppPath(card.link?.to) ? { link: card.link! } : {}) })
 
   async function decide(d: CardDecision) {
     const allowed = d === 'undo' ? state.status === 'confirmed' && state.reversible : state.status === 'open'
@@ -707,7 +724,7 @@ function CardView({ card, renderCard, formats }: { card: Card; formats?: Formats
     setState({ ...state, status: 'busy', error: undefined })
     try {
       const now = await decideCard(card, d)
-      setState({ status: AFTER[d], reversible: now.reversible, ...(d === 'confirm' && now.note ? { note: now.note } : {}), ...(d === 'confirm' && now.link ? { link: now.link } : {}) })
+      setState({ status: AFTER[d], reversible: now.reversible, ...(d === 'confirm' && now.note ? { note: now.note } : {}), ...(d === 'confirm' && isAppPath(now.link?.to) ? { link: now.link! } : {}) })
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
       setState({ ...before, error })
