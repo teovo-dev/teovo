@@ -1675,9 +1675,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const joinedWaiting = async () => (await storage.listMessages(thread.id))
           .filter((m) => m.role === 'user' && (m.metadata as { joined?: string } | undefined)?.joined === runId && !joinedTaken.has(m.id))
         // Worded so the model answers both: left alone, Gemini answered only the message that arrived last.
-        const joinedForModel = async (m: UIMessage) => (await convertToModelMessages([{ ...m, parts: [{ type: 'text', text: JOINED_NOTE }, ...m.parts] }], {
+        // As the message that started the reply: stored pictures loaded back, a read document as its fenced text only.
+        const joinedForModel = async (saved: UIMessage) => {
+          const loaded = config.files ? await loadFiles(saved, config.files.store, identity.tenantId, identity.userId) : saved
+          const m = picturesOnce([loaded], loaded)[0]!
+          return (await convertToModelMessages([{ ...m, parts: [{ type: 'text', text: JOINED_NOTE }, ...m.parts] }], {
           convertDataPart: (p) => (p.type === 'data-document' ? { type: 'text', text: documentForModel(p.data as DocumentPart, fence) } : undefined),
-        }))[0] as UserModelMessage
+          }))[0] as UserModelMessage
+        }
         const takeJoined = (m: UIMessage) => {
           joinedTaken.add(m.id)
           happened.joined.push(String(redact(wordsOf(m))))
