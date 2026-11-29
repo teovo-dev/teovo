@@ -31,15 +31,16 @@ describe('a tenant\'s own model key', () => {
       doStream: async () => { keysSeen.push(apiKey); return scriptedModel([say('Answered on your own key.')]).doStream({} as never) },
     })
     const held: string[] = []
+    const settled: string[] = []
     const teovo = createAssistant({
       identify: () => who, asUser: () => null, instructions: 'Help.', storage, tools: [],
       models: [scriptedModel([say('Answered on the app\'s key.'), say('Back on the app\'s key.')], { modelId: 'app-flash' })],
       tenantKeys: { secret: SECRET, providers: { google: { label: 'Google Gemini', models: (k) => [ownModel(k)] } } },
-      spend: { hold: 1, reserve: ({ runId }) => { held.push(runId); return true }, settle: () => {} },
+      spend: { hold: 1, reserve: ({ runId }) => { held.push(runId); return true }, settle: ({ runId }) => { settled.push(runId) } },
       ...extra,
     })
     const call = (method: string, body?: unknown) => teovo.fetch(new Request('https://a.test/settings/model-key', { method, ...(body ? { body: JSON.stringify(body) } : {}) }))
-    return { teovo, storage, keysSeen, held, call, as: (i: Identity) => { who = i } }
+    return { teovo, storage, keysSeen, held, settled, call, as: (i: Identity) => { who = i } }
   }
 
   it('is checked, stored sealed, shown only by its last 4 characters, used for replies with no app spend, and removed', async () => {
@@ -65,6 +66,14 @@ describe('a tenant\'s own model key', () => {
 
     expect((await a.call('DELETE')).status).toBe(200)
     expect((await chat(a.teovo, 'and now?')).text).toBe('Back on the app\'s key.')
+  })
+
+  it('with long runs too: the tenant\'s key answers and the app\'s wallet is neither held nor settled', async () => {
+    const a = app({ runs: { asUser: () => null, pollMs: 5, flushMs: 5 } })
+    await a.call('PUT', { provider: 'google', apiKey: 'AIza-tenant-key-9876' })
+    expect((await chat(a.teovo, 'hello')).text).toBe('Answered on your own key.')
+    expect(a.held).toEqual([])
+    expect(a.settled).toEqual([])
   })
 
   it('only admins, and only when the app takes keys', async () => {

@@ -101,11 +101,34 @@ export interface TeovoTool<K extends ToolKind = ToolKind, I = any, DB = any> {
    */
   links?: (output: any, input: I) => RecordLink[]
   run: (input: I, ctx: ToolContext<DB>) => Promise<ToolResult<K>> | ToolResult<K>
+  /** Set by browserTool: this tool runs in the person's browser, not here. */
+  browser?: BrowserToolSpec
+}
+
+export interface BrowserToolSpec {
+  /** How long to wait for the browser's answer. Default 30 s. */
+  timeoutMs: number
+  /** The answer is outside text (e.g. a document others wrote): marked so the model treats it as data, under this name. */
+  untrusted?: string
 }
 
 export function defineTool<K extends ToolKind, I, DB = any>(tool: TeovoTool<K, I, DB>): TeovoTool<K, I, DB> {
   if (!/^[a-z][a-z0-9_]{0,63}$/.test(tool.name)) throw new Error(`Tool name "${tool.name}" must be lowercase letters, digits and underscores`)
   return tool
+}
+
+/**
+ * A read tool that runs in the person's browser, on what is open there (a document in an editor, a drawing, a form
+ * not saved yet): the screen registers it with useBrowserTool(name, fn) and the panel answers. The model sees it only
+ * while a screen that has it is open. It reads; to change the document, return a proposal from a propose tool, or
+ * make it an app-applied card (`inApp`).
+ */
+export function browserTool<I>(t: { name: string; description: string; input: z.ZodType<I> | Schema<I>; label?: string; roles?: readonly string[]; timeoutMs?: number; untrusted?: string }): TeovoTool<'read', I> {
+  return defineTool<'read', I>({
+    name: t.name, kind: 'read', description: t.description, input: t.input, ...(t.label ? { label: t.label } : {}), ...(t.roles ? { roles: t.roles } : {}),
+    browser: { timeoutMs: t.timeoutMs ?? 30_000, ...(t.untrusted ? { untrusted: t.untrusted } : {}) },
+    run: () => { throw new Error(`${t.name} runs in the browser`) },
+  })
 }
 
 /** The tools this person may use. */

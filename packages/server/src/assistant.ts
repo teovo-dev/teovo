@@ -275,6 +275,8 @@ interface ReplyCtx<DB> {
   held: number
   /** The tenant's own key answers this reply: the app's spend rules are skipped. */
   ownKey?: boolean
+  /** Browser tools the person's open screen has; others aren't offered. A reply picked up by another server has none. */
+  browserTools?: string[]
   /** The conversation's older messages: the summary the model gets, and those not summarized yet (summary). */
   older?: { text?: string; pending: UIMessage[] }
   end: (e: { status: 'done' | 'failed' | 'stopped'; model?: string; error?: string }) => Promise<void>
@@ -478,6 +480,14 @@ function transcript(m: UIMessage): string {
 }
 
 /** A conversation's title until something better exists: the start of its first question. */
+/** Tells the model which tools read the person's screen as it is now, and when to use them over the app's own. */
+function browserRule(tools: readonly TeovoTool[]): string {
+  if (!tools.length) return ''
+  return `\n\nThe person's open screen offers ${tools.length === 1 ? 'a tool that reads' : 'tools that read'} it exactly as they see it now, with their search, filters, ` +
+    `selection and unsaved edits: ${tools.map((t) => t.name).join(', ')}. When they say "these", "this", "on my screen", "I'm looking at" or "here", ` +
+    'call it first: the other tools read the saved data and do not know what the screen shows.'
+}
+
 function titleFrom(m: UIMessage): string {
   const text = m.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' ').replace(/\s+/g, ' ').trim()
   if (!text) return 'Picture'
@@ -495,6 +505,8 @@ interface ChatBody {
   threadId?: string; message?: UIMessage; page?: unknown; consent?: string
   /** 'poll' (long runs only): answer at once with the run's id; the panel then reads the reply with GET …/runs/:id/poll. */
   transport?: 'poll'
+  /** Browser tools the open screen has (useBrowserTool); only these are offered to the model. */
+  browserTools?: unknown
 }
 
 export function createAssistant<DB>(config: AssistantConfig<DB>) {
@@ -532,6 +544,23 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
   const watch = config.alerts ? alertWatch(config.alerts, config.name ?? 'Teovo', Date.now, (e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' })) : undefined
 
+  // Browser tools waiting for the panel's answer, by run and call. On this server only: the panel's answer must reach
+  // the server running the reply (one Node process, or sticky routing).
+  const browserWaits = new Map<string, { tenantId: string; userId: string; resolve: (v: unknown) => void; reject: (e: Error) => void }>()
+
+  /** POST …/runs/:runId/browser/:callId { output } or { error }: the panel's answer to a browser tool. */
+  async function browserAnswer(req: Request, runId: string, callId: string): Promise<Response> {
+    const identity = await config.identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    const w = browserWaits.get(`${runId}:${callId}`)
+    if (!w || w.tenantId !== identity.tenantId || w.userId !== identity.userId) return json(404, { error: 'Nothing is waiting for that answer.' })
+    let body: { output?: unknown; error?: unknown }
+    try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    if (typeof body.error === 'string') w.reject(new Error(body.error.slice(0, 300)))
+    else w.resolve(body.output)
+    return json(200, { ok: true })
+  }
+
   async function chat(req: Request, ctx?: WaitUntil): Promise<Response> {
     const identity = await config.identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -546,7 +575,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // Not marked as the app's: only teovo.start() writes those.
     if ((message.metadata as { from?: unknown } | undefined)?.from === 'app') return json(400, { error: 'Send one user message with some text.' })
 
-    const b = await begin({ identity, message, threadId: body.threadId, page: readPage(body.page), consent: body.consent, db: () => config.asUser(identity, req) })
+    const browserTools = Array.isArray(body.browserTools) ? body.browserTools.filter((n): n is string => typeof n === 'string').slice(0, 50) : undefined
+    const b = await begin({ identity, message, threadId: body.threadId, page: readPage(body.page), consent: body.consent, browserTools, db: () => config.asUser(identity, req) })
     if ('refused' in b) return json(b.refused.status, b.refused.body)
     const { rc } = b
     const { storage } = config
@@ -570,15 +600,15 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId) })
     if (config.runs?.inline === false) return null
     const claimed = await queue!.claim(rc.runId, worker, leaseMs)
-    const { thread, message, saved, history, models, settings, db, held, older } = rc
-    return claimed ? { done: drive(claimed, { thread, message, saved, history, models, settings, db, held, older }) } : null
+    const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools } = rc
+    return claimed ? { done: drive(claimed, { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools }) } : null
   }
 
   /**
    * Everything before a reply, for a person's message (chat) and the app's own (teovo.start): the tenant's settings,
    * limits, the conversation, the run, the spend hold, and the message saved. A refusal leaves nothing behind.
    */
-  async function begin(p: { identity: Identity; message: UIMessage; threadId?: string; page?: Page; consent?: string; fromApp?: boolean; db: () => Promise<DB> | DB }):
+  async function begin(p: { identity: Identity; message: UIMessage; threadId?: string; page?: Page; consent?: string; fromApp?: boolean; browserTools?: string[]; db: () => Promise<DB> | DB }):
     Promise<{ rc: Omit<ReplyCtx<DB>, 'signal' | 'end'> } | { refused: { status: number; body: Record<string, unknown> } }> {
     const { identity, message, page } = p
     const no = (status: number, body: Record<string, unknown>) => ({ refused: { status, body } })
@@ -660,7 +690,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     await storage.saveMessages(thread.id, [saved])
 
     await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first.provider, model: first.modelId, unit: 'messages', amount: 1 }])
-    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(own ? { ownKey: true } : {}) } }
+    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}) } }
   }
 
   /** One reply, as the panel's stream: from the screen and instructions to the checked, saved answer. */
@@ -733,12 +763,29 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // every message (the time, the screen).
     // Screens this person's role may open: the others are never mentioned, and open_screen refuses them.
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
-    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(config.forms ?? {})}${picksText(config.picks ?? {})}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}\n\n${UNTRUSTED_RULE}`
+    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(config.forms ?? {})}${picksText(config.picks ?? {})}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${rc.older.text}` : ''
     const system = `${shared}${tenantPart}${olderText}${todayText(formats, config.now?.() ?? new Date())}${screenText(page, shownSummary, fence)}`
 
     /** Fold the messages that fell out of view into the thread's summary, for the next message (summary). */
+    /** A browser tool: ask the panel (a transient part), and wait for its answer (POST …/runs/:runId/browser/:callId). */
+    async function askBrowser(t: TeovoTool, input: unknown, callId: string, writer: { write: (chunk: never) => void }): Promise<unknown> {
+      const spec = t.browser!
+      const key = `${runId}:${callId}`
+      const answer = new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(() => { browserWaits.delete(key); reject(new Error('The screen did not answer in time. Say you could not read it, and ask them to try again with the screen open.')) }, spec.timeoutMs)
+        const done = () => { clearTimeout(timer); browserWaits.delete(key) }
+        browserWaits.set(key, { tenantId: identity.tenantId, userId: identity.userId, resolve: (v) => { done(); resolve(v) }, reject: (e) => { done(); reject(e) } })
+        signal.addEventListener('abort', () => { done(); reject(new Error('Stopped')) }, { once: true })
+      })
+      writer.write({ type: 'data-browser-call', id: callId, data: { runId, callId, name: t.name, input }, transient: true } as never)
+      const out = await answer
+      const text = JSON.stringify(out ?? null)
+      if (text.length > 60_000) throw new Error('What the screen sent is too long. Ask for a smaller part.')
+      return spec.untrusted ? ctx.untrusted(text, spec.untrusted) : out
+    }
+
     async function nameThread(answer: UIMessage) {
       const m = (typeof config.titles === 'object' ? config.titles.model : undefined) ?? models[0]!
       const said = (x: UIMessage) => x.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' ').replace(/\s+/g, ' ').trim()
@@ -786,7 +833,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats } })
         const tools: ToolSet = {}
         const off = new Set(settings.toolsOff ?? [])
-        for (const t of toolsFor(config.tools, identity).filter((x) => !off.has(x.name))) {
+        for (const t of toolsFor(config.tools, identity).filter((x) => !off.has(x.name) && (!x.browser || rc.browserTools?.includes(x.name)))) {
           tools[t.name] = tool({
             description: t.description,
             inputSchema: t.input,
@@ -798,7 +845,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               const logged = clip(input, max)
               let failed: string | undefined
               try {
-                const raw = await t.run(input, ctx)
+                const raw = t.browser ? await askBrowser(t, input, toolCallId, writer) : await t.run(input, ctx)
                 // What a read tool found is what the model sees, so it is what gets hidden. Cards keep their payload.
                 const out = t.kind === 'read' ? redact(raw) : raw
                 if (t.kind === 'read' && t.links) {
@@ -1266,7 +1313,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * Run a claimed reply to the end on this server: the stream goes to the log in batches (and straight to anyone this
    * server is sending it to), a heartbeat keeps the lease and listens for Stop, and the run is finished last.
    */
-  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older'>): Promise<void> {
+  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools'>): Promise<void> {
     const q = queue!
     const { identity } = claim.job
     const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: claim.threadId })
@@ -2084,6 +2131,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const f = /\/threads\/([0-9a-f-]{36})\/views\/([^/]{1,100})\/submit$/i.exec(path)
         if (req.method === 'POST' && f) return submitForm(req, f[1]!.toLowerCase(), decodeURIComponent(f[2]!))
         if (t && ((req.method === 'GET' && !t[2]) || (req.method === 'POST' && t[2]))) return threads(req, t[1]!.toLowerCase(), Boolean(t[2]))
+        const bt = /\/runs\/([0-9a-f-]{36})\/browser\/([^/]{1,100})$/i.exec(path)
+        if (req.method === 'POST' && bt) return browserAnswer(req, bt[1]!.toLowerCase(), decodeURIComponent(bt[2]!))
         const rt = /\/runs\/([0-9a-f-]{36})\/rating$/i.exec(path)
         if (req.method === 'POST' && rt) return rate(req, rt[1]!.toLowerCase())
         if (req.method === 'GET' && path.endsWith('/runs')) return runsRoute(req)

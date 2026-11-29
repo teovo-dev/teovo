@@ -139,6 +139,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Answers from the app's own help | `tools: [helpTool({ docs: [{ title, text (Markdown), path?, roles? }], embeddings? })]` | Nothing: the help page shows as a link under the answer |
 | Tick several rows, get one card (mark these paid) | `picks: { kind: { description, key, handle: (ids, ctx) => proposal, label? } }` with `views` | Nothing: the table gets tick boxes |
 | A team brings its own model key and pays for its AI | `tenantKeys: { secret: env.TEOVO_KEY_SECRET, providers: { google: { label, models: (key) => [...] } } }`; run `npx teovo migrate` (0018) | `<ModelKeySettings />` on the app's settings screen |
+| Tools that read what is open on screen (an editor, a search, unsaved edits) | `tools: [browserTool({ name, description, input })]` | `useBrowserTool(name, (input) => …)` in that screen |
 | Dates and money | `formats: { locale, currency, timeZone }` | Applied automatically |
 | Cheap model for simple questions | `route: (ctx) => models \| undefined` | Nothing needed |
 | Alerts when the backup model takes over or replies fail | `alerts: { send: postAlert(webhookUrl) }` (or your own `send`) | Nothing needed |
