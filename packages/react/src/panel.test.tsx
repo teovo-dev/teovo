@@ -452,6 +452,28 @@ describe('AssistantPanel', () => {
     await screen.findByText('No conversations with “880xyz”.')
   })
 
+  it('History: rename one in place, and pin it to the top', async () => {
+    const s = server([say('A.'), say('B.')])
+    const view = mount({ fetch: s.fetch })
+    await ask('first question')
+    await screen.findByText('A.')
+    await userEvent.click(screen.getByRole('button', { name: 'New chat' }))
+    await ask('second question')
+    await screen.findByText('B.')
+    view.rerender(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><ThreadList /><AssistantPanel /></AssistantProvider>)
+    await screen.findByRole('button', { name: 'first question' })
+    await userEvent.click(screen.getByRole('button', { name: 'Rename first question' }))
+    const name = screen.getByRole('textbox', { name: 'New name' })
+    await userEvent.clear(name)
+    await userEvent.type(name, 'Weekly sales{Enter}')
+    await screen.findByRole('button', { name: 'Weekly sales' })
+    await userEvent.click(screen.getByRole('button', { name: 'Pin Weekly sales' }))
+    await screen.findByText('Pinned')
+    const titles = Array.from(document.querySelectorAll('.tv-thread-title')).map((e) => e.textContent)
+    expect(titles).toEqual(['Weekly sales', 'second question'])
+    expect(screen.getByRole('button', { name: 'Unpin Weekly sales' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
   it('lists earlier conversations, opens one, and continues it', async () => {
     const s = server([say('First answer.'), say('Second answer.'), say('Continued.')])
     const view = mount({ fetch: s.fetch })

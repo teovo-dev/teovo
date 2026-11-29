@@ -44,6 +44,7 @@ export const runState = (r: any): RunState => ({ id: r.id, threadId: r.thread_id
 const thread = (r: any): Thread => ({
   id: r.id, tenantId: r.tenant_id, userId: r.user_id, title: r.title, createdAt: new Date(r.created_at).toISOString(),
   ...(r.summary && r.summary_upto ? { summary: { text: r.summary, upTo: r.summary_upto } } : {}),
+  ...(r.pinned_at ? { pinned: true } : {}),
 })
 
 /**
@@ -73,7 +74,7 @@ export function postgresStorage(query: Query): Storage {
       const r = await query(
         `select t.*, coalesce((select max(m.created_at) from tv_messages m where m.thread_id = t.id), t.created_at) as updated_at
          from tv_threads t where t.tenant_id = $1 and t.user_id = $2 and t.archived_at is null
-         order by updated_at desc limit $3`, [tenantId, userId, limit])
+         order by t.pinned_at desc nulls last, updated_at desc limit $3`, [tenantId, userId, limit])
       return r.rows.map((row) => ({ ...thread(row), updatedAt: new Date(row.updated_at).toISOString() }))
     },
     async dashboardRows(tenantId, since, limit) {
@@ -99,8 +100,17 @@ export function postgresStorage(query: Query): Storage {
          from tv_threads t where t.tenant_id = $1 and t.user_id = $2 and t.archived_at is null
            and (t.title ilike $3 or exists (select 1 from tv_messages m, jsonb_array_elements(m.parts) p
                 where m.thread_id = t.id and p->>'type' = 'text' and p->>'text' ilike $3))
-         order by updated_at desc limit $4`, [tenantId, userId, like, limit])
+         order by t.pinned_at desc nulls last, updated_at desc limit $4`, [tenantId, userId, like, limit])
       return r.rows.map((row) => ({ ...thread(row), updatedAt: new Date(row.updated_at).toISOString() }))
+    },
+    async updateThread(tenantId, userId, id, patch) {
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return false
+      const sets: string[] = [], args: unknown[] = [id, tenantId, userId]
+      if (patch.title !== undefined) { args.push(patch.title); sets.push(`title = $${args.length}`) }
+      if (patch.pinned !== undefined) sets.push(patch.pinned ? 'pinned_at = now()' : 'pinned_at = null')
+      if (!sets.length) return true
+      const r = await query(`update tv_threads set ${sets.join(', ')} where id = $1 and tenant_id = $2 and user_id = $3 and archived_at is null returning id`, args)
+      return r.rows.length > 0
     },
     async setThreadTitle(id, title) {
       await query('update tv_threads set title = $2 where id = $1', [id, title])

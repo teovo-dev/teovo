@@ -6,6 +6,8 @@ import type { Page } from './screens.js'
 
 export interface Thread {
   id: string; tenantId: string; userId: string; title: string | null; createdAt: string; updatedAt?: string
+  /** Pinned to the top of History by its person. */
+  pinned?: boolean
   /** What the messages that no longer fit in the model's history said (createAssistant summary), up to message `upTo`. */
   summary?: ThreadSummary
 }
@@ -61,6 +63,8 @@ export interface Storage {
    */
   searchThreads?(tenantId: string, userId: string, query: string, limit: number): Promise<Thread[]>
   setThreadTitle(threadId: string, title: string): Promise<void>
+  /** The person renames or pins one of their conversations. False when it isn't theirs. Optional: without it History can't rename or pin. */
+  updateThread?(tenantId: string, userId: string, threadId: string, patch: { title?: string; pinned?: boolean }): Promise<boolean>
   /** Keep a summary of the conversation's older messages (createAssistant summary). Optional: without it, none is kept. */
   setThreadSummary?(threadId: string, summary: ThreadSummary): Promise<void>
   /** Hide a conversation from the list; it can no longer be continued. Returns false if it isn't theirs. */
@@ -219,7 +223,11 @@ export interface MemoryRun extends Omit<RunRecord, 'status'> {
   job?: RunJob; worker?: string; leaseUntil?: number; attempts?: number; stopRequested?: boolean
 }
 
-const strip = ({ archived: _, ...t }: Thread & { archived?: boolean }): Thread => ({ ...t })
+const strip = ({ archived: _, pinnedAt: _p, pinned, ...t }: Thread & { archived?: boolean; pinnedAt?: string }): Thread => ({ ...t, ...(pinned ? { pinned: true } : {}) })
+
+/** Pinned conversations first (newest pin first), then by latest activity. */
+const pinnedFirst = (a: Thread & { pinnedAt?: string }, b: Thread & { pinnedAt?: string }) =>
+  Number(!!b.pinned) - Number(!!a.pinned) || (b.pinnedAt ?? '').localeCompare(a.pinnedAt ?? '') || (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)
 
 export function memoryStorage() {
   const threads = new Map<string, Thread & { archived?: boolean }>()
@@ -296,13 +304,20 @@ export function memoryStorage() {
     },
     async listThreads(tenantId, userId, limit) {
       return [...threads.values()].filter((t) => t.tenantId === tenantId && t.userId === userId && !t.archived)
-        .sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)).slice(0, limit).map(strip)
+        .sort(pinnedFirst).slice(0, limit).map(strip)
+    },
+    async updateThread(tenantId, userId, id, patch) {
+      const t = threads.get(id)
+      if (!t || t.tenantId !== tenantId || t.userId !== userId || t.archived) return false
+      if (patch.title !== undefined) t.title = patch.title
+      if (patch.pinned !== undefined) { t.pinned = patch.pinned; (t as { pinnedAt?: string }).pinnedAt = patch.pinned ? new Date().toISOString() : undefined }
+      return true
     },
     async searchThreads(tenantId, userId, query, limit) {
       const q = query.toLowerCase()
       const words = (id: string) => (messages.get(id) ?? []).flatMap((m) => m.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text.toLowerCase()))
       const mine = [...threads.values()].filter((t) => t.tenantId === tenantId && t.userId === userId && !t.archived)
-        .sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)).map(strip)
+        .sort(pinnedFirst).map(strip)
       return mine.filter((t) => t.title?.toLowerCase().includes(q) || words(t.id).some((w) => w.includes(q))).slice(0, limit)
     },
     async setThreadTitle(id, title) { const t = threads.get(id); if (t) t.title = title },
