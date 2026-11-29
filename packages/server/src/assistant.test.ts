@@ -165,8 +165,10 @@ describe('createAssistant', () => {
     const { teovo } = setup([loop], owner, { maxSteps: 3 })
     const res = await post(teovo, { message: userMessage('loop') })
     const body = await res.text()
-    // 3 steps, then one request for the answer in words; a model that still only calls tools gets a plain sentence.
-    expect(loop.doStreamCalls).toHaveLength(4)
+    // 2 steps with tools, the 3rd told it is the last and given none; a model that still only calls tools gets a plain
+    // sentence (this one breaks the no-tools rule, which the SDK retries once).
+    expect(loop.doStreamCalls.filter((c) => c.toolChoice?.type !== 'none')).toHaveLength(2)
+    expect(JSON.stringify(loop.doStreamCalls[2]!.prompt)).toContain('This is your last step (this reply may take 3 steps)')
     expect(body).toContain('I could not put an answer together for that. Try asking in another way.')
   })
 

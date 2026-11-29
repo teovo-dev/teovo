@@ -148,6 +148,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Feature | Server option | React side |
 |---|---|---|
 | Pictures | `attachments: {}` with `files: { store, keepDays }` | `<AssistantPanel attach />` |
+| Limits per reply (steps, seconds, model fees; the model is warned before its last step) | Defaults: 8 steps, 180 s; raise with `replyLimits: { steps, seconds, cost, prices }` or a function of `{ identity }` | Nothing: the run viewer shows a reached limit |
 | Messages sent mid-reply | Nothing: they join the reply being written (`midReply: 'queue'` to answer them one by one instead) | Nothing: Send becomes Add to this reply |
 | Long-term memory (personal and business-wide; lessons it notices start as suggestions) | `memory: true` (or `{ business, learn, perReply, maxPerPerson }`); run `npx teovo migrate` (0034) | Nothing: What I remember is in the header; `<MemoryList businessOnly />` on the admin screen |
 | Documents (PDF, Word, text, Markdown, CSV, JSON) | `attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES] }`; Word and text are read into text (fenced as outside text, kept for later questions), a PDF goes to the model as it is unless `readText` reads it | `<AssistantPanel attach />` (takes the server's types) |

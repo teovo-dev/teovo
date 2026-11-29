@@ -85,8 +85,24 @@ export interface AssistantConfig<DB = unknown> {
   /** The app's own instructions for the model. */
   instructions: string | ((ctx: { identity: Identity; page?: Page; db: DB }) => string | Promise<string>)
   storage: Storage
-  /** Model calls per message, tool calls included. Default 8. */
+  /** Model calls per message, tool calls included. Default 8. Same as `replyLimits.steps`, which wins when both are set. */
   maxSteps?: number
+  /**
+   * How far one reply may go, so a long one ends with an answer instead of being cut off. Defaults suit a quick
+   * in-app answer; an app whose replies do more (an agent that plans and delegates) raises them, or returns them per
+   * person or tenant (a paid plan) from a function.
+   * - `steps`: model calls in the reply, tool calls included. Default 8 (or `maxSteps`).
+   * - `seconds`: the whole reply, across its steps. Default 180. Checked between steps, so the step under way finishes
+   *   (each model call has its own `timeouts`).
+   * - `cost`: the most one reply may cost in model fees, in the unit of `prices` (e.g. dollars). Off unless given.
+   * - `prices`: per model id, the price of a million input and output tokens, e.g. `{ 'gemini-2.5-flash': { input: 0.3,
+   *   output: 2.5 } }`. Models not listed count as free.
+   * - `warn`: before the last step (the step limit, 80% of `cost`, or under 20% of `seconds` left), tell the model it
+   *   is its last step: answer now, with no more tools. Default true.
+   * When a limit is reached the reply stops after that step, answers in words with what it has, and the run log and
+   * `on.limit` (scope 'reply') say which limit it was.
+   */
+  replyLimits?: ReplyLimits | ((ctx: { identity: Identity }) => ReplyLimits | Promise<ReplyLimits>)
   /**
    * Keep a summary of what a long conversation said once its oldest messages no longer fit in `historyMessages`, and
    * give it to the model with every message, so facts from early on aren't lost (a name, a preference, a decision).
@@ -461,6 +477,18 @@ function decoded(s: string): string | null {
 }
 
 /** The admin powers `powers` can give to different roles. */
+export interface ReplyLimits {
+  steps?: number
+  seconds?: number
+  cost?: number
+  prices?: Record<string, { input: number; output: number }>
+  warn?: boolean
+}
+
+/** Said to the model before its last step. */
+const LAST_STEP = (why: string) => `This is your last step (${why}). Answer the user now with what you have, in words; do not call tools. ` +
+  'If something is left undone, say plainly what, so they can ask again.'
+
 export type AdminPower = 'settings' | 'modelKey' | 'runs' | 'audit' | 'dashboard' | 'wipe' | 'memory'
 
 export class IdentifyError extends Error {
@@ -979,6 +1007,38 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     let answering: () => LanguageModelV4 = () => models[0]!
     const calledTools: string[] = []   // every tool the reply called so far, for roles' takesOver
     let steps = 0
+    // How far this reply may go (replyLimits): steps, time and model fees, with a warning before the last step.
+    const lim = { warn: true, ...(typeof config.replyLimits === 'function' ? await config.replyLimits({ identity }) : config.replyLimits) }
+    const maxStepsNow = Math.max(1, lim.steps ?? config.maxSteps ?? 8)
+    const endsAt = Date.now() + (lim.seconds ?? 180) * 1000
+    let feesSoFar = 0
+    let reached: { name: 'steps' | 'seconds' | 'cost'; limit: number; used: number } | undefined
+    const seconds = lim.seconds ?? 180
+    const elapsed = () => Math.round(seconds - (endsAt - Date.now()) / 1000)
+    const fee = (u: { inputTokens?: number; outputTokens?: number } | undefined, modelId: string) => {
+      const price = lim.prices?.[modelId]
+      return price ? ((u?.inputTokens ?? 0) * price.input + (u?.outputTokens ?? 0) * price.output) / 1_000_000 : 0
+    }
+    // Fees of the steps the SDK has finished in this round (its count is current; onStepFinish comes later).
+    const roundFees = (st: readonly { usage?: { inputTokens?: number; outputTokens?: number }; response?: { modelId?: string } }[]) =>
+      st.reduce((a, x) => a + fee(x.usage, x.response?.modelId ?? answering().modelId), 0)
+    const cents = (n: number) => Math.round(n * 10000) / 10000
+    // `done`: steps finished in this reply so far (earlier rounds plus this one's, as the SDK counts them).
+    const overLimit = (done: number, fees: number) => {
+      if (reached) return true
+      if (done >= maxStepsNow) reached = { name: 'steps', limit: maxStepsNow, used: done }
+      else if (Date.now() >= endsAt) reached = { name: 'seconds', limit: seconds, used: elapsed() }
+      else if (lim.cost !== undefined && fees >= lim.cost) reached = { name: 'cost', limit: lim.cost, used: cents(fees) }
+      return Boolean(reached)
+    }
+    /** Why the next step should be the last, or nothing. A forced last step means a limit was reached. */
+    const lastStepWhy = (done: number, fees: number): string | undefined => {
+      if (!lim.warn) return undefined
+      if (done >= maxStepsNow - 1) { reached ??= { name: 'steps', limit: maxStepsNow, used: done + 1 }; return `this reply may take ${maxStepsNow} steps` }
+      if (Date.now() >= endsAt - seconds * 200) { reached ??= { name: 'seconds', limit: seconds, used: elapsed() }; return 'this reply is nearly out of time' }
+      if (lim.cost !== undefined && fees >= lim.cost * 0.8) { reached ??= { name: 'cost', limit: lim.cost, used: cents(fees) }; return 'this reply is nearly at its cost limit' }
+      return undefined
+    }
     const counted = async (st: { usage?: { inputTokens?: number; outputTokens?: number }; providerMetadata?: Record<string, unknown> }) => {
       const m = answering()
       const row = byModel.get(`${m.provider}/${m.modelId}`) ?? { provider: m.provider, model: m.modelId, input_tokens: 0, output_tokens: 0, neurons: 0 }
@@ -988,6 +1048,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       byModel.set(`${m.provider}/${m.modelId}`, row)
       for (const c of (st as { toolCalls?: { toolName: string }[] }).toolCalls ?? []) calledTools.push(c.toolName)
       steps++
+      feesSoFar += fee(st.usage, m.modelId)
       used.input_tokens = (used.input_tokens ?? 0) + (st.usage?.inputTokens ?? 0)
       used.output_tokens = (used.output_tokens ?? 0) + (st.usage?.outputTokens ?? 0)
       const n = Number((st.providerMetadata?.workersAi as { neurons?: number } | undefined)?.neurons) || 0
@@ -1321,7 +1382,16 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
          * Before each step: take up a role the last step handed over to, or one the app's plan says takes over now,
          * with its model, instructions and tools.
          */
-        const prepareStep = async () => {
+        let roundBase = 0   // steps finished in earlier rounds of this reply
+        let roundFeesBase = 0   // and their fees
+        const prepareStep = async ({ stepNumber, steps: st }: { stepNumber: number; steps: readonly { usage?: { inputTokens?: number; outputTokens?: number }; response?: { modelId?: string } }[] }) => {
+          const out = await prepareRole()
+          const why = lastStepWhy(roundBase + stepNumber, roundFeesBase + roundFees(st))
+          if (!why) return out
+          // The last step: told so, and given no tools, so it ends with an answer instead of being cut off.
+          return { ...out, toolChoice: 'none' as const, instructions: `${(out as { instructions?: string }).instructions ?? system}\n\n${LAST_STEP(why)}` }
+        }
+        const prepareRole = async () => {
           if (!handOver && steps > 0) {
             for (const name of roleNames) {
               const plan = roles[name]!.takesOver
@@ -1385,6 +1455,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           // Messages sent mid-reply (midReply 'join') are steered into this generation at its next step.
           const steering = createSteering()
           steeringNow = steering
+          const base = steps   // finished steps before this round
+          const feesBase = feesSoFar
+          roundBase = base
+          roundFeesBase = feesBase
           const r = streamText({
             experimental_steering: steering,
             onError: ({ error }) => { streamError ??= error },
@@ -1392,7 +1466,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             system,
             messages,
             tools,
-            stopWhen: [isStepCount(config.maxSteps ?? 8), () => Boolean(outOf)],
+            stopWhen: [({ steps: st }) => overLimit(base + st.length, feesBase + roundFees(st)), () => Boolean(outOf)],
             onStepFinish: counted,
             prepareStep,
             // First output is timed by fallbackModel (per model, so a stalled one hands over to the next); the SDK
@@ -1447,7 +1521,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           // right after a tool result. That is a blip, not an answer: carry on once from there with tools still on, so
           // a reply that needs one (a button, a table, a card) can still use it.
           const last = (await result.steps).at(-1)
-          if (last && !last.text.trim() && !last.toolCalls.length && !shown && !(await said()) && !signal.aborted && !outOf) {
+          if (last && !last.text.trim() && !last.toolCalls.length && !shown && !(await said()) && !signal.aborted && !outOf && !reached) {
             result = run(sofar)
             results.push(result)
             text = await result.text
@@ -1530,6 +1604,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               text = await result.text
               sofar = [...sofar, ...(await result.responseMessages)]
             }
+          }
+          // A reply limit stopped it: on the record (run viewer, on.limit). It answered in its last step, or was asked
+          // above for words with what it had.
+          if (reached) {
+            const said = { steps: `It stopped after ${reached.used} steps (the limit is ${reached.limit}).`, seconds: `It stopped after about ${reached.used} seconds (the limit is ${reached.limit}).`, cost: `It stopped at ${reached.used} in model fees (the limit is ${reached.limit}).` }[reached.name]
+            await storage.saveStep({ runId, seq: seq++, type: 'limit', name: reached.name, truncated: false, error: said, durationMs: 0 })
+            config.on?.limit?.({ scope: 'reply', unit: reached.name, limit: reached.limit, used: reached.used }, identity!)
           }
           // Out of what it may spend: what it found so far stays, and it says why it stopped.
           if (outOf) {

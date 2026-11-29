@@ -11,7 +11,7 @@ export interface RunSummary {
   usage: Partial<Record<'messages' | 'input_tokens' | 'output_tokens' | 'neurons', number>>
 }
 export interface RunStep {
-  seq: number; type: 'tool' | 'check'; name: string; toolCallId?: string
+  seq: number; type: 'tool' | 'check' | 'limit'; name: string; toolCallId?: string
   input?: unknown; output?: unknown; truncated: boolean; error?: string; durationMs: number; at?: string
 }
 export interface RunDetail extends RunSummary { steps: RunStep[]; question?: string; reply?: string }
@@ -170,11 +170,11 @@ function RunDetailView({ id, locale }: { id: string; locale?: string }) {
       {run.steps.length ? (
         <ol className="tv-runs-steps" aria-label="Steps">
           {run.steps.map((s) => (
-            <li key={s.seq} className={s.type === 'check' ? 'tv-runs-step-check' : s.error ? 'tv-runs-step-failed' : undefined}>
+            <li key={s.seq} className={s.type === 'check' || s.type === 'limit' ? 'tv-runs-step-check' : s.error ? 'tv-runs-step-failed' : undefined}>
               <details>
                 <summary>
-                  <span className="tv-runs-step-name">{s.type === 'check' ? `Refused by ${s.name}` : s.name}</span>
-                  <span className="tv-runs-muted">{s.type === 'check' ? s.error : s.error ? `Failed: ${s.error}` : `${num(s.durationMs)} ms`}</span>
+                  <span className="tv-runs-step-name">{s.type === 'check' ? `Refused by ${s.name}` : s.type === 'limit' ? `Reached the reply's ${s.name} limit` : s.name}</span>
+                  <span className="tv-runs-muted">{s.type === 'check' || s.type === 'limit' ? s.error : s.error ? `Failed: ${s.error}` : `${num(s.durationMs)} ms`}</span>
                 </summary>
                 {s.input !== undefined ? <><div className="tv-runs-label">{s.type === 'check' ? 'Refused reply' : 'Input'}</div><pre>{show(s.input)}</pre></> : null}
                 {s.output !== undefined ? <><div className="tv-runs-label">Result{s.truncated ? ' (cut in the log)' : ''}</div><pre>{show(s.output)}</pre></> : null}
