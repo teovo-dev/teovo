@@ -4,6 +4,7 @@ import type { LanguageModelV4 } from '@ai-sdk/provider'
 import { streamText, type ModelMessage } from 'ai'
 import { z } from 'zod'
 import type { Identity, ToolContext } from './tools.js'
+import { makeUntrusted } from './untrusted.js'
 import type { UsageRow } from './storage.js'
 
 export type ReaderInputKind = 'text' | 'image' | 'audio'
@@ -126,7 +127,7 @@ function usageRows(run: Run, model: LanguageModelV4, u: { inputTokens?: number; 
 /** Ask each model in turn until one answers in the reader's shape. */
 export async function readWith<T>(def: ReaderDef<T, any>, input: { text: string; image?: ReaderInput['image'] }, instructions: string, run: Run): Promise<T> {
   const content: Exclude<ModelMessage, { role: 'system' | 'assistant' | 'tool' }>['content'] = [
-    { type: 'text', text: input.text ? `Input:\n"""\n${input.text.slice(0, 8000)}\n"""` : 'Read the picture.' },
+    { type: 'text', text: input.text ? `Input:\n${makeUntrusted(crypto.randomUUID().slice(0, 8))(input.text.slice(0, 8000), 'input')}` : 'Read the picture.' },
     ...(input.image ? [{ type: 'file' as const, data: bytesOf(input.image.data), mediaType: input.image.mediaType }] : []),
   ]
   const system = `${instructions}\n\n${READ_RULE}\n\nAnswer with one JSON object only, matching this JSON schema. Use null for anything you can't tell. English only.\n${schemaText(def.schema)}`

@@ -83,7 +83,7 @@ export function picturesOnce(messages: UIMessage[], current: UIMessage): UIMessa
     if (m === current) return m
     if (!m.parts.some((p) => p.type === 'file')) return m
     return { ...m, parts: m.parts.map((p) => (p.type === 'file'
-      ? { type: 'text' as const, text: `[${p.mediaType.startsWith('image/') ? 'picture' : 'file'}${p.filename ? `: ${p.filename}` : ''}, shared earlier]` }
+      ? { type: 'text' as const, text: `[${p.mediaType.startsWith('image/') ? 'picture' : 'file'}${p.filename ? `: ${p.filename.replace(/[^\w .-]/g, '').slice(0, 60)}` : ''}, shared earlier]` }
       : p)) }
   })
 }
