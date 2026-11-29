@@ -83,8 +83,11 @@ export interface AssistantConfig<DB = unknown> {
    * (GET …/policy) on its open button ("Ask Teovo") and as the chat's name. Default: none ("Ask", "Assistant").
    */
   name?: string
-  /** The app's own instructions for the model. */
-  instructions: string | ((ctx: { identity: Identity; page?: Page; db: DB }) => string | Promise<string>)
+  /**
+   * The app's own instructions for the model: a string, or a function of the person, their screen, the message's
+   * words (`text`, e.g. to add only the guidance this question needs) and the reply's `runId` and `threadId`.
+   */
+  instructions: string | ((ctx: { identity: Identity; page?: Page; db: DB; text: string; runId: string; threadId: string }) => string | Promise<string>)
   storage: Storage
   /** Model calls per message, tool calls included. Default 8. Same as `replyLimits.steps`, which wins when both are set. */
   maxSteps?: number
@@ -1211,8 +1214,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       identity, db, untrusted: (text, source) => { seen.add(source.replace(/[^\w .-]/g, '').slice(0, 40) || 'outside text'); return fence(text, source) },
       ...(files.length ? { files } : {}), ...withFile(fileOf(identity)),
       ...(spend ? { reserve: (amount: number, reason?: string) => reserve(amount, reason) } : {}),
+      runId, threadId: thread.id, ...(signal ? { signal } : {}),
     }
-    const instructions = typeof config.instructions === 'function' ? await config.instructions({ identity, page, db }) : config.instructions
+    const instructions = typeof config.instructions === 'function' ? await config.instructions({ identity, page, db, text, runId, threadId: thread.id }) : config.instructions
     const summary = page && config.screen ? await Promise.resolve().then(() => config.screen!(page, ctx)).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return null }) : null
     const shownSummary = summary === null ? null : String(redact(summary))
     if (shownSummary?.trim() && !config.screenTrusted) seen.add('screen')
@@ -1771,8 +1775,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               if (signal.aborted || outOf) { for (const c of heldWords) writer.write(c); break }   // a stopped reply keeps what it had
               const words = heldWords.filter((c) => c.type === 'text-delta').map((c) => (c as { delta: string }).delta).join('')
               const toolCalls = (await Promise.all(results.map((r) => Promise.resolve(r.steps).catch(() => [])))).flat()
-                .flatMap((st) => st.toolCalls.map((tc) => ({ name: tc.toolName, input: tc.input })))
-              const found = await firstProblem(checks, { text: words, question: text0, cards: runCards, toolCalls, attempt, documents: sharedDocs, outside: [...seen] }, { identity: identity!, db, page }, (e) => config.on?.error?.(e, { identity, threadId: thread.id }))
+                .flatMap((st) => st.toolCalls.map((tc) => {
+                  const out = st.content.find((c) => (c.type === 'tool-result' || c.type === 'tool-error') && c.toolCallId === tc.toolCallId)
+                  return { name: tc.toolName, input: tc.input, ...(out?.type === 'tool-result' ? { output: out.output } : out?.type === 'tool-error' ? { error: out.error instanceof Error ? out.error.message : String(out.error) } : {}) }
+                }))
+              const found = await firstProblem(checks, { text: words, question: text0, cards: runCards, toolCalls, attempt, documents: sharedDocs, outside: [...seen] }, { identity: identity!, db, page, runId, threadId: thread.id }, (e) => config.on?.error?.(e, { identity, threadId: thread.id }))
               // A rewrite with no words at all (Gemini can go quiet after being told why its reply was refused) is no
               // answer: the user gets the plain sentence, never a blank reply.
               if (!found && attempt > 0 && !words.trim()) {
