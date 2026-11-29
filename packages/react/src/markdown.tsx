@@ -22,7 +22,38 @@ export interface LinkRules {
 }
 
 export function Markdown({ text, links }: { text: string; links?: LinkRules }) {
-  return <div className="tv-md">{blocks(text, links ?? {})}</div>
+  return <div className="tv-md">{quoted(text, links ?? {})}</div>
+}
+
+// The server fences outside text with <untrusted-xxxxxxxx source="…"> … </untrusted-xxxxxxxx> for the model. Models
+// sometimes copy those markers into the reply when they quote a note. They never reach the screen as markup: a
+// fenced part is shown as a quote labelled with where it came from, with the outside-text link rules, and a stray or
+// half-streamed marker is dropped.
+const OPEN = /<\s*untrusted-[0-9a-f]{8}\s+source=\\*"([^"\\]{0,40})\\*"\s*>/i
+const CLOSE = /<\s*\/\s*untrusted-[0-9a-f]{8}\s*>/i
+const STRAY = /<\s*\/?\s*untrusted-[^>]{0,80}>|<\s*\/?\s*untrusted[^>]*$/gi
+
+function quoted(text: string, links: LinkRules): ReactNode[] {
+  const out: ReactNode[] = []
+  let rest = text
+  for (;;) {
+    const open = OPEN.exec(rest)
+    if (!open) break
+    const before = rest.slice(0, open.index)
+    const after = rest.slice(open.index + open[0].length)
+    const close = CLOSE.exec(after)
+    const inner = close ? after.slice(0, close.index) : after
+    if (before.trim()) out.push(<Fragment key={out.length}>{blocks(before.replace(STRAY, ''), links)}</Fragment>)
+    out.push(
+      <blockquote key={out.length} className="tv-md-outside">
+        <span className="tv-md-outside-from">From {open[1]?.trim() || 'outside text'}</span>
+        {blocks(inner.replace(STRAY, ''), { ...links, outside: true })}
+      </blockquote>,
+    )
+    rest = close ? after.slice(close.index + close[0].length) : ''
+  }
+  if (rest.trim()) out.push(<Fragment key={out.length}>{blocks(rest.replace(STRAY, ''), links)}</Fragment>)
+  return out
 }
 
 /**

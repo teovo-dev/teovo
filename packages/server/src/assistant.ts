@@ -1334,7 +1334,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           if (!(await said()) && !shown && !signal.aborted && !outOf) {
             const again = streamText({
               model: current(), system: `${system}\n\nYou have what you need from the tools above. Now answer the user in words; do not call tools.`,
-              messages: sofar, tools, toolChoice: 'none', maxRetries: 1, abortSignal: signal, onStepFinish: counted,
+              // A short turn asking for the answer: Gemini (flash-lite most of all) often ends again in silence when only
+              // the system prompt changes. It goes to the model only; nothing is stored.
+              messages: [...sofar, { role: 'user', content: 'Answer my last message in words now, from the tool results above.' }],
+              tools, toolChoice: 'none', maxRetries: 1, abortSignal: signal, onStepFinish: counted,
               timeout: { chunkMs: timeouts.chunkMs, totalMs: timeouts.totalMs },
             })
             results.push(again)
@@ -1358,7 +1361,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               const words = heldWords.filter((c) => c.type === 'text-delta').map((c) => (c as { delta: string }).delta).join('')
               const toolCalls = (await Promise.all(results.map((r) => Promise.resolve(r.steps).catch(() => [])))).flat()
                 .flatMap((st) => st.toolCalls.map((tc) => ({ name: tc.toolName, input: tc.input })))
-              const found = await firstProblem(checks, { text: words, question: text0, cards: runCards, toolCalls, attempt, documents: sharedDocs }, { identity: identity!, db, page }, (e) => config.on?.error?.(e, { identity, threadId: thread.id }))
+              const found = await firstProblem(checks, { text: words, question: text0, cards: runCards, toolCalls, attempt, documents: sharedDocs, outside: [...seen] }, { identity: identity!, db, page }, (e) => config.on?.error?.(e, { identity, threadId: thread.id }))
+              // A rewrite with no words at all (Gemini can go quiet after being told why its reply was refused) is no
+              // answer: the user gets the plain sentence, never a blank reply.
+              if (!found && attempt > 0 && !words.trim()) {
+                const id = `checked-${runId}`
+                writer.write({ type: 'text-start', id })
+                writer.write({ type: 'text-delta', id, delta: CHECK_FAILED })
+                writer.write({ type: 'text-end', id })
+                text = CHECK_FAILED
+                break
+              }
               if (!found) { for (const c of heldWords) writer.write(c); break }
               const final = attempt >= retries
               config.on?.check?.({ runId, name: found.name, problem: found.problem, attempt, final }, identity!)
