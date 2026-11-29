@@ -3,7 +3,7 @@ import { convertToModelMessages, createUIMessageStream, createUIMessageStreamRes
 import { CHECK_FAILED, firstProblem, refusedNote, type DoneCheck } from './checks.js'
 import { runTrace } from './trace.js'
 import { fallbackModel } from './fallback.js'
-import { approveCard, CardError, cardForModel, decide, publicCard, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
+import { approveCard, CardError, cardForModel, changeLevel, decide, publicCard, type CardApplier, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
 import type { ClaimedRun, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
@@ -651,6 +651,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   for (const v of config.views ?? []) {
     if (config.tools.some((t) => t.name === `show_${v.name}`)) throw new Error(`createAssistant: tool show_${v.name} clashes with the view ${v.name}`)
   }
+  for (const [kind, h] of Object.entries(config.cards ?? {})) {
+    if (!('inApp' in h) && h.risk === 'gated' && !h.undo && !(h.snapshot && h.restore)) throw new Error(`createAssistant: cards.${kind} is 'gated' but can't be undone; give it undo (or snapshot and restore)`)
+  }
   /** The fingerprint of the record a new card changes, when its applier says how to read that record (`current`). */
   const recordVersionOf = async (p: Proposal, ctx: ToolContext<DB>): Promise<string | undefined> => {
     const h = config.cards?.[p.kind]
@@ -922,6 +925,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       while (!outOf && spend.cost(used) > held) if (!(step > 0) || !(await reserve(step, 'cost', true))) outOf ??= NO_SPEND
     }
     const statuses = new Map((await storage.listCards(thread.id)).map((c) => [c.id, c]))
+    let gatedNow = 0   // 'gated' changes applied without Confirm in this reply (cardRules.gatedPerReply)
     // Documents the person shared in the conversation the model still sees: a done-check can accept what they say.
     const sharedDocs = history.flatMap((m) => m.parts.flatMap((x) => (x.type === 'data-document' ? [{ ...((x.data as DocumentPart).filename ? { filename: (x.data as DocumentPart).filename } : {}), text: (x.data as DocumentPart).text }] : [])))
     const nonce = crypto.randomUUID().slice(0, 8)
@@ -1061,13 +1065,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                   await storage.saveCard(card)
                   await logEvent(card, 'proposed', identity!)
                   config.on?.card?.(card)
-                  // A low-risk change is applied now, with Undo on the card, when it is safe to (see CardApplier.risk).
+                  // A change whose level allows it is applied now, with Undo on the card, when it is safe to (see
+                  // CardApplier.risk): 'low' only before any outside text, 'gated' after it too, up to a cap per reply.
                   const applier = config.cards?.[card.kind]
+                  const level = applier && !('inApp' in applier) ? changeLevel(applier, settings.changeLevels?.[card.kind]) : 'confirm'
+                  const tainted = Boolean(card.untrustedSources?.length)
+                  const undoable = applier && !('inApp' in applier) && Boolean(applier.undo || (applier.snapshot && applier.restore))
                   let applied: StoredCard | undefined
-                  if (applier && !('inApp' in applier) && applier.risk === 'low' && applier.undo && !applier.approval && !card.untrustedSources?.length &&
+                  if (applier && !('inApp' in applier) && level !== 'confirm' && undoable && !applier.approval && (level === 'gated' ? gatedNow < (rules.gatedPerReply ?? 3) : !tainted) &&
                     (!applier.roles || applier.roles.includes(identity!.role)) && (message.metadata as { from?: string } | undefined)?.from !== 'app') {
                     try {
-                      applied = await decide({ storage, appliers: config.cards!, rules, identity: identity!, id: card.id, decision: 'confirm', ctx: async () => ctx })
+                      if (level === 'gated') gatedNow++
+                      applied = await decide({ storage, appliers: config.cards!, rules, identity: identity!, id: card.id, decision: 'confirm', ctx: async () => ctx, atOnce: true })
                       await logEvent(applied, 'confirmed', identity!, { action: 'card.applied_at_once' })
                       config.on?.decision?.(applied, 'confirm', identity!)
                     } catch (e) {
@@ -1079,7 +1088,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                   shown = true
                   writer.write({ type: 'data-card', id: card.id, data: publicCard(applied ?? card) })
                   if (applied) {
-                    return `DONE. "${p.title}" is a small change, so it was applied at once; the card shows it with an Undo button. ` +
+                    return `DONE. "${p.title}": it was applied at once; the card shows it with an Undo button. ` +
                       'In your reply, say it is done and that they can undo it from the card.'
                   }
                   // Worded for small models too: they lean on the last tool result more than on the system prompt.
@@ -1841,23 +1850,25 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!isAdmin(identity, 'settings')) return denied(identity, 'settings', req)
     const tools = config.tools.map((t) => ({ name: t.name, description: t.description, kind: t.kind }))
+    // Each kind of change and the most the app lets it do without Confirm, for a settings screen that lowers them.
+    const changes = Object.entries(config.cards ?? {}).filter(([, h]) => !('inApp' in h)).map(([kind, h]) => ({ kind, most: changeLevel(h as CardApplier), ...((h as CardApplier).reach ? { reach: (h as CardApplier).reach } : {}) }))
     if (req.method === 'PUT') {
       let body: unknown
       try { body = await readJson(req) } catch { return json(400, { error: 'The request was not valid JSON.' }) }
       try {
-        const s = validateSettings(body, config.tools)
+        const s = validateSettings(body, config.tools, config.cards)
         const before = (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS
         await config.storage.saveTenantSettings(identity.tenantId, s)
         const changed = [...new Set([...Object.keys(before), ...Object.keys(s)])].filter((k) => JSON.stringify((before as unknown as Record<string, unknown>)[k]) !== JSON.stringify((s as unknown as Record<string, unknown>)[k]))
         await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'settings.changed', target: { type: 'settings', id: identity.tenantId },
           summary: changed.length ? `Changed assistant settings: ${changed.join(', ')}` : 'Saved assistant settings (no change)', details: { changed, before, after: s } }, req)
-        return json(200, { settings: s, tools })
+        return json(200, { settings: s, tools, changes })
       } catch (e) {
         if (e instanceof SettingsError) return json(400, { error: e.message })
         throw e
       }
     }
-    return json(200, { settings: (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS, tools })
+    return json(200, { settings: (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS, tools, changes })
   }
 
   /**

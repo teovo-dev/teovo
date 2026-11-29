@@ -794,7 +794,9 @@ function CardView({ card, renderCard, formats }: { card: Card; formats?: Formats
       <div className="tv-card-title">{card.title}</div>
       {card.untrustedSources?.length ? (
         <div className="tv-card-untrusted" role="note">
-          Prepared after reading {card.untrustedSources.join(', ')}. Check it before you confirm.
+          {state.status === 'confirmed' || state.status === 'undone'
+            ? <>Done after reading {card.untrustedSources.join(', ')}. Check it, and undo it if it’s wrong.</>
+            : <>Prepared after reading {card.untrustedSources.join(', ')}. Check it before you confirm.</>}
         </div>
       ) : null}
       {card.lines?.length ? (

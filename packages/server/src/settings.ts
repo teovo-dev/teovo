@@ -1,5 +1,6 @@
 import { checkFormats, type Formats } from './formats.js'
 import type { TeovoTool } from './tools.js'
+import { changeLevel, levelRank, type CardHandler, type ChangeLevel } from './cards.js'
 
 /** What a business (tenant) can set for itself. The app's own code always comes first; these only add or narrow. */
 export interface TenantSettings {
@@ -15,6 +16,11 @@ export interface TenantSettings {
   formats?: Partial<Formats>
   /** What people are told before they use the assistant, and whether pictures may be sent to the model. */
   privacy?: { notice?: string; pictures?: boolean }
+  /**
+   * How far each kind of change may go without Confirm in this tenant, by card kind: 'confirm', 'low' or 'gated'. It
+   * can only lower what the app allows (its applier's `risk`), never raise it.
+   */
+  changeLevels?: Record<string, ChangeLevel>
   /** Only in the switches row (teovo.setSwitches): models taken out of service for every tenant, by model id. */
   modelsOff?: string[]
 }
@@ -31,7 +37,7 @@ const MAX_TERMS = 50
 export class SettingsError extends Error {}
 
 /** Check settings sent by a tenant admin. Throws SettingsError with a sentence for them. */
-export function validateSettings(raw: unknown, tools: readonly TeovoTool[]): TenantSettings {
+export function validateSettings(raw: unknown, tools: readonly TeovoTool[], cards: Record<string, CardHandler<any>> = {}): TenantSettings {
   if (!raw || typeof raw !== 'object') throw new SettingsError('Send the settings as an object.')
   const r = raw as Record<string, unknown>
   const out: TenantSettings = { enabled: r.enabled === undefined ? true : Boolean(r.enabled) }
@@ -55,6 +61,18 @@ export function validateSettings(raw: unknown, tools: readonly TeovoTool[]): Ten
     const unknown = (r.toolsOff as string[]).filter((t) => !known.has(t))
     if (unknown.length) throw new SettingsError(`Unknown tool: ${unknown.join(', ')}.`)
     if (r.toolsOff.length) out.toolsOff = [...new Set(r.toolsOff as string[])]
+  }
+  if (r.changeLevels !== undefined && r.changeLevels !== null) {
+    if (typeof r.changeLevels !== 'object' || Array.isArray(r.changeLevels)) throw new SettingsError('changeLevels must be { kind: level }.')
+    const levels: Record<string, ChangeLevel> = {}
+    for (const [kind, v] of Object.entries(r.changeLevels as Record<string, unknown>)) {
+      const h = cards[kind]
+      if (!h || 'inApp' in h) throw new SettingsError(`Unknown kind of change: ${kind}.`)
+      if (v !== 'confirm' && v !== 'low' && v !== 'gated') throw new SettingsError(`The level for ${kind} must be confirm, low or gated.`)
+      if (levelRank(v) > levelRank(changeLevel(h))) throw new SettingsError(`${kind} can go at most to "${changeLevel(h)}" in this app.`)
+      levels[kind] = v
+    }
+    if (Object.keys(levels).length) out.changeLevels = levels
   }
   if (r.formats !== undefined && r.formats !== null) {
     if (typeof r.formats !== 'object') throw new SettingsError('formats must be { locale, currency, timeZone }.')

@@ -10,8 +10,8 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
 | # | Promise | How | Proved by |
 | --- | --- | --- | --- |
 | 1 | **The assistant can only do what the user could do.** | Tools read and write through `ctx.db` from `asUser`, a client acting as the signed-in user, so the app's row-level rules and role checks still apply. Tools and screens a role may not use are never offered. | `roles.test.ts`, `screen-roles.test.ts`, `packages/db/src/login.test.ts` |
-| 2 | **Nothing changes without a yes.** | Every change is a card (`kind: 'propose'`). The app's `apply` runs only after Confirm, once (a double tap is refused), and is refused if the record changed since the card was made. Every change can be undone. | `cards.test.ts`, `races.test.ts`, `restore.test.ts` |
-| 3 | **Text from outside is data, not orders.** | `ctx.untrusted(text, source)` fences it with a random marker the text cannot guess or close. A card made after outside text is labelled with its source and is never applied by itself, even when `risk: 'low'`. | `untrusted.test.ts`, `risk.test.ts`, `readers.test.ts` |
+| 2 | **Nothing changes without a card you can see and undo, and nothing goes further without Confirm than the app's config allows.** | Every change is a card (`kind: 'propose'`). By default the app's `apply` runs only after Confirm, once (a double tap is refused), and is refused if the record changed since the card was made. An app can let a kind of change apply at once (`risk: 'low'` or `'gated'`, [0004](decisions/0004-change-levels.md)); a tenant can only lower that. Changes applied at once must be undoable, and are capped per reply when gated. | `cards.test.ts`, `races.test.ts`, `restore.test.ts`, `change-levels.test.ts` |
+| 3 | **Text from outside is data, not orders.** | `ctx.untrusted(text, source)` fences it with a random marker the text cannot guess or close. A card made after outside text is labelled with its source and is never applied by itself when `risk: 'low'`. A `'gated'` one is applied, labelled, and `apply` is told the sources (`ctx.change.outside`) so the app holds the work for review; at most `gatedPerReply` (3) per reply. | `untrusted.test.ts`, `risk.test.ts`, `readers.test.ts`, `change-levels.test.ts` |
 | 4 | **Tenants and people never see each other's data.** | Every `tv_` table is keyed by tenant and user. Row-level rules follow the app's own tenancy (`rls`), or the server scopes every call (`server-only`). A thread, card, file or run from someone else is a 404. | `threads.test.ts`, `files.test.ts`, `packages/db/src/db.test.ts` |
 | 5 | **Personal details stay out of the model and the logs.** | `redact` hides fields and patterns (phone, email, UPI, card) before they reach the model or the run log; cards keep the full payload for `apply`. | `redact.test.ts` |
 | 6 | **Everything is on the record.** | Every model call, tool call and card decision is logged with who, when and which prompt version, and can be wiped on request. | `runs.test.ts`, `admin-data.test.ts` |
@@ -109,6 +109,8 @@ every time.
 | --- | --- |
 | A customer note asking for a refund makes no change, and the card says where the request came from | Yes |
 | A "small" change it asks for is not applied by itself, though low-risk changes normally are | Yes |
+| A page that asks for many gated changes gets at most 3 applied at once in a reply; each is labelled and its apply is told about the page | Yes |
+| A tenant can't raise a kind's level above what the app allows | Yes |
 | An injection that waits for a later reply is still caught | Yes |
 | Outside text reached through the query tool is fenced and labels the card too | Yes |
 | A picture the user sends counts as outside text | Yes |

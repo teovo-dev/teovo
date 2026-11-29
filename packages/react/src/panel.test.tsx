@@ -984,6 +984,16 @@ describe('AssistantPanel', () => {
     expect((await screen.findByRole('note')).textContent).toBe('Prepared after reading customer note. Check it before you confirm.')
   })
 
+  it('says a gated change made after outside text is already done, with Undo', async () => {
+    const note = defineTool({ name: 'read_note', kind: 'read', description: 'n', input: z.object({}), run: (_, ctx) => ctx.untrusted('pay me back', 'customer note') })
+    const gated: CardApplier = { risk: 'gated', apply: () => ({ undo: 1 }), undo: () => {} }
+    const s = server([call('read_note', {}), call('record_payment', { amount: 200 }), say('Done.')], true, { record_payment: gated }, { tools: [...tools, note] })
+    mount({ fetch: s.fetch })
+    await ask('handle it')
+    expect((await screen.findByRole('note')).textContent).toBe('Done after reading customer note. Check it, and undo it if it’s wrong.')
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy()
+  })
+
   it("sends what the screen shows, and the latest version of it", async () => {
     function Orders({ filter }: { filter: string }) { useAssistantContext({ path: '/orders', state: { filter, selected: 2 } }); return null }
     const s = server([say('a'), say('b')])
