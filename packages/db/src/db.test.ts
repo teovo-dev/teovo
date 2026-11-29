@@ -31,7 +31,7 @@ suite('@teovo/db on Postgres', () => {
 
   it('creates core tables only, adds a feature later, and never repeats a migration', async () => {
     const { query, client } = await freshSchema()
-    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
+    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
     expect(await missingTables(query, { proposals: true })).toEqual(['tv_proposals'])
     // A new table: the access migration runs again for it (its id carries a hash of the tables).
     expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
@@ -250,6 +250,23 @@ suite('@teovo/db on Postgres', () => {
     expect((await s.searchThreads!('shop-1', 'u1', 'sales', 10)).map((t) => t.id)).toEqual([a.id, b.id])
     await s.updateThread!('shop-1', 'u1', a.id, { pinned: false })
     expect((await s.listThreads('shop-1', 'u1', 10)).map((t) => t.id)).toEqual([b.id, a.id])
+    client.release()
+  })
+
+  it('keeps reports per person, with their versions in order; wipe takes them', async () => {
+    const { query, client } = await freshSchema()
+    await migrate(query)
+    const s = postgresStorage(query)
+    const t = await s.createThread('site', 'asha')
+    const first = crypto.randomUUID(), second = crypto.randomUUID()
+    await s.saveReport!({ id: first, firstId: first, version: 1, tenantId: 'site', userId: 'asha', threadId: t.id, title: 'Plan', sections: [{ kind: 'text', markdown: 'v1' }] })
+    await s.saveReport!({ id: second, firstId: first, version: 2, tenantId: 'site', userId: 'asha', threadId: t.id, title: 'Plan', sections: [{ kind: 'text', markdown: 'v2' }] })
+    expect(await s.getReport!('site', 'asha', second)).toMatchObject({ firstId: first, version: 2, sections: [{ kind: 'text', markdown: 'v2' }], createdAt: expect.any(String) })
+    expect(await s.getReport!('site', 'ravi', second)).toBeNull()
+    expect((await s.reportVersions!('site', 'asha', first)).map((r) => r.version)).toEqual([1, 2])
+    await expect(s.saveReport!({ id: crypto.randomUUID(), firstId: first, version: 2, tenantId: 'site', userId: 'asha', threadId: t.id, title: 'Plan', sections: [] })).rejects.toThrow()   // one row per version
+    await s.wipe('site', 'asha')
+    expect(await s.reportVersions!('site', 'asha', first)).toEqual([])
     client.release()
   })
 

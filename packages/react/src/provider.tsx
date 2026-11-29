@@ -106,8 +106,12 @@ interface AssistantState {
   open: boolean
   setOpen: (open: boolean) => void
   /** What the panel shows: the conversation, the list of earlier ones, or what the assistant remembers. */
-  view: 'chat' | 'history' | 'memory'
-  setView: (view: 'chat' | 'history' | 'memory') => void
+  view: 'chat' | 'history' | 'memory' | 'report'
+  setView: (view: 'chat' | 'history' | 'memory' | 'report') => void
+  /** The report the panel shows (view 'report'). */
+  reportId?: string
+  /** Show a report in the panel. */
+  openReport: (id: string) => void
   /**
    * Add a message to the reply being written (the server's midReply 'join'): it shows at once and the reply answers it
    * too. Resolves false when it can't join (no reply running, or the server queues them): send it after the reply.
@@ -170,7 +174,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const thread = useRef(startThread)
   const [open, setOpenState] = useState(() => { const v = store.get('session', 'teovo:open'); return v === null ? props.defaultOpen === true : v === '1' })
   const setOpen = useCallback((v: boolean) => { setOpenState(v); store.set('session', 'teovo:open', v ? '1' : '0') }, [])
-  const [view, setView] = useState<'chat' | 'history' | 'memory'>('chat')
+  const [view, setView] = useState<'chat' | 'history' | 'memory' | 'report'>('chat')
+  const [reportId, setReportId] = useState<string>()
+  const openReport = useCallback((id: string) => { setReportId(id); setView('report') }, [])
   const [memoryWaiting, setMemoryWaiting] = useState(0)
   const covering = useRef(false)
   const setCovering = useCallback((v: boolean) => { covering.current = v }, [])
@@ -590,9 +596,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [request])
 
   const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
-    runAction, open, setOpen, view, setView, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
+    runAction, open, setOpen, view, setView, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
     [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
-      runAction, open, setOpen, view, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
+      runAction, open, setOpen, view, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
 

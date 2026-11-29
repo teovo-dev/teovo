@@ -564,6 +564,7 @@ end $$;`)
       tv_usage_daily: `tenant_id = ${tenant}`, tv_budgets: `tenant_id = ${tenant}`, tv_tenant_settings: `tenant_id = ${tenant}`, tv_audit: `tenant_id = ${tenant}`,
       // A person's own memories, and the tenant's business ones (anyone in it may read and write those).
       tv_memories: `tenant_id = ${tenant} and (user_id = ${user} or business)`,
+      tv_reports: own,
     }
     parts.push(tables.filter((t) => rule[t]).map((t) =>
       `create policy ${t}_server on ${t} for all to ${to} using ((${rule[t]}) and ${notApi}) with check ((${rule[t]}) and ${notApi});`).join('\n'))
@@ -637,6 +638,25 @@ create index if not exists tv_memories_person on tv_memories (tenant_id, user_id
 create index if not exists tv_memories_business on tv_memories (tenant_id) where business;`,
 }
 
+/** Reports: documents the assistant wrote, one row per version (`first_id` ties the versions together). */
+const reports: Migration = {
+  id: '0035_reports',
+  sql: `create table if not exists tv_reports (
+  id          uuid primary key,
+  first_id    uuid not null,
+  version     int not null check (version > 0),
+  tenant_id   text not null,
+  user_id     text not null,
+  thread_id   uuid not null,
+  run_id      uuid,
+  title       text not null check (length(title) <= 200),
+  sections    jsonb not null,
+  created_at  timestamptz not null default now(),
+  unique (first_id, version)
+);
+create index if not exists tv_reports_person on tv_reports (tenant_id, user_id, first_id);`,
+}
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -664,16 +684,16 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   if (options.features?.proposals) list.push(cardSource)
   list.push(threadPins)
   if (options.features?.files) list.push(filesOutliveThreads)
-  list.push(usageGuard, auditTrail, changeLevels, memories)
+  list.push(usageGuard, auditTrail, changeLevels, memories, reports)
   // Last: who may do what, over every table above (its id changes when the tables or the rules do).
-  const every = [...tables, ...later, 'tv_run_events', 'tv_audit', 'tv_memories']
+  const every = [...tables, ...later, 'tv_run_events', 'tv_audit', 'tv_memories', 'tv_reports']
   list.push(accessMigration(every, options.rls))
   return list
 }
 
 /** Tables each feature needs, for the start-up check. */
 export const FEATURE_TABLES: Record<string, string[]> = {
-  core: ['tv_threads', 'tv_messages', 'tv_runs', 'tv_run_steps', 'tv_run_events', 'tv_usage', 'tv_usage_daily', 'tv_budgets', 'tv_tenant_settings', 'tv_card_events', 'tv_misses', 'tv_audit', 'tv_memories', 'tv_migrations'],
+  core: ['tv_threads', 'tv_messages', 'tv_runs', 'tv_run_steps', 'tv_run_events', 'tv_usage', 'tv_usage_daily', 'tv_budgets', 'tv_tenant_settings', 'tv_card_events', 'tv_misses', 'tv_audit', 'tv_memories', 'tv_reports', 'tv_migrations'],
   proposals: ['tv_proposals'],
   files: ['tv_files'],
 }

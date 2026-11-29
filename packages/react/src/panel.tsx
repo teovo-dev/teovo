@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { MemoryList } from './memory.js'
+import { ReportView } from './report.js'
 import { acceptFor, readFile, useRecorder, useVoice, type PendingFile } from './input.js'
 import { Markdown } from './markdown.js'
 import { SPARKLE } from './icons.js'
@@ -74,7 +75,7 @@ export type CardState = {
 
 /** A ready-made chat panel. Unstyled apart from `tv-` class names; import '@teovo/react/styles.css' for defaults. */
 export function AssistantPanel(props: AssistantPanelProps) {
-  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, memoryWaiting, joinReply, reconnecting, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
+  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, reportId, memoryWaiting, joinReply, reconnecting, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
   const [text, setText] = useState('')
   const busy = chat.status === 'submitted' || chat.status === 'streaming'
   // Unsent words are kept per conversation (in this tab), so switching chats or reloading doesn't lose them.
@@ -225,6 +226,13 @@ export function AssistantPanel(props: AssistantPanelProps) {
     if (picker.current) picker.current.value = ''
   }
 
+  if (view === 'report' && reportId) {
+    return (
+      <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="Report" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
+        <ReportView id={reportId} />
+      </section>
+    )
+  }
   if (view === 'memory') {
     return (
       <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="What I remember" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
@@ -388,7 +396,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
 }
 
 function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { message: TeovoMessage; ask: (t: string) => void; stopped?: boolean; last: boolean; busy: boolean; onZoom: (z: { src: string; alt: string }) => void } & AssistantPanelProps) {
-  const { runAction, submitForm, chat, policy, threadId } = useAssistant()
+  const { runAction, submitForm, chat, policy, threadId, openReport } = useAssistant()
   const [editing, setEditing] = useState<string | null>(null)
   const ownText = message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n')
   if (editing !== null) {
@@ -431,6 +439,17 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
             : <StoredDocument key={i} url={p.url} name={p.filename ?? 'Document'} />
         }
         if (p.type === 'data-card') return <CardView key={p.id ?? i} card={p.data as Card} formats={message.metadata?.formats} {...props} />
+        if (p.type === 'data-report') {
+          const r = p.data as { id: string; title: string; version: number; sections: number }
+          return (
+            <button key={p.id ?? i} type="button" className="tv-report-card" onClick={() => openReport(r.id)} aria-label={`Open report: ${r.title}`}>
+              <span className="tv-report-card-icon" aria-hidden="true">{icons.doc}</span>
+              <span className="tv-report-card-text"><span className="tv-report-card-title">{r.title}</span>
+                <span className="tv-report-card-meta">Report{r.version > 1 ? ` · version ${r.version}` : ''} · {r.sections} {r.sections === 1 ? 'section' : 'sections'}</span></span>
+              <span className="tv-report-card-open">Open</span>
+            </button>
+          )
+        }
         if (p.type === 'data-view') {
           const v = p.data as View
           const Draw = props.views?.[v.view] ?? defaultViews[v.view]
@@ -930,7 +949,7 @@ const icons = {
 /** True when the reply on screen already shows text, a view, a card, a button or a running step. */
 function showsSomething(m: TeovoMessage | undefined): boolean {
   if (!m || m.role !== 'assistant') return false
-  return m.parts.some((p) => (p.type === 'text' && p.text.trim() !== '') || p.type === 'data-view' || p.type === 'data-card' || p.type === 'data-action'
+  return m.parts.some((p) => (p.type === 'text' && p.text.trim() !== '') || p.type === 'data-view' || p.type === 'data-report' || p.type === 'data-card' || p.type === 'data-action'
     || (p.type === 'data-step' && (p.data as Step).state === 'running'))
 }
 

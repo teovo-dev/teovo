@@ -1,4 +1,4 @@
-import { periodKey, type CardEvent, type CardPatch, type Memory, type Miss, type Storage, type StoredCard, type StoredFile, type Thread, type Totals, type Unit } from '@teovo/server'
+import { periodKey, type CardEvent, type CardPatch, type Memory, type Miss, type Report, type Storage, type StoredCard, type StoredFile, type Thread, type Totals, type Unit } from '@teovo/server'
 import { auditOf, auditRow, claimed, runState, runSummary, stepRecord } from './postgres.js'
 import type { UIMessage } from 'ai'
 
@@ -379,6 +379,8 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       const gone = await ok(scope(db.from('tv_threads').delete()).select('id'))
       for (const t of ['tv_runs', 'tv_usage', 'tv_card_events', 'tv_misses']) await ok(scope(db.from(t).delete()))
       // Everything the person wrote or was offered, business memories they wrote included. Missing table: no memory yet.
+      const rep = await scope(db.from('tv_reports').delete())
+      if (rep.error && !/tv_reports|schema cache|does not exist/i.test(rep.error.message)) throw new Error(`Teovo storage: ${rep.error.message}`)
       const mem = await scope(db.from('tv_memories').delete())
       if (mem.error && !/tv_memories|schema cache|does not exist/i.test(mem.error.message)) throw new Error(`Teovo storage: ${mem.error.message}`)
       return { threads: (gone as unknown[]).length, files: pics.error ? 0 : (pics.data as unknown[]).length }
@@ -409,6 +411,19 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       if (!UUID.test(id)) return null
       const rows = await ok(db.from('tv_memories').delete().eq('tenant_id', tenantId).eq('id', id).select('*'))
       return rows[0] ? memoryRow(rows[0]) : null
+    },
+    async saveReport(r) {
+      await ok(db.from('tv_reports').insert({ id: r.id, first_id: r.firstId, version: r.version, tenant_id: r.tenantId, user_id: r.userId, thread_id: r.threadId, run_id: r.runId ?? null, title: r.title, sections: r.sections }))
+    },
+    async getReport(tenantId, userId, id) {
+      if (!UUID.test(id)) return null
+      const rows = await ok(db.from('tv_reports').select('*').eq('id', id).eq('tenant_id', tenantId).eq('user_id', userId).limit(1))
+      return rows[0] ? reportRow(rows[0]) : null
+    },
+    async reportVersions(tenantId, userId, firstId) {
+      if (!UUID.test(firstId)) return []
+      const rows = await ok(db.from('tv_reports').select('*').eq('first_id', firstId).eq('tenant_id', tenantId).eq('user_id', userId).order('version', { ascending: true }))
+      return rows.map(reportRow)
     },
     async usedMemories(tenantId, ids) {
       // Counted one by one (PostgREST can't add to a column): a few per reply at most.
@@ -459,5 +474,12 @@ function memoryRow(r: any): Memory {
     ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
     createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString(), uses: Number(r.uses ?? 0),
     ...(r.last_used_at ? { lastUsedAt: new Date(r.last_used_at).toISOString() } : {}),
+  }
+}
+
+function reportRow(r: any): Report {
+  return {
+    id: r.id, firstId: r.first_id, version: Number(r.version), tenantId: r.tenant_id, userId: r.user_id, threadId: r.thread_id,
+    ...(r.run_id ? { runId: r.run_id } : {}), title: r.title, sections: r.sections, createdAt: new Date(r.created_at).toISOString(),
   }
 }

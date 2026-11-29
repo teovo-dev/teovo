@@ -15,6 +15,24 @@ export interface Thread {
 export interface ThreadSummary { text: string; upTo: string }
 
 /**
+ * A report the assistant wrote (createAssistant `reports`): one version of it. `firstId` is the report itself (the
+ * first version's id); a revision is a new row with the next `version`, and the earlier ones stay.
+ */
+export interface Report {
+  id: string
+  firstId: string
+  version: number
+  tenantId: string
+  userId: string
+  threadId: string
+  runId?: string
+  title: string
+  /** Its sections, checked by the server: text (Markdown), tiles, chart, table. */
+  sections: unknown[]
+  createdAt?: string
+}
+
+/**
  * Something the assistant remembers (createAssistant `memory`). Personal: only its person's replies use it. Business:
  * every reply in the tenant uses it. A suggestion is a lesson the assistant noticed itself, waiting for its person to
  * keep it.
@@ -195,6 +213,12 @@ export interface Storage {
   /** These memories were given to a reply: count it. */
   usedMemories?(tenantId: string, ids: string[]): Promise<void>
 
+  /** Reports (createAssistant `reports`). Optional: without these, reports are off. Only the person's own. */
+  saveReport?(r: Report): Promise<void>
+  getReport?(tenantId: string, userId: string, id: string): Promise<Report | null>
+  /** Every version of a report (by its first version's id), oldest first. */
+  reportVersions?(tenantId: string, userId: string, firstId: string): Promise<Report[]>
+
   /** Long runs (createAssistant's `runs`): a queue on the run log, so a reply outlives its request. Optional. */
   queue?: RunQueue
 }
@@ -322,6 +346,7 @@ export function memoryStorage() {
   const misses: Miss[] = []
   const events = new Map<string, RunEvents[]>()   // `${runId}:${attempt}`
   const memories = new Map<string, Memory>()
+  const reports = new Map<string, Report>()
   const sum = (rows: typeof usageRows) => {
     const t: Totals = {}
     for (const r of rows) t[r.unit] = (t[r.unit] ?? 0) + r.amount
@@ -335,8 +360,8 @@ export function memoryStorage() {
     title: threads.get(r.threadId)?.title ?? null,
     usage: sum(usageRows.filter((u) => u.runId === r.id)),
   })
-  const storage: Storage & { queue: RunQueue; events: typeof events; threads: typeof threads; messages: typeof messages; cards: typeof cards; runs: typeof runs; steps: typeof steps; usageRows: typeof usageRows; budgetRows: typeof budgetRows; settings: typeof settings; cardEvents: typeof cardEvents; misses: typeof misses; memories: typeof memories; auditEntries: AuditEntry[] } = {
-    events, threads, messages, cards, runs, steps, usageRows, budgetRows, settings, cardEvents, misses, memories,
+  const storage: Storage & { queue: RunQueue; events: typeof events; threads: typeof threads; messages: typeof messages; cards: typeof cards; runs: typeof runs; steps: typeof steps; usageRows: typeof usageRows; budgetRows: typeof budgetRows; settings: typeof settings; cardEvents: typeof cardEvents; misses: typeof misses; memories: typeof memories; reports: typeof reports; auditEntries: AuditEntry[] } = {
+    events, threads, messages, cards, runs, steps, usageRows, budgetRows, settings, cardEvents, misses, memories, reports,
     async addCardEvent(e) { cardEvents.push({ ...e, at: e.at ?? new Date().toISOString() }) },
     async listCardEvents(tenantId, o) {
       // Newest first; events in the same millisecond keep the order they happened in (as Postgres does by id).
@@ -373,6 +398,7 @@ export function memoryStorage() {
       for (let i = cardEvents.length - 1; i >= 0; i--) if (mine(cardEvents[i]!)) cardEvents.splice(i, 1)
       for (let i = misses.length - 1; i >= 0; i--) if (mine(misses[i]!)) misses.splice(i, 1)
       for (const [id, m] of memories) if (mine(m)) memories.delete(id)
+      for (const [id, r] of reports) if (mine(r)) reports.delete(id)
       return { threads: n }
     },
     async listMemories(tenantId, userId) {
@@ -394,6 +420,11 @@ export function memoryStorage() {
       if (!m || m.tenantId !== tenantId) return null
       memories.delete(id)
       return m
+    },
+    async saveReport(r) { reports.set(r.id, structuredClone({ ...r, createdAt: r.createdAt ?? new Date().toISOString() })) },
+    async getReport(tenantId, userId, id) { const r = reports.get(id); return r && r.tenantId === tenantId && r.userId === userId ? structuredClone(r) : null },
+    async reportVersions(tenantId, userId, firstId) {
+      return [...reports.values()].filter((r) => r.tenantId === tenantId && r.userId === userId && r.firstId === firstId).sort((a, b) => a.version - b.version).map((r) => structuredClone(r))
     },
     async usedMemories(tenantId, ids) {
       const at = new Date().toISOString()

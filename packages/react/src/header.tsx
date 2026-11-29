@@ -25,11 +25,15 @@ export function AssistantHeader(props: AssistantHeaderProps) {
   const { view, setView, policy, memoryWaiting } = useAssistant()
   const history = view === 'history' && props.history !== false
   const memory = view === 'memory' && props.memory !== false
+  const report = view === 'report'
   return (
     <div className={`tv-header ${props.className ?? ''}`}>
       <span className="tv-header-mark" aria-hidden="true">{SPARKLE}</span>
-      <div className="tv-header-title">{history ? 'Earlier chats' : memory ? 'What I remember' : props.title ?? policy.name ?? 'Assistant'}</div>
-      {props.memory !== false && policy.memory && !history ? (
+      <div className="tv-header-title">{history ? 'Earlier chats' : memory ? 'What I remember' : report ? 'Report' : props.title ?? policy.name ?? 'Assistant'}</div>
+      {report ? (
+        <button type="button" className="tv-header-btn" onClick={() => setView('chat')} aria-label="Back to chat" title="Back to chat">{headerIcons.back}</button>
+      ) : null}
+      {props.memory !== false && policy.memory && !history && !report ? (
         <button type="button" className="tv-header-btn tv-header-memory" aria-pressed={memory} onClick={() => setView(memory ? 'chat' : 'memory')}
           aria-label={memory ? 'Back to chat' : memoryWaiting ? `What I remember (${memoryWaiting} to review)` : 'What I remember'}
           title={memory ? 'Back to chat' : 'What I remember'}>
@@ -37,7 +41,7 @@ export function AssistantHeader(props: AssistantHeaderProps) {
           {!memory && memoryWaiting ? <span className="tv-dot" aria-hidden="true" /> : null}
         </button>
       ) : null}
-      {props.history !== false && !memory ? (
+      {props.history !== false && !memory && !report ? (
         <button type="button" className="tv-header-btn" aria-pressed={history} onClick={() => setView(history ? 'chat' : 'history')}
           aria-label={history ? 'Back to chat' : 'Earlier chats'} title={history ? 'Back to chat' : 'Earlier chats'}>
           {history ? headerIcons.back : headerIcons.history}
