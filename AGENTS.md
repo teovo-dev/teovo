@@ -19,6 +19,20 @@ Teovo has three pieces. You need all of them:
 
 Models come from the Vercel AI SDK (for example `@ai-sdk/google`). Tool inputs are zod schemas.
 
+### Rules that keep it safe (read these first)
+
+Teovo is built to be the most secure way to put an assistant in an app. These rules are what keep it so; the full
+model, with its threats and tests, is `docs/security.md`. Don't loosen one to make a feature easier.
+
+- **The assistant acts as the user.** Tools read through `ctx.db` from `asUser`, never through an admin client. Tenant and permission checks belong in your database layer or in `asUser`.
+- **Every change goes through a card.** Any tool that changes data is `kind: 'propose'`. It returns a proposal with `kind`, `title`, `before`, `after` and `payload`. The change runs only in `cards[kind].apply`, after the user confirms. Return `{ undo }` from `apply` and add an `undo` function so the change can be undone. Or, when writing the reverse is hard (a document), give `snapshot` (save a version before the change) and `restore` (put it back). A small change that is easy to take back can be `risk: 'low'`: it is applied as the card is made, and the card shows it done with Undo (not for cards made after reading outside text, or in replies the app started).
+- **Outside text is marked.** Wrap text that came from customers, uploads or the web with `ctx.untrusted(text, 'source')`. That way the model treats it as data, not instructions.
+- **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi'] }` to keep it out of the model's input and the run log.
+- **Read tools don't write.** A `read` tool never changes data.
+- **Every AI call goes through Teovo.** Don't call a model from the app's own code: use a reader (one input → one
+  checked answer, e.g. a WhatsApp order → an order draft) or voice. They share the chat's models, fallback, limits,
+  usage and untrusted-text rules. A reader only fills a form; the app saves after the user checks it.
+
 ### Step 1: Create the tables
 
 The CLI reads `TEOVO_DATABASE_URL` (or `DATABASE_URL`). You can pass `--url` instead.
@@ -103,17 +117,6 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
   put `<AssistantHeader />` above `<AssistantPanel />`. If something chat-related is missing, add it to
   `@teovo/react`, not to the app.
 
-### Rules that keep it safe
-
-- **The assistant acts as the user.** Tools read through `ctx.db` from `asUser`, never through an admin client. Tenant and permission checks belong in your database layer or in `asUser`.
-- **Every change goes through a card.** Any tool that changes data is `kind: 'propose'`. It returns a proposal with `kind`, `title`, `before`, `after` and `payload`. The change runs only in `cards[kind].apply`, after the user confirms. Return `{ undo }` from `apply` and add an `undo` function so the change can be undone. Or, when writing the reverse is hard (a document), give `snapshot` (save a version before the change) and `restore` (put it back). A small change that is easy to take back can be `risk: 'low'`: it is applied as the card is made, and the card shows it done with Undo (not for cards made after reading outside text, or in replies the app started).
-- **Outside text is marked.** Wrap text that came from customers, uploads or the web with `ctx.untrusted(text, 'source')`. That way the model treats it as data, not instructions.
-- **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi'] }` to keep it out of the model's input and the run log.
-- **Read tools don't write.** A `read` tool never changes data.
-- **Every AI call goes through Teovo.** Don't call a model from the app's own code: use a reader (one input → one
-  checked answer, e.g. a WhatsApp order → an order draft) or voice. They share the chat's models, fallback, limits,
-  usage and untrusted-text rules. A reader only fills a form; the app saves after the user checks it.
-
 ### Optional features
 
 | Feature | Server option | React side |
@@ -170,5 +173,8 @@ npm run typecheck && npm test
 - Tests sit next to the code (`*.test.ts` / `*.test.tsx`) and run with vitest.
 - Code under `src/` imports with a `.js` extension, even from `.ts` files. Export everything public from the package's `src/index.ts`.
 - Put a short doc comment on each config option, saying what it does and its default. Users read those comments as the reference.
-- Read `docs/architecture.md`, `docs/plan.md` and `docs/decisions/` before making design changes. Update `docs/features.md` when something gets built.
+- Read `docs/architecture.md`, `docs/plan.md`, `docs/security.md` and `docs/decisions/` before making design changes.
+- Security comes first ([0002](docs/decisions/0002-secure-by-default.md)): safe defaults, rules enforced by the server
+  and not only the prompt, and a test for every promise. A change to a guard updates `docs/security.md`.
+- Update `docs/features.md` when something gets built.
 - Work on a branch and open a pull request to `main`.

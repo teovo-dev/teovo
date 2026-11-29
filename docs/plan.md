@@ -1,7 +1,8 @@
 # Plan
 
 Teovo is extracted from a live app (scoops) and goes public only after a second app (scobly) runs on it.
-See [architecture](architecture.md) for how it works and [features](features.md) for what each release holds.
+See [architecture](architecture.md) for how it works, [features](features.md) for what each release holds and
+[security](security.md) for what it promises and how each promise is tested.
 
 ## Build phases
 
@@ -25,7 +26,11 @@ Each phase ends with a test in a real app.
    - Ends when: scobly's chat runs on the kit with its queue, resume and credit hold intact.
 6. **A new app from day one.**
    - Ends when: a developer who did not write the kit has a working assistant without reading its source.
-7. **Public release.** Docs site, example app and a versioning policy.
+7. **Secure by default.** Teovo is positioned as the most secure AI assistant for an app
+   ([decision 0002](decisions/0002-secure-by-default.md)). Every gap in [security](security.md) is closed, and the
+   attack suite runs in CI with its pass rate published. Runs alongside phases 4 to 6; its gaps go before new v2 rows.
+   - Ends when: security.md lists no gaps, and someone outside the team has tried to break it and reported back.
+8. **Public release.** Docs site, example app and a versioning policy.
    - Ends when: someone outside the team installs it from the docs alone.
 
 ## Decisions
@@ -44,9 +49,11 @@ Settled on 27 Nov 2026 unless noted.
 | Second app | scobly; parityai tests done-checks and version-restore undo |
 | Log retention | Run steps 30 days; conversations and change history until deleted (`npx teovo prune --days N`) |
 | Order of work | All Teovo pull requests are finished before scoops moves onto Teovo |
+| Positioning (28 Nov 2026) | The most secure AI assistant for an app. Safe defaults, server-enforced rules, and a test for every promise: [0002](decisions/0002-secure-by-default.md) |
 
 ## Risks
 
 - **Shaped around one app.** Scoops is quick and single-request; scobly is queued and long-running. The interface isn't stable until both run on it.
 - **Moving foundations.** The Vercel AI SDK changed major versions in 2026. Versions are pinned and used through thin layers.
-- **Neighbours.** CopilotKit and Mastra cover nearby ground. Teovo's difference is confirm-before-write cards, tenant limits and its tables arriving as one install.
+- **Neighbours.** CopilotKit and Mastra cover nearby ground. Teovo's difference is security: acting as the user, confirm-before-write cards, outside text that can't give orders, and its tables arriving as one install with row-level rules.
+- **A claim that must stay true.** "Most secure" is tested by the people who care most. Every promise needs its test, open gaps are listed in public, and a reported problem is fixed before new features.
