@@ -148,6 +148,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Feature | Server option | React side |
 |---|---|---|
 | Pictures | `attachments: {}` with `files: { store, keepDays }` | `<AssistantPanel attach />` |
+| Documents (PDF, Word, text, Markdown, CSV, JSON) | `attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES] }`; Word and text are read into text (fenced as outside text, kept for later questions), a PDF goes to the model as it is unless `readText` reads it | `<AssistantPanel attach />` (takes the server's types) |
 | Fill a form from text, a picture or a recording (readers) | `readers: [defineReader({ name, accepts, schema, instructions, after })]`; webhooks: `teovo.read(name, input, { identity, db })` | `useReader(name).read(input)` |
 | Voice to text | `voice: { models, hint }` (Gemini hears audio; `workersAiWhisper(env.AI)` as backup) | `<VoiceButton onText />`; the chat's microphone uses it too |
 | Screen navigation | `screens: [{ path, title, description, filters }]` | `onAction` on the provider |

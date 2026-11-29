@@ -861,6 +861,25 @@ describe('AssistantPanel', () => {
     expect(screen.getAllByRole('img', { name: 'bill.png' })).toHaveLength(1)   // in the message; the preview is gone
   })
 
+  it('attaches a document when the server takes them: by its ending when the browser gives no type, shown by name', async () => {
+    const files = memoryFiles()
+    const s = server([say('It lists two tasks.')], true, {}, { attachments: { types: ['image/png', 'text/markdown', 'application/pdf'] }, files: { store: files } })
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantPanel attach /></AssistantProvider>)
+    const input = await screen.findByLabelText('Attach files')
+    expect(input.getAttribute('accept')).toBe('image/png,text/markdown,application/pdf,.md,.markdown,.pdf')
+    expect(screen.getByRole('button', { name: 'Attach a file' })).toBeTruthy()
+    await userEvent.upload(input, new File(['# Tasks\n- bake\n- deliver'], 'notes.md', { type: '' }))
+    expect((await screen.findByTitle('notes.md')).textContent).toContain('notes.md')
+    expect(screen.queryByRole('img', { name: 'notes.md' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await screen.findByText('It lists two tasks.')
+    const file = s.bodies[0].message.parts.find((p: { type: string }) => p.type === 'file')
+    expect(file).toMatchObject({ mediaType: 'text/markdown', filename: 'notes.md' })
+    expect(file.url).toMatch(/^data:text\/markdown;base64,/)
+    expect(screen.getByRole('button', { name: 'Download notes.md' })).toBeTruthy()
+    expect(files.files.size).toBe(1)
+  })
+
   it('shows a stored picture again after reopening, fetched with the app headers', async () => {
     const files = memoryFiles()
     const s = server([say('A bill for ₹450.')], true, {}, { attachments: {}, files: { store: files } })

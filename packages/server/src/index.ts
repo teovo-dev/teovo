@@ -14,6 +14,7 @@ export { memoryStorage, periodKey, type Budget, type CardEvent, type CardEventKi
 export { builtinViews, chartView, checkForm, choicesView, defineView, formView, recordView, tableView, VIEWS_RULE, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 export { makeRedactor, type RedactOptions, type Redactor } from './redact.js'
 export { checkMessage, type AttachmentRules } from './attachments.js'
+export { DOCUMENT_TYPES, documentText, IMAGE_TYPES, TEXT_TYPES, wordText, type DocumentFile, type DocumentPart, type ReadText } from './documents.js'
 export { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, memoryFiles, picturesOnce, storeFiles, type FileRules, type FileStore, type StoredFile } from './files.js'
 export { checkFormats, DEFAULT_FORMATS, formatsText, todayText, type Formats } from './formats.js'
 export { DEFAULT_SETTINGS, settingsText, validateSettings, type TenantSettings } from './settings.js'

@@ -13,6 +13,8 @@ export interface ReplyToCheck {
   toolCalls: { name: string; input: unknown }[]
   /** Which try this is: 0 for the first reply, 1 after one refusal, … */
   attempt: number
+  /** Documents the person shared in the conversation (as the model reads them), so a check can accept figures taken from them. */
+  documents: { filename?: string; text: string }[]
 }
 
 /**

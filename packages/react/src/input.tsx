@@ -39,10 +39,32 @@ export async function shrinkPicture(file: Blob): Promise<Blob> {
   }
 }
 
+/** Types browsers often leave blank or name differently, by the file's ending. */
+const BY_ENDING: Record<string, string> = {
+  md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', csv: 'text/csv', json: 'application/json', pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+}
+const SAME: Record<string, string> = { 'text/x-markdown': 'text/markdown', 'application/csv': 'text/csv', 'text/x-csv': 'text/csv' }
+
+/** A file's media type, from its ending where the browser gives none (Markdown on most systems). */
+export function typeOf(file: { name: string; type: string }): string {
+  const t = SAME[file.type] ?? file.type
+  return t || BY_ENDING[/\.(\w+)$/.exec(file.name)?.[1]?.toLowerCase() ?? ''] || 'application/octet-stream'
+}
+
+/** The picker's accept list for these types, with endings for the ones browsers don't know by type. */
+export function acceptFor(types: readonly string[]): string {
+  const endings = Object.entries(BY_ENDING).filter(([, t]) => types.includes(t)).map(([e]) => `.${e}`)
+  return [...types, ...endings].join(',')
+}
+
 export async function readFile(file: File): Promise<PendingFile> {
   const small = await shrinkPicture(file)
   const name = small === file ? file.name : file.name.replace(/\.\w+$/, '') + '.jpg'
-  return { name, mediaType: small.type || file.type, url: await asDataUrl(small, file.name) }
+  const mediaType = small === file ? typeOf(file) : small.type
+  // The data: URL carries the type the server checks, so it is the same one.
+  const url = (await asDataUrl(small, file.name)).replace(/^data:[^;,]*/, `data:${mediaType}`)
+  return { name, mediaType, url }
 }
 
 interface Recognition {

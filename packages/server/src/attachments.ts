@@ -1,16 +1,31 @@
 import type { UIMessage } from 'ai'
+import { IMAGE_TYPES, typeName, type ReadText } from './documents.js'
 
-/** Pictures (and other files) the user may attach, e.g. a photo of a bill or a screenshot of a bank message. */
+/** Pictures and documents the user may attach, e.g. a photo of a bill, a screenshot, a PDF or a Word file. */
 export interface AttachmentRules {
-  /** Media types allowed. Default: JPEG, PNG and WebP images. */
+  /**
+   * Media types allowed. Default: JPEG, PNG and WebP images (IMAGE_TYPES). Add DOCUMENT_TYPES for PDFs, Word (.docx)
+   * and text files (plain, Markdown, CSV, JSON): `types: [...IMAGE_TYPES, ...DOCUMENT_TYPES]`.
+   */
   types?: readonly string[]
   /** Largest file, in bytes, after base64 decoding. Default 5 MB. */
   maxBytes?: number
   /** Files per message. Default 4. */
   maxFiles?: number
+  /**
+   * The most of each document's text the model reads, in characters; the rest is cut and the model is told. Default
+   * 30,000. The text is kept with the message, so later questions in the conversation can still use it.
+   */
+  maxTextChars?: number
+  /**
+   * The app's own reader for documents, tried first: return the text, or null to leave it to Teovo. Teovo reads Word
+   * and text files itself; a PDF goes to the model as it is (Gemini reads PDFs), so give this to read PDFs with your
+   * own library (pdf.js) when a model that can't read them may answer.
+   */
+  readText?: ReadText
 }
 
-const DEFAULT_TYPES = ['image/jpeg', 'image/png', 'image/webp']
+const DEFAULT_TYPES: readonly string[] = IMAGE_TYPES
 
 /**
  * Check a user message's parts. Files must be inline data: URLs (never a link the server would fetch), of an allowed
@@ -35,7 +50,7 @@ export function checkMessage(message: UIMessage, rules: AttachmentRules | undefi
     const name = f.filename ? `“${f.filename}”` : 'That file'
     const m = /^data:([\w.+-]+\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]*)$/.exec(f.url ?? '')
     if (!m) return `${name} must be sent with the message, not as a link.`
-    if (!types.includes(m[1]!) || (f.mediaType && f.mediaType !== m[1])) return `${name} isn’t a type this assistant reads (${types.map((t) => t.split('/')[1]).join(', ')}).`
+    if (!types.includes(m[1]!) || (f.mediaType && f.mediaType !== m[1])) return `${name} isn’t a type this assistant reads (${[...new Set(types.map(typeName))].join(', ')}).`
     const bytes = Math.floor((m[2]!.replace(/\s/g, '').length * 3) / 4)
     if (bytes > maxBytes) return `${name} is too big. The limit is ${Math.round(maxBytes / 1024 / 1024)} MB.`
   }

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { readFile, useRecorder, useVoice, type PendingFile } from './input.js'
+import { acceptFor, readFile, useRecorder, useVoice, type PendingFile } from './input.js'
 import { Markdown } from './markdown.js'
 import { SPARKLE } from './icons.js'
 import { themeStyle, type Theme } from './sheet.js'
@@ -24,7 +24,10 @@ export interface AssistantPanelProps {
   stepLabels?: Record<string, string>
   /** Draw views yourself, by view name: replaces the built-in choices, table, record and form, or adds the app's own. */
   views?: Record<string, ViewComponent>
-  /** Let the user attach pictures. Turn it on only when the server has `attachments` set. Default off. */
+  /**
+   * Let the user attach pictures, and documents when the server takes them. Turn it on only when the server has
+   * `attachments` set. `accept` defaults to the server's types. Default off.
+   */
   attach?: boolean | { accept?: string; maxFiles?: number }
   /** Show a microphone button where the browser can turn speech into text. Default true. */
   voice?: boolean
@@ -155,6 +158,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
     el.style.height = `${el.scrollHeight}px`
   }, [text])
   const attach = props.attach && policy.pictures ? (props.attach === true ? {} : props.attach) : null
+  const pictureOnly = !(policy.attachTypes ?? []).some((t) => !t.startsWith('image/'))
   const low = props.showAllowance === false ? null : allowanceNote(allowance)
   const addSaid = (said: string) => setText((t) => (t ? `${t} ${said}` : said))
   const browserVoice = useVoice(addSaid, props.voiceLang)
@@ -274,7 +278,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
         <ul className="tv-pending" aria-label="Attached">
           {files.map((f, i) => (
             <li key={`${f.name}-${i}`}>
-              <img src={f.url} alt={f.name} />
+              {f.mediaType.startsWith('image/') ? <img src={f.url} alt={f.name} /> : <span className="tv-doc" title={f.name}>{icons.doc}<span>{f.name}</span></span>}
               <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((all) => all.filter((_, j) => j !== i))}>×</button>
             </li>
           ))}
@@ -329,9 +333,9 @@ export function AssistantPanel(props: AssistantPanelProps) {
           <div className="tv-composer-bar">
             {attach ? (
               <>
-                <input ref={picker} type="file" hidden multiple accept={attach.accept ?? 'image/jpeg,image/png,image/webp'} aria-label="Attach pictures"
+                <input ref={picker} type="file" hidden multiple accept={attach.accept ?? acceptFor(policy.attachTypes ?? ['image/jpeg', 'image/png', 'image/webp'])} aria-label={pictureOnly ? 'Attach pictures' : 'Attach files'}
                   onChange={(e) => void pick(e.target.files)} />
-                <button type="button" className="tv-icon tv-attach" aria-label="Attach a picture" title="Attach a picture" onClick={() => picker.current?.click()}>{icons.attach}</button>
+                <button type="button" className="tv-icon tv-attach" aria-label={pictureOnly ? 'Attach a picture' : 'Attach a file'} title={pictureOnly ? 'Attach a picture' : 'Attach a picture or document'} onClick={() => picker.current?.click()}>{icons.attach}</button>
               </>
             ) : null}
             {props.voice !== false && voice.supported && !busy ? (
@@ -400,7 +404,7 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
               : <button key={i} type="button" className="tv-attachment-open" aria-label={`Open ${p.filename ?? 'picture'}`} onClick={() => onZoom({ src: p.url, alt: p.filename ?? 'Picture' })}>
                 <img className="tv-attachment" src={p.url} alt={p.filename ?? 'Picture'} />
               </button>)
-            : <div key={i} className="tv-attachment">{p.filename ?? 'File'}</div>
+            : <StoredDocument key={i} url={p.url} name={p.filename ?? 'Document'} />
         }
         if (p.type === 'data-card') return <CardView key={p.id ?? i} card={p.data as Card} formats={message.metadata?.formats} {...props} />
         if (p.type === 'data-view') {
@@ -717,6 +721,24 @@ const AFTER = { confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const
  * A picture kept in the server's file store. Fetched with the provider's headers (so header-based sign-in works,
  * which a plain <img src> can't do) and shown from a local blob URL.
  */
+/** A document in the conversation: its name, and a download of the kept file (only its sender can fetch it). */
+function StoredDocument({ url, name }: { url: string; name: string }) {
+  const { request } = useAssistant()
+  const [gone, setGone] = useState(false)
+  async function download() {
+    const res = url.startsWith('teovo-file:') ? await request(`/files/${encodeURIComponent(url.slice('teovo-file:'.length))}`).catch(() => null) : null
+    if (url.startsWith('teovo-file:') && !res?.ok) { setGone(true); return }
+    const href = res ? URL.createObjectURL(await res.blob()) : url
+    const a = document.createElement('a')
+    a.href = href
+    a.download = name
+    a.click()
+    if (res) setTimeout(() => URL.revokeObjectURL(href), 1000)
+  }
+  if (gone) return <div className="tv-doc tv-attachment-gone">{icons.doc}<span>{name} (no longer kept)</span></div>
+  return <button type="button" className="tv-doc tv-doc-open" title={`Download ${name}`} aria-label={`Download ${name}`} onClick={() => void download()}>{icons.doc}<span>{name}</span></button>
+}
+
 function StoredPicture({ id, alt, onZoom }: { id: string; alt: string; onZoom?: (z: { src: string; alt: string }) => void }) {
   const { request } = useAssistant()
   const [src, setSrc] = useState<string>()
@@ -836,6 +858,7 @@ const svg = (d: ReactNode) => (
 )
 const icons = {
   attach: svg(<path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9" />),
+  doc: svg(<><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5M9 13h6M9 17h6" /></>),
   mic: svg(<><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></>),
   send: svg(<path d="M12 19V5M5 12l7-7 7 7" />),
   stop: <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" /></svg>,
