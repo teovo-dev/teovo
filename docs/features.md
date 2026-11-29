@@ -106,9 +106,9 @@ Security promises, the threats behind them and their tests are in [security.md](
 | Security: outside text remembered for the whole conversation, so a card in a later reply is still labelled and never applies itself | v2 | Built | Tests only | new | kit |
 | Security: links in replies only to the app's own site and hosts it allows (`links: { hosts }`), with the real host shown, and no outside links after outside text | v2 | Built | Tests only | new | kit |
 | Security: changes sent from other sites' pages refused with 403 before `identify` (`allowedOrigins`; default: the API's own origin) | v2 | Built | Tests only | new | kit |
-| Security: attack suite of recorded injection conversations replayed in CI, pass rate published in docs/security.md | v2 |  |  | new | kit |
-| Security: `untrusted` fields on read tools, and `npx teovo audit` to check an app's setup | v2 |  |  | new | kit |
-| Security: tenant key rotation, and a limit and alert on failed sign-ins | v2 |  |  | new | kit |
+| Security: attack suite against a hijacked model in CI (17 attacks, all held), results in docs/security.md | v2 | Built | Tests (it is a test suite) | new | kit |
+| Security: `untrusted` fields on read tools and `queryTool` columns, and `teovo.audit()` / `npx teovo audit` to check an app's setup | v2 | Built | Tests only | new | kit |
+| Security: tenant key rotation (`secret: [new, old]`), and a limit and alert on failed sign-ins (`signIns`) | v2 | Built | Tests only | new | kit |
 | Fallback rules by plan or country | later |  |  | bricks | kit |
 | Export logged runs as a fine-tuning or eval dataset | later |  |  | bricks | kit |
 | Code execution in a sandbox | later |  |  | bricks, scobly, eepoz | to decide |

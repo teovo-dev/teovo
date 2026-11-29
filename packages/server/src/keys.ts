@@ -6,10 +6,13 @@ import type { LanguageModelV4 } from '@ai-sdk/provider'
 
 export interface TenantKeys {
   /**
-   * Encrypts the keys at rest: at least 32 characters, kept out of the database (an environment variable). Changing
-   * it makes every stored key unreadable: those tenants go back to the app's models until they paste theirs again.
+   * Encrypts the keys at rest: at least 32 characters, kept out of the database (an environment variable).
+   * To rotate it, give a list, new secret first: `[env.KEY_SECRET, env.OLD_KEY_SECRET]`. New keys are sealed with the
+   * first; a key sealed with an older one still opens, and is sealed again with the first the next time it is read.
+   * Drop the old secret once every tenant has been read (or after `rotateTenantKeys`). Changing the secret without
+   * listing the old one makes every stored key unreadable: those tenants go back to the app's models.
    */
-  secret: string
+  secret: string | readonly string[]
   /**
    * The providers a tenant may bring a key for, each turning the key into the models its replies use, tried in order.
    * E.g. `{ google: { label: 'Google Gemini', models: (key) => [createGoogleGenerativeAI({ apiKey: key })('gemini-2.5-flash')] } }`.
@@ -49,6 +52,25 @@ export async function openKey(secret: string, tenantId: string, sealed: string):
     const k = JSON.parse(new TextDecoder().decode(plain)) as Sealed
     return typeof k.apiKey === 'string' && typeof k.provider === 'string' ? k : null
   } catch { return null }
+}
+
+/** The secrets, newest first; checked once when the assistant is made. */
+export function secretsOf(keys: Pick<TenantKeys, 'secret'>): string[] {
+  const list = typeof keys.secret === 'string' ? [keys.secret] : [...keys.secret]
+  if (!list.length || list.some((s) => typeof s !== 'string' || s.length < 32)) throw new Error('createAssistant: tenantKeys.secret must be at least 32 characters (each one, when rotating)')
+  return list
+}
+
+/**
+ * Open a stored key with any of the secrets. When it opened with an older one, `resealed` is the same key sealed
+ * with the newest, for the caller to store.
+ */
+export async function openAny(secrets: readonly string[], tenantId: string, sealed: string): Promise<{ key: Sealed; resealed?: string } | null> {
+  for (const [i, secret] of secrets.entries()) {
+    const key = await openKey(secret, tenantId, sealed)
+    if (key) return i === 0 ? { key } : { key, resealed: await sealKey(secrets[0]!, tenantId, key) }
+  }
+  return null
 }
 
 export const keyInfo = (keys: TenantKeys, k: Sealed): KeyInfo =>

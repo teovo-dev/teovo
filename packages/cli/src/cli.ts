@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { generateSql, migrate, migrations, missingTables, prune, type Query, type SchemaOptions } from '@teovo/db'
 
@@ -17,7 +18,12 @@ export interface Io {
   /** Opens a database connection. Injected so tests and other drivers can supply their own. */
   connect: (url: string) => Promise<{ query: Query; close: () => Promise<void> }>
   now?: () => Date
+  /** Loads the app's module for `audit`. Default: a dynamic import. */
+  load?: (path: string) => Promise<Record<string, unknown>>
 }
+
+interface Finding { level: 'risk' | 'check'; rule: string; message: string }
+type Auditable = { audit: () => Finding[] }
 
 const HELP = `Usage: teovo <command> [options]
 
@@ -27,6 +33,9 @@ Commands
   migrate     Create or update the tables in the database at TEOVO_DATABASE_URL (or DATABASE_URL)
   status      Show which migrations ran and which tables are missing
   prune       Delete conversations older than --days (asks for --yes)
+  audit       Check an assistant's setup against Teovo's security model: teovo audit <module>
+              (the file that exports your createAssistant result; .ts needs Node 23.6+ or tsx).
+              Exits 1 when a guard is turned off.
 
 Options
   --url <postgres-url>     Instead of TEOVO_DATABASE_URL / DATABASE_URL
@@ -121,6 +130,26 @@ export async function main(argv: string[], io: Io): Promise<number> {
           ? `Deleted ${r.threads} conversations and ${r.usageRows} usage rows older than ${days} days${pics}.`
           : `Would delete ${r.threads} conversations and ${r.usageRows} usage rows older than ${days} days${pics}. Add --yes to delete.`)
         return 0
+      }
+      case 'audit': {
+        const file = positionals[1]
+        if (!file) throw new UserError('Say which file exports the assistant: teovo audit src/assistant.ts')
+        const path = resolve(io.cwd, file)
+        if (!existsSync(path)) throw new UserError(`No file at ${path}`)
+        const mod = await (io.load ?? ((p) => import(pathToFileURL(p).href)))(path)
+        const found = Object.entries(mod).filter(([, v]) => v && typeof (v as Auditable).audit === 'function') as [string, Auditable][]
+        if (!found.length) throw new UserError(`${file} exports no assistant. Export the result of createAssistant (e.g. export const teovo = createAssistant(…)).`)
+        let risks = 0
+        for (const [name, a] of found) {
+          const findings = a.audit()
+          risks += findings.filter((f) => f.level === 'risk').length
+          io.out(findings.length ? `${name}:` : `${name}: nothing to fix.`)
+          for (const f of [...findings].sort((x, y) => (x.level === y.level ? 0 : x.level === 'risk' ? -1 : 1))) {
+            io.out(`  ${f.level === 'risk' ? 'RISK ' : 'check'}  ${f.rule}: ${f.message}`)
+          }
+        }
+        if (risks) io.out(`\n${risks} risk${risks === 1 ? '' : 's'}: a guard is off or a change can't be taken back. See docs/security.md.`)
+        return risks ? 1 : 0
       }
       default:
         io.out(`Unknown command: ${command}\n\n${HELP}`)

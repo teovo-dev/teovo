@@ -4,8 +4,8 @@
 
 /** A message for the app's people, e.g. a chat channel or an email. */
 export interface Alert {
-  /** backup: replies falling back to the next model. errors: replies failing. */
-  kind: 'backup' | 'errors'
+  /** backup: replies falling back to the next model. errors: replies failing. sign-ins: one address failing to sign in again and again. */
+  kind: 'backup' | 'errors' | 'sign-ins'
   /** started: it crossed the line. over: it fell back under half of it. */
   state: 'started' | 'over'
   /** A sentence ready to post. */

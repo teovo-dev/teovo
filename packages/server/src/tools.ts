@@ -100,6 +100,13 @@ export interface TeovoTool<K extends ToolKind = ToolKind, I = any, DB = any> {
    * ("From: Order #142"). Up to 5 per reply. Paths are the app's own (they go to onAction as navigate).
    */
   links?: (output: any, input: I) => RecordLink[]
+  /**
+   * For read tools: fields of the result that hold text from outside the app (a customer's note, a supplier's
+   * message, a review), at any depth. Each one is fenced as untrusted under its name (`{ notes: 'customer note' }`
+   * names the source), so the model treats it as data and a card made after it is labelled and waits for Confirm.
+   * The same as wrapping each value in `ctx.untrusted` yourself, but hard to forget. Case-insensitive.
+   */
+  untrusted?: readonly string[] | Record<string, string>
   run: (input: I, ctx: ToolContext<DB>) => Promise<ToolResult<K>> | ToolResult<K>
   /** Set by browserTool: this tool runs in the person's browser, not here. */
   browser?: BrowserToolSpec
@@ -110,6 +117,25 @@ export interface BrowserToolSpec {
   timeoutMs: number
   /** The answer is outside text (e.g. a document others wrote): marked so the model treats it as data, under this name. */
   untrusted?: string
+}
+
+/** Fence the result's fields named in a tool's `untrusted` with `fence`, at any depth. Other values are left as they are. */
+export function fenceFields(value: unknown, fields: TeovoTool['untrusted'], fence: (text: string, source: string) => string): unknown {
+  if (!fields) return value
+  const names = new Map(Array.isArray(fields) ? fields.map((f) => [f.toLowerCase(), f]) : Object.entries(fields).map(([k, v]) => [k.toLowerCase(), v]))
+  const walk = (v: unknown, depth: number): unknown => {
+    if (depth > 20) return v
+    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1))
+    if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => {
+        const source = names.get(k.toLowerCase())
+        if (source === undefined || x === null || x === undefined) return [k, walk(x, depth + 1)]
+        return [k, fence(typeof x === 'string' ? x : JSON.stringify(x), source.replace(/_/g, ' '))]
+      }))
+    }
+    return v
+  }
+  return walk(value, 0)
 }
 
 export function defineTool<K extends ToolKind, I, DB = any>(tool: TeovoTool<K, I, DB>): TeovoTool<K, I, DB> {

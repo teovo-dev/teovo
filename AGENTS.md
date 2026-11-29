@@ -26,12 +26,14 @@ model, with its threats and tests, is `docs/security.md`. Don't loosen one to ma
 
 - **The assistant acts as the user.** Tools read through `ctx.db` from `asUser`, never through an admin client. Tenant and permission checks belong in your database layer or in `asUser`.
 - **Every change goes through a card.** Any tool that changes data is `kind: 'propose'`. It returns a proposal with `kind`, `title`, `before`, `after` and `payload`. The change runs only in `cards[kind].apply`, after the user confirms. Return `{ undo }` from `apply` and add an `undo` function so the change can be undone. Or, when writing the reverse is hard (a document), give `snapshot` (save a version before the change) and `restore` (put it back). A small change that is easy to take back can be `risk: 'low'`: it is applied as the card is made, and the card shows it done with Undo (not for cards made after reading outside text, or in replies the app started).
-- **Outside text is marked.** Wrap text that came from customers, uploads or the web with `ctx.untrusted(text, 'source')`. That way the model treats it as data, not instructions.
+- **Outside text is marked.** List fields that hold text from customers, uploads or the web in the tool's `untrusted` (`untrusted: { notes: 'customer note' }`, or `untrusted` on a `queryTool` column), or wrap it with `ctx.untrusted(text, 'source')`. That way the model treats it as data, not instructions.
 - **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi'] }` to keep it out of the model's input and the run log.
 - **Read tools don't write.** A `read` tool never changes data.
 - **Links and other sites.** Replies link only to the app's own site unless you list hosts in `links: { hosts }`. If
   the page and the API are on different origins, list the page's origin in `allowedOrigins`, or every change is refused
   with 403. Don't set either to `'*'` to make a problem go away.
+- **Check the setup.** Run `npx teovo audit <file that exports the assistant>`, or assert in a test that
+  `teovo.audit()` has no `risk` findings. Fix risks; read the checks.
 - **Every AI call goes through Teovo.** Don't call a model from the app's own code: use a reader (one input → one
   checked answer, e.g. a WhatsApp order → an order draft) or voice. They share the chat's models, fallback, limits,
   usage and untrusted-text rules. A reader only fills a form; the app saves after the user checks it.
