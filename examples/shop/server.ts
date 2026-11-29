@@ -438,6 +438,8 @@ const teovo = createAssistant({
     error: (e) => console.error('[teovo error]', e instanceof Error ? e.message : e),
     modelSwitch: (from, e) => console.warn(`[teovo] ${from} failed (${e instanceof Error ? e.message : e}); trying the backup`),
     check: (c) => console.warn(`[teovo] check ${c.name} refused a reply (try ${c.attempt + 1}${c.final ? ', last' : ''}): ${c.problem}`),
+    // Each reply, once it has ended: where an app would record what the person asked for, or send it to analytics.
+    reply: (e) => console.log(`[teovo] reply ${e.status} in ${e.ms} ms: "${e.question.slice(0, 60)}"; tools ${e.tools.map((t) => `${t.name}${t.ok ? '' : ' (failed)'}`).join(', ') || 'none'}; cards ${e.cards.map((c) => `${c.title}${c.applied ? ' (applied)' : ''}`).join(', ') || 'none'}; reports ${e.reports.length}; outside ${e.outside.join(', ') || 'none'}`),
   },
 })
 

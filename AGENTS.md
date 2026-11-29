@@ -181,6 +181,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Cheap model for simple questions | `route: (ctx) => models \| undefined` | Nothing needed |
 | Alerts when the backup model takes over or replies fail | `alerts: { send: postAlert(webhookUrl) }` (or your own `send`) | Nothing needed |
 | Monitoring | `on: { error, usage, miss, rating, … }`, `promptVersion` | Nothing needed |
+| Doing something when a reply ends (learn what the person asked for, analytics, follow-up work) | `on.reply(event)`: status, question, answer, tools, cards, reports, usage | `onReply(message)` on the provider, e.g. to reload the app's screens |
 
 Delete old conversations with:
 

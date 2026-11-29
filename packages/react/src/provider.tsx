@@ -33,6 +33,11 @@ export interface AssistantProviderProps {
    * screen's data so it shows the change.
    */
   onCardDecided?: (card: Card, decision: CardDecision) => void
+  /**
+   * A reply finished in this browser (done, stopped or failed), with the reply as shown: e.g. reload the app's own
+   * screens, since the reply may have changed things (a change applied at once, a report made).
+   */
+  onReply?: (reply: TeovoMessage, how: { stopped: boolean; failed: boolean }) => void
   /** Replace fetch, e.g. in tests or to call the handler in-process. */
   fetch?: typeof fetch
   /**
@@ -248,9 +253,10 @@ export function AssistantProvider(props: AssistantProviderProps) {
       if ((part as { type: string }).type === 'data-resumed') readAgain.current = true
       if ((part as { type: string }).type === 'data-browser-call') void answerBrowser.current((part as unknown as { data: { runId: string; callId: string; name: string; input: unknown } }).data)
     },
-    onFinish: () => {
+    onFinish: ({ message, isAbort, isError }) => {
       if (readAgain.current) { readAgain.current = false; reread.current(); return }
       afterReply.current()
+      if (message?.role === 'assistant') latest.current.onReply?.(message, { stopped: Boolean(isAbort), failed: Boolean(isError) })
     },
     onError: (e) => {
       afterReply.current()   // a refused message (a limit) changes what is left too

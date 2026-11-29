@@ -597,6 +597,15 @@ describe('AssistantPanel', () => {
     expect(await screen.findByText('Your report is ready.')).toBeTruthy()
   })
 
+  it('tells the app when a reply has finished, with the reply', async () => {
+    const s = server([say('Riya owes ₹880.')])
+    const replies: string[] = []
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} onReply={(m, how) => replies.push(`${m.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('')} ${how.failed ? 'failed' : 'ok'}`)}><AssistantPanel /></AssistantProvider>)
+    await ask('who owes?')
+    await screen.findByText('Riya owes ₹880.')
+    await waitFor(() => expect(replies).toEqual(['Riya owes ₹880. ok']))
+  })
+
   it('draws tiles with money in the tenant\'s format and the change up or down', async () => {
     const s = server([call('show_tiles', { title: 'This week', tiles: [{ label: 'Sales', value: 42820, format: 'money', change: 62 }, { label: 'Orders', value: 63, format: 'number', change: -4.5 }] }), say('A good week.')], true, {}, {
       views: builtinViews, formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' },
