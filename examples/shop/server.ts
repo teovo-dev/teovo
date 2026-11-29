@@ -3,7 +3,7 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
 import { migrate, postgresFiles, postgresStorage } from '@teovo/db'
-import { builtinViews, createAssistant, defineCheck, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, type Identity, type SpendRules } from '@teovo/server'
+import { browserTool, builtinViews, createAssistant, defineCheck, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, type Identity, type SpendRules } from '@teovo/server'
 import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import pg from 'pg'
@@ -263,6 +263,8 @@ const teovo = createAssistant({
       input: z.object({ no: z.number(), total: z.number().positive() }),
       run: ({ no, total }) => ({ kind: 'change_total', title: `Order #${no} total ₹${order(no).total} → ₹${total}`, before: { total: order(no).total }, after: { total }, payload: { no, total }, fields: [{ key: 'total', label: 'Total', format: 'money' as const }] }),
     }),
+    // Runs in the browser: the orders the Orders screen lists right now, after the person's tab and search box.
+    browserTool({ name: 'orders_on_screen', label: 'Looked at your screen', description: 'The orders listed on the Orders screen right now, after the tab and the search box the person used. Use it for "these", "on my screen", "the ones I am looking at".', input: z.object({}) }),
     // "How do I…" and policy questions, answered from the shop's own guide (help.ts), by words and by meaning.
     helpTool({ docs: guide, embeddings: google.embeddingModel('gemini-embedding-001') }),
     // For the questions the tools above don't cover ("which product sold most to businesses this month?"). The model

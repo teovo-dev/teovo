@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 // The panel against the real server handler (createAssistant) with a scripted model: no network, no mocks of our own code.
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
-import { builtinViews, createAssistant, defineReader, defineTool, memoryFiles, memoryStorage, type AssistantConfig, type CardApplier } from '@teovo/server'
+import { browserTool, builtinViews, createAssistant, defineReader, defineTool, memoryFiles, memoryStorage, type AssistantConfig, type CardApplier } from '@teovo/server'
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AssistantHeader, AssistantPanel, AssistantProvider, AssistantSheet, complete, ModelKeySettings, ThreadList, UsageDashboard, useAssistant, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
+import { AssistantHeader, AssistantPanel, AssistantProvider, AssistantSheet, complete, ModelKeySettings, ThreadList, UsageDashboard, useAssistant, useBrowserTool, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
 const streamOf = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
@@ -25,16 +25,17 @@ const tools = [
 
 function server(steps: ReturnType<typeof say>[], signedIn = true, cards: Record<string, CardApplier> = {}, extra: Partial<AssistantConfig> = {}) {
   const bodies: any[] = []
+  const model = new MockLanguageModelV4({ doStream: steps as never })
   const teovo = createAssistant({
     identify: () => (signedIn ? { tenantId: 'shop-1', userId: 'u1', role: 'owner' } : null),
     asUser: () => null, tools, instructions: 'Help.', storage: memoryStorage(), cards,
-    models: [new MockLanguageModelV4({ doStream: steps as never })], ...extra,
+    models: [model], ...extra,
   })
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (init?.body) bodies.push(JSON.parse(String(init.body)))
     return teovo.fetch(new Request(new URL(String(input), 'https://app.test'), init))
   }) as typeof globalThis.fetch
-  return { fetch, bodies }
+  return { fetch, bodies, model }
 }
 
 function Screen({ path, id }: { path: string; id?: string }) { useAssistantContext({ path, title: 'Orders', ...(id ? { record: { type: 'order', id } } : {}) }); return null }
@@ -597,6 +598,37 @@ describe('AssistantPanel', () => {
     expect((screen.getByLabelText('Key') as HTMLInputElement).value).toBe('')
     await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
     await screen.findByText('No key of your own: the assistant runs on the app’s.')
+  })
+
+  it('a browser tool reads what is open on screen; it is offered only while that screen is open', async () => {
+    const outline = browserTool({ name: 'read_outline', description: 'Headings of the open document', input: z.object({ level: z.number() }), untrusted: 'document' })
+    const s = server([call('read_outline', { level: 2 }), say('The second heading is "Prices".'), say('No document is open.')], true, {}, { tools: [outline] })
+    let asked: unknown
+    function Editor() { useBrowserTool('read_outline', (input) => { asked = input; return ['Opening hours', 'Prices'] }); return null }
+    const view = render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><Editor /><AssistantPanel /></AssistantProvider>)
+    await ask('what is the second heading?')
+    await screen.findByText('The second heading is "Prices".')
+    expect(asked).toEqual({ level: 2 })
+    expect(s.bodies[0].browserTools).toEqual(['read_outline'])
+    const toolResult = JSON.stringify(s.model.doStreamCalls[1]!.prompt)
+    expect(toolResult).toContain('Prices')
+    expect(toolResult).toContain('document')   // marked as outside text
+    expect(JSON.stringify(s.model.doStreamCalls[0]!.prompt)).toContain('offers a tool that reads it exactly as they see it now')
+    // The editor closes: the next message doesn't offer the tool at all.
+    view.rerender(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantPanel /></AssistantProvider>)
+    await ask('and now?')
+    await screen.findByText('No document is open.')
+    expect(s.bodies.at(-1).browserTools).toBeUndefined()
+    expect((s.model.doStreamCalls[2]!.tools ?? []).map((t: { name: string }) => t.name)).not.toContain('read_outline')
+  })
+
+  it('a browser tool the screen refuses tells the model why', async () => {
+    const s = server([call('read_outline', {}), say('I could not read it.')], true, {}, { tools: [browserTool({ name: 'read_outline', description: 'Headings', input: z.object({}) })] })
+    function Editor() { useBrowserTool('read_outline', () => { throw new Error('The document is still loading.') }); return null }
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><Editor /><AssistantPanel /></AssistantProvider>)
+    await ask('outline?')
+    await screen.findByText('I could not read it.')
+    expect(JSON.stringify(s.model.doStreamCalls[1]!.prompt)).toContain('The document is still loading.')
   })
 
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {

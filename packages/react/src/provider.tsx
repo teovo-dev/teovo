@@ -52,6 +52,9 @@ const store = {
   },
 }
 
+/** Runs a browser tool on the open screen: gets the model's input, returns what the model should see. Throw to refuse with a sentence. */
+export type BrowserToolHandler = (input: any) => unknown | Promise<unknown>
+
 interface AssistantState {
   chat: ReturnType<typeof useChat<TeovoMessage>>
   /** Stop the reply being written (use this, not chat.stop: with long runs it also stops it on the server). */
@@ -68,6 +71,8 @@ interface AssistantState {
   setPage: (page: Page | undefined) => void
   /** Used by useAssistantContext: one screen's page under its key, or undefined to drop it. */
   registerPage: (key: string, page: Page | undefined, fallback?: boolean) => void
+  /** Register (or with null, remove) a browser tool's handler; useBrowserTool does this for a screen. */
+  registerBrowserTool: (name: string, run: BrowserToolHandler | null) => void
   /** The page the assistant is told about with each message (set by useAssistantContext). */
   page: Page | undefined
   /** Chips and hint for now: the screen's when the chat is idle, the follow-ups after a reply. */
@@ -151,10 +156,13 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const [allowanceItems, setAllowance] = useState<AllowanceItem[]>([])
   const [words, setWords] = useState<string[]>([])
 
+  // Browser tools the open screens have (useBrowserTool), by name.
+  const browserTools = useRef(new Map<string, BrowserToolHandler>())
   // Only the new message goes up: the server keeps the history and checks it belongs to this person.
   const bodyFor = (messages: TeovoMessage[]) => {
     const pg = page.current && page.current.path === leftOutRef.current ? undefined : page.current
-    return { threadId: thread.current, message: messages.at(-1), page: pg, ...(consent.current ? { consent: consent.current } : {}) }
+    const tools = [...browserTools.current.keys()]
+    return { threadId: thread.current, message: messages.at(-1), page: pg, ...(consent.current ? { consent: consent.current } : {}), ...(tools.length ? { browserTools: tools } : {}) }
   }
   const headersNow = async () => {
     const h = latest.current.headers
@@ -193,6 +201,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
     onData: (part) => {
       if (part.type === 'data-suggestions') { chipsFor.current++; setSuggestions(part.data as Suggestions) }
       if ((part as { type: string }).type === 'data-resumed') readAgain.current = true
+      if ((part as { type: string }).type === 'data-browser-call') void answerBrowser.current((part as unknown as { data: { runId: string; callId: string; name: string; input: unknown } }).data)
     },
     onFinish: () => {
       if (readAgain.current) { readAgain.current = false; reread.current(); return }
@@ -232,6 +241,21 @@ export function AssistantProvider(props: AssistantProviderProps) {
     const p = latest.current
     const h = typeof p.headers === 'function' ? await p.headers() : (p.headers ?? {})
     return (p.fetch ?? fetch)(`${p.endpoint.replace(/\/$/, '')}${path}`, { ...init, headers: { ...h, ...(init.headers as Record<string, string> | undefined) } })
+  }, [])
+
+  // A browser tool the reply asked for: run the screen's handler and send its answer (or its refusal) back.
+  const answerBrowser = useRef(async (_c: { runId: string; callId: string; name: string; input: unknown }) => {})
+  answerBrowser.current = async ({ runId, callId, name, input }) => {
+    const run = browserTools.current.get(name)
+    let body: { output?: unknown; error?: string }
+    try {
+      if (!run) throw new Error('That screen is not open any more.')
+      body = { output: (await run(input)) ?? null }
+    } catch (e) { body = { error: e instanceof Error ? e.message : String(e) } }
+    await request(`/runs/${encodeURIComponent(runId)}/browser/${encodeURIComponent(callId)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {})
+  }
+  const registerBrowserTool = useCallback((name: string, run: BrowserToolHandler | null) => {
+    if (run) browserTools.current.set(name, run); else browserTools.current.delete(name)
   }, [])
 
   const openThread = useCallback(async (id: string) => {
@@ -421,9 +445,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
     return ((await res.json()) as { result: T }).result
   }, [request])
 
-  const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
+  const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
     runAction, open, setOpen, view, setView, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read }),
-    [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
+    [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
       runAction, open, setOpen, view, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
@@ -501,6 +525,21 @@ export function useThreads(limit = 30, query = '') {
  * the screen clears it. `fallback: true` is for one call high up (e.g. the layout naming every route): it is used
  * only while no screen names itself, so a record screen's "Order #4 · Kavya" always beats the layout's "An order".
  */
+/**
+ * Give the assistant a browser tool on this screen, e.g. reading the document open in an editor. The server side is
+ * browserTool({ name, description, input }); the model is offered it only while a screen that has it is open. The
+ * handler gets the model's input and returns what the model should see; throw to refuse with a sentence.
+ */
+export function useBrowserTool(name: string, run: BrowserToolHandler): void {
+  const { registerBrowserTool } = useAssistant()
+  const latestRun = useRef(run)
+  latestRun.current = run
+  useEffect(() => {
+    registerBrowserTool(name, (input) => latestRun.current(input))
+    return () => registerBrowserTool(name, null)
+  }, [name, registerBrowserTool])
+}
+
 export function useAssistantContext(page: Page, opts: { fallback?: boolean } = {}): void {
   const { registerPage } = useAssistant()
   const key = useId()

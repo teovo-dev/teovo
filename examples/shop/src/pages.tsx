@@ -1,4 +1,4 @@
-import { ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useReader, VoiceButton } from '@teovo/react'
+import { ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, VoiceButton } from '@teovo/react'
 import { useEffect, useState } from 'react'
 import { addDays, ago, longDate, money, shortDate, type Expense, type Order, type Product, type Shop, type Status } from './data.js'
 import { Avatar, Empty, Icon, Meter, PageHead, Pill, Stat, Tabs, payState } from './ui.js'
@@ -150,6 +150,11 @@ export function Orders({ shop, query }: { shop: Shop; query: URLSearchParams }) 
   const byTab = (o: Order) => tab === 'all' || (tab === 'unpaid' ? o.due > 0 : tab === 'open' ? o.status !== 'Delivered' : o.status === tab)
   const list = shop.orders.filter(byTab).filter((o) => !q || `${o.no} ${o.customer}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.no - a.no)
   const set = (t: string) => go(t === 'all' ? '/orders' : t === 'unpaid' ? '/orders?unpaid=yes' : `/orders?status=${t}`)
+  // What this screen shows right now, after the tab and the search box (which only the browser knows).
+  useBrowserTool('orders_on_screen', () => ({
+    tab, search: q || null, count: list.length,
+    orders: list.slice(0, 50).map((o) => ({ no: o.no, customer: o.customer, status: o.status, total: o.total, due: o.due })),
+  }))
   return (
     <>
       <PageHead title="Orders" sub={`${shop.orders.length} orders · ${money(shop.orders.reduce((a, o) => a + o.due, 0))} to collect`}>
