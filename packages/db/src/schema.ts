@@ -223,6 +223,12 @@ const cardLines: Migration = {
   sql: `alter table tv_proposals add column if not exists lines jsonb;`,
 }
 
+/** What made each card (its tool, form or tick list), so Confirm can check that it is still allowed. */
+const cardSource: Migration = {
+  id: '0019_card_source',
+  sql: `alter table tv_proposals add column if not exists source text;`,
+}
+
 /** Pictures kept in an object store (Supabase Storage, R2) only need their owner row here, not the bytes. */
 const fileIndex: Migration = {
   id: '0008_file_index',
@@ -365,7 +371,7 @@ const tenantModelKey: Migration = {
 
 /** History: a person pins conversations to the top. */
 const threadPins: Migration = {
-  id: '0019_thread_pins',
+  id: '0020_thread_pins',
   sql: `alter table tv_threads add column if not exists pinned_at timestamptz;`,
 }
 
@@ -392,7 +398,9 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   list.push(longRuns)
   if (options.rls === 'server-only') list.push({ ...serverOnlyMigration(['tv_run_events']), id: '0115_server_only_run_events' })
   else if (options.rls) list.push({ ...rlsMigration(['tv_run_events'], options.rls), id: '0115_rls_run_events' })
-  list.push(threadSummary, threadSearch, tenantModelKey, threadPins)
+  list.push(threadSummary, threadSearch, tenantModelKey)
+  if (options.features?.proposals) list.push(cardSource)
+  list.push(threadPins)
   return list
 }
 

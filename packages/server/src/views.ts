@@ -92,6 +92,8 @@ export interface FormSpec<DB = any> {
   fields: readonly string[]
   /** One line on what the form is for, shown to the model. */
   description?: string
+  /** Roles that may use this form. Others never hear of it, can't send it, and can't confirm its cards. Default: every role. */
+  roles?: readonly string[]
   handle: FormHandler<DB>
 }
 
@@ -105,6 +107,8 @@ export const formHandler = <DB>(f: FormHandler<DB> | FormSpec<DB>): FormHandler<
 export interface PickSpec<DB = any> {
   /** What it does, shown to the model, e.g. 'mark several orders as paid'. */
   description: string
+  /** Roles that may use this tick list. Others never hear of it, can't send it, and can't confirm its cards. Default: every role. */
+  roles?: readonly string[]
   /** The row field that names each record, e.g. 'no' for orders. Every row must have it. */
   key: string
   /** Make the card for the ticked records. Throw an Error with a sentence to refuse (e.g. one is already paid). */

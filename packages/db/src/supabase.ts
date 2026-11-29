@@ -27,6 +27,7 @@ const card = (r: any): StoredCard => {
   if (r.undone_at) c.undoneAt = iso(r.undone_at)
   if (r.record_version) c.recordVersion = r.record_version
   if (r.untrusted_sources) c.untrustedSources = r.untrusted_sources
+  if (r.source) c.source = r.source
   if (r.fields) c.fields = r.fields
   if (r.items) c.items = r.items
   if (r.lines) c.lines = r.lines
@@ -134,7 +135,7 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       await ok(db.from('tv_proposals').upsert({
         id: c.id, thread_id: c.threadId, run_id: c.runId, kind: c.kind, title: c.title, before: c.before ?? null, after: c.after ?? null,
         payload: c.payload ?? null, status: c.status, untrusted_sources: c.untrustedSources ?? null, fields: c.fields ?? null,
-        items: c.items ?? null, version: c.version ?? null, lines: c.lines ?? null, record_version: c.recordVersion ?? null,
+        items: c.items ?? null, version: c.version ?? null, lines: c.lines ?? null, record_version: c.recordVersion ?? null, source: c.source ?? null,
       }, { onConflict: 'id', ignoreDuplicates: true }))   // the same card saved twice keeps the first (and its decision)
     },
     async getCard(tenantId, userId, id) {
