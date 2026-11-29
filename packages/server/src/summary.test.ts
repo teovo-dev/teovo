@@ -44,7 +44,7 @@ describe('summary of older turns', () => {
     // The next message: the model gets the summary, and only the last four messages whole.
     expect((await chat(teovo, 'how do I like to be paid?', { threadId: t })).text).toBe('You prefer UPI, Nisha.')
     const last = JSON.stringify(model.doStreamCalls[3]!.prompt)
-    expect(last).toContain('Earlier in this conversation (a summary; those messages are no longer shown): Nisha prefers UPI.')
+    expect(last).toMatch(/Earlier in this conversation \(a summary; those messages are no longer shown\): <untrusted-[0-9a-f]{8} source=\\"summary of earlier messages\\">\\nNisha prefers UPI\./)
     expect(last).not.toContain('I am Nisha and I prefer UPI')
     // Only the messages since the summary are folded in, on top of it.
     expect(sum.doGenerateCalls).toHaveLength(2)

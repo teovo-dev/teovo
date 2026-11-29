@@ -17,6 +17,11 @@ const DEFAULT_TYPES = ['image/jpeg', 'image/png', 'image/webp']
  * type and size. Returns a sentence for the user when something is wrong, else null.
  */
 export function checkMessage(message: UIMessage, rules: AttachmentRules | undefined): string | null {
+  if (typeof message.id !== 'string' || !message.id || message.id.length > 100) return 'Send one user message with some text.'
+  if (message.parts.some((p) => !p || typeof p !== 'object' || (p.type === 'text' && typeof (p as { text?: unknown }).text !== 'string') ||
+    (p.type === 'file' && (typeof (p as { url?: unknown }).url !== 'string' || ((p as { filename?: unknown }).filename !== undefined && typeof (p as { filename?: unknown }).filename !== 'string'))))) {
+    return 'Send text, and pictures if this assistant takes them.'
+  }
   const files = message.parts.filter((p) => p.type === 'file') as { mediaType?: string; url?: string; filename?: string }[]
   const hasText = message.parts.some((p) => p.type === 'text' && p.text.trim())
   const other = message.parts.filter((p) => p.type !== 'text' && p.type !== 'file')

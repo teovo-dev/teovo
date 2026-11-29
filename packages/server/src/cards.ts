@@ -1,4 +1,5 @@
 import type { CardStatus, Storage, StoredCard } from './storage.js'
+import { appLink } from './paths.js'
 import type { Identity, ToolContext } from './tools.js'
 
 /** How the app applies (and maybe takes back) one kind of card. Keyed by the card's `kind`. */
@@ -78,7 +79,10 @@ export interface ApplyResult {
   undo?: unknown
   /** A short line the card shows once confirmed, e.g. "Sale #12 saved". Default: "Done". */
   note?: string
-  /** Where to see the result; the card shows it as a button that opens the screen (onAction 'navigate'). */
+  /**
+   * Where to see the result; the card shows it as a button that opens the screen (onAction 'navigate'). `to` must be a
+   * path inside the app ('/sales/12'): anything else (another site, '//host', a backslash) is dropped.
+   */
   link?: { label: string; to: string }
 }
 
@@ -168,7 +172,9 @@ export async function decide<DB>(opts: {
       // What applying left, so Undo can tell whether anything changed it since. If it can't be read, Undo isn't checked.
       const recordVersion = applier.current && reversible ? await readCurrent(applier, card.payload, ctx).then(fingerprint, () => undefined) : undefined
       const saved = (await storage.updateCard(id, ['confirmed'], { reversible, undo: out?.undo ?? null, recordVersion })) ?? claimed
-      return { ...saved, ...(out?.note ? { note: out.note } : {}), ...(out?.link ? { link: out.link } : {}) }
+      // The link is dropped unless it is a path inside the app: the panel hands it to the app's router.
+      const link = appLink(out?.link)
+      return { ...saved, ...(out?.note ? { note: out.note } : {}), ...(link ? { link } : {}) }
     } catch (e) {
       // Nothing was applied: put the card back so the user can try again or skip it.
       await storage.updateCard(id, ['confirmed'], { status: 'shown', decidedBy: undefined, decidedAt: undefined })

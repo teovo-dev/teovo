@@ -109,6 +109,7 @@ Security promises, the threats behind them and their tests are in [security.md](
 | Security: attack suite against a hijacked model in CI (17 attacks, all held), results in docs/security.md | v2 | Built | Tests (it is a test suite) | new | kit |
 | Security: `untrusted` fields on read tools and `queryTool` columns, and `teovo.audit()` / `npx teovo audit` to check an app's setup | v2 | Built | Tests only | new | kit |
 | Security: tenant key rotation (`secret: [new, old]`), and a limit and alert on failed sign-ins (`signIns`) | v2 | Built | Tests only | new | kit |
+| Security: the browser panel hardened (audit UI-1 to UI-8): `isAppPath` on every link and button handed to `onAction`; no browser tools for a screen the user left out; `userKey` and `forgetAssistant()` for shared devices; mailto only to allowed domains, without its query; own-site links by origin; the screen and history search sent as POST bodies; a tick list must show its key | v2 | Built | Tests only | new | kit |
 | Fallback rules by plan or country | later |  |  | bricks | kit |
 | Export logged runs as a fine-tuning or eval dataset | later |  |  | bricks | kit |
 | Code execution in a sandbox | later |  |  | bricks, scobly, eepoz | to decide |

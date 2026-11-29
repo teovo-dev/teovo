@@ -3,6 +3,8 @@ import { DefaultChatTransport } from 'ai'
 import { pollTransport } from './poll.js'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { readFile } from './input.js'
+import { isAppPath } from './paths.js'
+import { noteKey, scopedKey, store } from './storage.js'
 import type { Action, AllowanceItem, Card, CardDecision, Page, Policy, Suggestions, TeovoMessage, ThreadSummary } from './types.js'
 
 export interface AssistantProviderProps {
@@ -20,7 +22,11 @@ export interface AssistantProviderProps {
    * when the app can undo it. After it succeeds the decision is recorded on the server (mark the kind { inApp: true }).
    */
   onCard?: (card: Card, decision: CardDecision) => Promise<Partial<Card> | void> | Partial<Card> | void
-  /** The user pressed a button the assistant offered (open a screen, run an app action). */
+  /**
+   * The user pressed a button the assistant offered (open a screen, run an app action). For 'navigate', `args.to` is
+   * always a path inside the app ('/orders/142'): the panel drops any other. Hand it to the app's own router only,
+   * never to window.location or window.open.
+   */
   onAction?: (action: Action) => void
   /**
    * After a card is confirmed, skipped or undone (by the server's applier or the app's onCard): e.g. reload the
@@ -36,21 +42,22 @@ export interface AssistantProviderProps {
   transport?: 'stream' | 'poll'
   /**
    * Remember the open conversation in this browser, so a reload continues it: the localStorage key, e.g. one per
-   * business ('shop.chat.' + businessId). Default 'teovo:thread'. false: don't. A threadId passed in wins.
+   * business ('shop.chat.' + businessId). Default 'teovo:thread'. false: don't. A threadId passed in wins. Kept per
+   * `userKey` when one is given.
    */
   rememberThread?: string | false
+  /**
+   * Who is signed in, e.g. their user id: every key the panel keeps in this browser (drafts, the open conversation,
+   * the phrases they write, chips they tap, an accepted notice) is kept under it, so on a shared device one person's
+   * words never show up for the next. Without it, the phrases are kept for the browser tab only. Call
+   * forgetAssistant() on sign-out to clear them all. Default: none.
+   */
+  userKey?: string
   /** Whether the chat starts open, until the person opens or closes it (remembered for the browser tab). Default false. */
   defaultOpen?: boolean
   children: ReactNode
 }
 
-/** Read and write browser storage; private mode or blocked storage just means nothing is remembered. */
-const store = {
-  get: (s: 'local' | 'session', key: string): string | null => { try { return (s === 'local' ? localStorage : sessionStorage).getItem(key) } catch { return null } },
-  set: (s: 'local' | 'session', key: string, value: string | null) => {
-    try { const st = s === 'local' ? localStorage : sessionStorage; if (value === null) st.removeItem(key); else st.setItem(key, value) } catch { /* not remembered */ }
-  },
-}
 
 /** Runs a browser tool on the open screen: gets the model's input, returns what the model should see. Throw to refuse with a sentence. */
 export type BrowserToolHandler = (input: any) => unknown | Promise<unknown>
@@ -113,6 +120,10 @@ interface AssistantState {
   transcribe: (audio: Blob) => Promise<string>
   /** Run a reader (POST …/read/:name): text, a picture or a recording in, its result out. Rejects with the sentence to show. */
   read: <T = unknown>(name: string, input: ReadInput) => Promise<T>
+  /** The browser-storage key for `name` under the provider's userKey (see AssistantProviderProps.userKey). */
+  keyFor: (name: string) => string
+  /** The provider's userKey: whether this browser's keys belong to a known person. */
+  userKey: string | undefined
 }
 
 /** What a reader is given: text, a picture or recording (File/Blob), or both. */
@@ -128,7 +139,10 @@ async function dataUrl(blob: Blob): Promise<string> {
 const Ctx = createContext<AssistantState | null>(null)
 
 export function AssistantProvider(props: AssistantProviderProps) {
-  const threadKey = props.rememberThread === false ? null : (props.rememberThread ?? 'teovo:thread')
+  const userKey = props.userKey || undefined
+  const keyFor = useCallback((name: string) => scopedKey(name, userKey), [userKey])
+  const threadKey = props.rememberThread === false ? null : scopedKey(props.rememberThread ?? 'teovo:thread', userKey)
+  if (threadKey && props.rememberThread) noteKey(threadKey)
   const keyRef = useRef(threadKey)
   keyRef.current = threadKey
   const remember = useCallback((id: string | null) => { if (keyRef.current) store.set('local', keyRef.current, id) }, [])
@@ -157,12 +171,16 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const [allowanceItems, setAllowance] = useState<AllowanceItem[]>([])
   const [words, setWords] = useState<string[]>([])
 
+  /** Whether the user pressed × on the screen they are on ("Don't use this screen"). */
+  const isLeftOut = () => Boolean(page.current?.path && page.current.path === leftOutRef.current)
   // Browser tools the open screens have (useBrowserTool), by name.
   const browserTools = useRef(new Map<string, BrowserToolHandler>())
   // Only the new message goes up: the server keeps the history and checks it belongs to this person.
   const bodyFor = (messages: TeovoMessage[]) => {
-    const pg = page.current && page.current.path === leftOutRef.current ? undefined : page.current
-    const tools = [...browserTools.current.keys()]
+    const out = isLeftOut()
+    const pg = out ? undefined : page.current
+    // A screen the user left out tells the assistant nothing, its browser tools included.
+    const tools = out ? [] : [...browserTools.current.keys()]
     return { threadId: thread.current, message: messages.at(-1), page: pg, ...(consent.current ? { consent: consent.current } : {}), ...(tools.length ? { browserTools: tools } : {}) }
   }
   const headersNow = async () => {
@@ -224,14 +242,15 @@ export function AssistantProvider(props: AssistantProviderProps) {
     const asked = ++chipsFor.current
     void (async () => {
       const p = latest.current
-      const q = new URLSearchParams()
+      // Sent as a body, not a query string: a screen's title and record are personal, and addresses end up in logs.
+      const q: Record<string, string> = {}
       const pg = page.current
-      if (pg?.path) q.set('path', pg.path)
-      if (pg?.title) q.set('title', pg.title)
-      if (pg?.record) { q.set('recordType', pg.record.type); q.set('recordId', pg.record.id) }
+      if (pg?.path) q.path = pg.path
+      if (pg?.title) q.title = pg.title
+      if (pg?.record) { q.recordType = pg.record.type; q.recordId = pg.record.id }
       try {
         const h = typeof p.headers === 'function' ? await p.headers() : (p.headers ?? {})
-        const res = await (p.fetch ?? fetch)(`${p.endpoint.replace(/\/$/, '')}/suggestions?${q}`, { headers: h })
+        const res = await (p.fetch ?? fetch)(`${p.endpoint.replace(/\/$/, '')}/suggestions`, { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify(q) })
         const body = res.ok ? (await res.json()) as Suggestions : null
         if (body && asked === chipsFor.current) setSuggestions(body)
       } catch { /* chips are a nicety; the panel works without them */ }
@@ -250,6 +269,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
     const run = browserTools.current.get(name)
     let body: { output?: unknown; error?: string }
     try {
+      if (isLeftOut()) throw new Error('The user asked not to use this screen.')
       if (!run) throw new Error('That screen is not open any more.')
       body = { output: (await run(input)) ?? null }
     } catch (e) { body = { error: e instanceof Error ? e.message : String(e) } }
@@ -318,6 +338,19 @@ export function AssistantProvider(props: AssistantProviderProps) {
     setView('chat')
   }, [chat, remember])
 
+  // Someone else signed in without the provider remounting: their conversation, not the last person's.
+  const userBefore = useRef(userKey)
+  useEffect(() => {
+    if (userBefore.current === userKey) return
+    userBefore.current = userKey
+    chat.stop()
+    chat.setMessages([])
+    const id = threadKey ? store.get('local', threadKey) ?? undefined : undefined
+    thread.current = undefined
+    setThreadId(undefined)
+    if (id) openThread(id).catch(() => remember(null))
+  }, [userKey])   // eslint-disable-line react-hooks/exhaustive-deps
+
   const setPage = useCallback((p: Page | undefined) => {
     page.current = p
     setPageKey(JSON.stringify(p ?? null))
@@ -341,14 +374,14 @@ export function AssistantProvider(props: AssistantProviderProps) {
       if (!res.ok || !live) return
       const p = (await res.json()) as Policy
       setPolicy(p)
-      const key = p.noticeId ? `teovo-notice:${p.noticeId}` : ''
+      const key = p.noticeId ? keyFor(`teovo-notice:${p.noticeId}`) : ''
       let ok = !p.notice
       try { ok ||= Boolean(key && localStorage.getItem(key)) } catch { /* storage off: ask again */ }
       consent.current = ok && p.noticeId ? p.noticeId : undefined
       setAccepted(ok)
     }).catch(() => {})
     return () => { live = false }
-  }, [request, props.endpoint])
+  }, [request, props.endpoint, keyFor])
 
   // The app's words for completing as people type (customers, products, phrases): loaded once.
   useEffect(() => {
@@ -359,10 +392,10 @@ export function AssistantProvider(props: AssistantProviderProps) {
 
   const acceptNotice = useCallback(() => {
     if (!policy.noticeId) return
-    try { localStorage.setItem(`teovo-notice:${policy.noticeId}`, new Date().toISOString()) } catch { /* still accepted for now */ }
+    store.set('local', keyFor(`teovo-notice:${policy.noticeId}`), new Date().toISOString())
     consent.current = policy.noticeId
     setAccepted(true)
-  }, [policy.noticeId])
+  }, [policy.noticeId, keyFor])
 
   // How much is left: on open, and after each reply finishes.
   const refreshAllowance = useCallback(() => {
@@ -403,6 +436,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const leaveOutPage = useCallback(() => setLeftOut(page.current?.path ?? null), [])
 
   const runAction = useCallback((a: Action) => {
+    // Only a path inside the app is opened: '//evil.test' or '/\\evil.test' would leave it.
+    if (a.action === 'navigate' && !isAppPath(a.args?.to)) return
     latest.current.onAction?.(a)
     // On a phone the chat covers the screen it just opened: close it so the user sees that screen.
     if (a.action === 'navigate' && covering.current) setOpen(false)
@@ -447,9 +482,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [request])
 
   const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
-    runAction, open, setOpen, view, setView, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read }),
+    runAction, open, setOpen, view, setView, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
     [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
-      runAction, open, setOpen, view, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read])
+      runAction, open, setOpen, view, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
 
@@ -500,7 +535,10 @@ export function useThreads(limit = 30, query = '') {
   const q = query.trim()
   const refresh = useCallback(async () => {
     try {
-      const res = await request(`/threads?limit=${limit}${q ? `&q=${encodeURIComponent(q)}` : ''}`)
+      // A search goes as a body, not in the address: its words may name a customer.
+      const res = q
+        ? await request('/threads', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ limit, q }) })
+        : await request(`/threads?limit=${limit}`)
       const body = (await res.json()) as { threads?: ThreadSummary[]; error?: string }
       if (!res.ok) throw new Error(body.error ?? 'Could not load conversations.')
       setThreads(body.threads ?? [])
