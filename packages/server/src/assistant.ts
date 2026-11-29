@@ -1,5 +1,5 @@
 import type { LanguageModelV4 } from '@ai-sdk/provider'
-import { convertToModelMessages, createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, readUIMessageStream, streamText, tool, toUIMessageStream, type ModelMessage, type ToolSet, type InferUIMessageChunk, type UIMessage } from 'ai'
+import { convertToModelMessages, experimental_createSteering as createSteering, createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, readUIMessageStream, streamText, tool, toUIMessageStream, type ModelMessage, type Experimental_Steering as Steering, type ToolSet, type UserModelMessage, type InferUIMessageChunk, type UIMessage } from 'ai'
 import { CHECK_FAILED, firstProblem, refusedNote, type DoneCheck } from './checks.js'
 import { runTrace } from './trace.js'
 import { fallbackModel } from './fallback.js'
@@ -187,6 +187,13 @@ export interface AssistantConfig<DB = unknown> {
    * off with `privacy.memory: false`. Default off.
    */
   memory?: boolean | MemoryConfig
+  /**
+   * A message sent while a reply is still being written in its conversation. 'join' (default): it is saved into the
+   * conversation and the running reply takes it in at its next step (or carries on when it was about to finish) and
+   * answers both: one reply, one charge (each message still counts in the limits). 'queue': it is refused with 409
+   * and the panel sends it when the reply ends, as its own reply. Either way two replies never run in one conversation.
+   */
+  midReply?: 'join' | 'queue'
   /** The clock, for tests. */
   now?: () => Date
   /** Views the model can show inside a reply (tables, forms, choices, records). Start from builtinViews. */
@@ -491,6 +498,9 @@ async function messageOf(chunks: Chunk[]): Promise<UIMessage | undefined> {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+/** Before a message added to a reply being written (midReply 'join'). */
+const JOINED_NOTE = '(I added this while you were still answering. Answer it together with what I asked before, in one reply: both, not only this.)\n'
 const ENDED = new Set(['done', 'failed', 'stopped'])
 
 const FAILED = 'The assistant could not finish this reply. Try again.'
@@ -765,6 +775,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // Not marked as the app's: only teovo.start() writes those.
     if ((message.metadata as { from?: unknown } | undefined)?.from === 'app') return json(400, { error: 'Send one user message with some text.' })
 
+    // A reply is still being written in this conversation: this message joins it (or waits, with midReply 'queue').
+    if (typeof body.threadId === 'string') {
+      const joined = await joinReply(identity, message, body.threadId, body.consent)
+      if (joined) return joined
+    }
     const browserTools = Array.isArray(body.browserTools) ? body.browserTools.filter((n): n is string => typeof n === 'string').slice(0, 50) : undefined
     const b = await begin({ identity, message, threadId: body.threadId, page: readPage(body.page), consent: body.consent, browserTools, db: () => config.asUser(identity, req) })
     if ('refused' in b) return json(b.refused.status, b.refused.body)
@@ -780,6 +795,42 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // For hosts that hold back streamed responses: a plain answer now, the reply through short polls.
     if (body.transport === 'poll') return new Response(JSON.stringify({ threadId: rc.thread.id, runId }), { status: 202, headers: { ...headers, 'content-type': 'application/json' } })
     return createUIMessageStreamResponse({ stream: tail(runId), headers })
+  }
+
+  /**
+   * A message sent while a reply is being written in its conversation (midReply). Joining: it is saved there, marked
+   * for that reply (metadata.joined), which takes it in (see reply). Returns null when nothing is being written there,
+   * or when the message must go the usual way (a refusal, an edit, the reply ending meanwhile): begin handles it.
+   */
+  async function joinReply(identity: Identity, message: UIMessage, threadId: string, consent: unknown): Promise<Response | null> {
+    const { storage } = config
+    if (!storage.threadRun) return null
+    const thread = await storage.getThread(identity.tenantId, identity.userId, threadId)
+    if (!thread) return null
+    const since = new Date(Date.now() - { ...DEFAULT_TIMEOUTS, ...config.timeouts }.totalMs * 2)
+    const runId = await storage.threadRun(thread.id, since)
+    if (!runId) return null
+    if ((await storage.listMessages(thread.id)).some((m) => m.id === message.id)) return null   // sent again: an edit
+    if (config.midReply === 'queue') return json(409, { error: 'A reply is still being written here. Send this when it ends.', busy: true })
+    // Anything begin would refuse (switched off, the notice, pictures, limits) is left to it.
+    const { settings, switches } = await settingsOf(identity.tenantId)
+    if ((switches && !switches.enabled) || !settings.enabled) return null
+    if (settings.privacy?.notice && consent !== (await noticeId(settings.privacy.notice))) return null
+    if (settings.privacy?.pictures === false && message.parts.some((x) => x.type === 'file')) return null
+    const hit = await checkLimits(storage, identity, config.limits, { ...DEFAULT_TIMEOUTS, ...config.timeouts }.totalMs * 2)
+    if (hit && hit.scope !== 'running') return null
+    const read = message.parts.some((x) => x.type === 'file' && !x.mediaType.startsWith('image/'))
+      ? await readDocuments(message, { ...(config.attachments?.maxTextChars ? { maxChars: config.attachments.maxTextChars } : {}), ...(config.attachments?.readText ? { readText: config.attachments.readText } : {}) })
+      : message
+    if ('problem' in read) return json(400, { error: read.problem })
+    const stamped: UIMessage = { ...read, metadata: { ...(read.metadata as object | undefined), at: new Date().toISOString(), joined: runId } }
+    const saved = config.files ? await storeFiles(stamped, config.files, { tenantId: identity.tenantId, userId: identity.userId, threadId: thread.id }) : stamped
+    await storage.saveMessages(thread.id, [saved])
+    // The reply may have ended meanwhile: then this message starts its own (begin takes it as sent again).
+    if (!(await storage.threadRun(thread.id, since))) return null
+    const first = config.models[0]!
+    await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first.provider, model: first.modelId, unit: 'messages', amount: 1 }])
+    return json(202, { joined: true, runId, threadId: thread.id })
   }
 
   /**
@@ -1296,6 +1347,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           }
         }
         let streamError: unknown
+        let steeringNow: Steering | undefined
+        let joinedPolling = false
         let shown = false   // a card, view or button reached the user in this reply
         const links = new Map<string, RecordLink>()   // records the answer came from (read tools' links)
         const runCards: { kind: string; title: string; applied?: boolean }[] = []
@@ -1329,7 +1382,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             },
           })
         const run = (messages: ModelMessage[]) => {
+          // Messages sent mid-reply (midReply 'join') are steered into this generation at its next step.
+          const steering = createSteering()
+          steeringNow = steering
           const r = streamText({
+            experimental_steering: steering,
             onError: ({ error }) => { streamError ??= error },
             model,
             system,
@@ -1349,6 +1406,37 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           return r
         }
         const text0 = text   // the user's message, before `text` below starts holding the reply
+        // Messages that joined this reply (sent mid-reply), found in the conversation by any server: steered in while
+        // the reply runs; any left when it would end are answered in one more round below.
+        const joinedTaken = new Set<string>()
+        const joinedWaiting = async () => (await storage.listMessages(thread.id))
+          .filter((m) => m.role === 'user' && (m.metadata as { joined?: string } | undefined)?.joined === runId && !joinedTaken.has(m.id))
+        // Worded so the model answers both: left alone, Gemini answered only the message that arrived last.
+        const joinedForModel = async (m: UIMessage) => (await convertToModelMessages([{ ...m, parts: [{ type: 'text', text: JOINED_NOTE }, ...m.parts] }], {
+          convertDataPart: (p) => (p.type === 'data-document' ? { type: 'text', text: documentForModel(p.data as DocumentPart, fence) } : undefined),
+        }))[0] as UserModelMessage
+        const takeJoined = (m: UIMessage) => {
+          joinedTaken.add(m.id)
+          used.messages = (used.messages ?? 1) + 1
+          for (const src of untrustedIn([m])) seen.add(src)   // a joined picture or document is outside text too
+        }
+        joinedPolling = true
+        void (async () => {
+          while (joinedPolling && !signal.aborted) {
+            await sleep(1000)
+            if (!joinedPolling) break
+            try {
+              for (const m of await joinedWaiting()) {
+                const st = steeringNow
+                if (!st || !joinedPolling) break
+                takeJoined(m)
+                void st.steer(await joinedForModel(m), { id: m.id }).then((o) => {
+                  if (o.type === 'not-delivered') { joinedTaken.delete(m.id); used.messages = (used.messages ?? 2) - 1 }   // picked up below
+                })
+              }
+            } catch (e) { config.on?.error?.(e, { identity, threadId: thread.id }) }
+          }
+        })()
         let result = run(modelMessages)
         const results = [result]
         try {
@@ -1388,6 +1476,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               writer.write({ type: 'text-end', id })
               text = NO_ANSWER
             }
+          }
+          // Joined messages the reply didn't take in (sent as it was ending): answered now, in the same reply.
+          joinedPolling = false
+          for (let round = 0; round < 2 && !signal.aborted && !outOf; round++) {
+            const left = await joinedWaiting()
+            if (!left.length) break
+            for (const m of left) takeJoined(m)
+            sofar = [...sofar, ...(await Promise.all(left.map(joinedForModel)))]
+            result = run(sofar)
+            results.push(result)
+            text = await result.text
+            sofar = [...sofar, ...(await result.responseMessages)]
           }
           if (checks.length) {
             const retries = config.checkRetries ?? 1
@@ -1453,6 +1553,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         }
 
         async function finish(status: 'done' | 'failed' | 'stopped', error?: unknown) {
+          joinedPolling = false
           if (await (rc.owns?.() ?? true)) await rc.end({ status, model: answering().modelId, ...(error ? { error: error instanceof Error ? error.message : String(error) } : {}) })
           if (watch && status !== 'stopped') {
             const why = status === 'failed' ? error : fellFrom?.error
@@ -1490,7 +1591,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const reply = messages.at(-1)
         // A reply the user stopped keeps what was written so far, marked, so a reload shows it was cut short.
         if (reply && reply.role === 'assistant') {
-          const versions = rc.prior ? withEarlier(reply, rc.prior) : reply
+          // A message steered in is kept as its own message before the reply (joined), not inside it.
+          const own = { ...reply, parts: reply.parts.filter((p) => (p.type as string) !== 'steering-message') } as UIMessage
+          const versions = rc.prior ? withEarlier(own, rc.prior) : own
           await storage.saveMessages(thread.id, [signal.aborted ? { ...versions, metadata: { ...(versions.metadata as object | undefined), stopped: true } } : versions])
           // The first reply of a conversation: name it.
           if (config.titles && !signal.aborted && (await storage.listMessages(thread.id)).filter((m) => m.role === 'user').length === 1) {
@@ -2433,6 +2536,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       pictures: p.pictures !== false && Boolean(config.attachments),
       ...(config.attachments && p.pictures !== false ? { attachTypes: [...(config.attachments.types ?? IMAGE_TYPES)] } : {}),
       voice: Boolean(config.voice),
+      ...(config.midReply === 'queue' ? { midReply: 'queue' } : {}),
       ...(memOpts && p.memory !== false ? { memory: true } : {}),
       ...(queue ? { longRuns: true } : {}),
       readers: (config.readers ?? []).filter((r) => !r.roles || r.roles.includes(identity.role)).map((r) => r.name),
