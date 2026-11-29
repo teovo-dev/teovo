@@ -525,3 +525,7 @@ ol.tv-dash-list { counter-reset: q; }
 .tv-zoom { position: fixed; inset: 0; z-index: 2147483000; background: rgb(0 0 0 / 0.85); display: grid; place-items: center; padding: 24px; cursor: zoom-out; }
 .tv-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
 .tv-panel .tv-zoom-close { position: absolute; top: 12px; right: 12px; color: #fff; background: rgb(255 255 255 / 0.15); border-radius: 50%; }
+
+/* Versions of a reply (Try again keeps them) */
+.tv-versions { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; font-size: 0.8em; color: var(--tv-muted); font-variant-numeric: tabular-nums; }
+.tv-versions .tv-icon { font-size: 1.2em; line-height: 1; }
