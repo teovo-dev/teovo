@@ -109,6 +109,12 @@ const DATE = /^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/
 const typeOf = (c: QueryColumn | QueryColumnType) => (typeof c === 'string' ? c : c.type)
 
 /** Check a query against the tables, or throw a QueryError saying what to fix. */
+/** Whether a column of this table is marked as outside text. */
+function untrustedColumn(t: QueryTable<any>, column: string): boolean {
+  const c = t.columns[column]
+  return typeof c === 'object' && !!c.untrusted
+}
+
 export function checkQuery<DB>(q: DataQuery, tables: Record<string, QueryTable<DB>>, ctx: ToolContext<DB>, maxRows = 100): CheckedQuery {
   const spec = Object.hasOwn(tables, q.table) ? tables[q.table] : undefined
   if (!spec) throw new QueryError(`There is no table "${q.table}". Tables: ${Object.keys(tables).join(', ')}.`)
@@ -161,6 +167,7 @@ export function checkQuery<DB>(q: DataQuery, tables: Record<string, QueryTable<D
       const type = known(column, 'totals')
       if ((fn === 'sum' || fn === 'avg') && type !== 'number') throw new QueryError(`"${fn}" needs a number column; "${column}" is ${type}.`)
       if ((fn === 'min' || fn === 'max') && type === 'boolean') throw new QueryError(`"${fn}" doesn't work on true/false "${column}".`)
+      if ((fn === 'min' || fn === 'max') && untrustedColumn(spec, column)) throw new QueryError(`"${column}" holds outside text: show it with columns, not "${fn}".`)
     }
     const name = as ?? (column ? `${fn}_${column}` : 'count')
     if (!NAME.test(name)) throw new QueryError(`"${name}" can't be a name: use letters, digits and _.`)
