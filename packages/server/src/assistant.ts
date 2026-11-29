@@ -832,7 +832,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // every message (the time, the screen).
     // Screens this person's role may open: the others are never mentioned, and open_screen refuses them.
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
-    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(config.forms ?? {})}${picksText(config.picks ?? {})}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
+    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${rc.older.text}` : ''
     const system = `${shared}${tenantPart}${olderText}${todayText(formats, config.now?.() ?? new Date())}${screenText(page, shownSummary, fence)}`
@@ -933,7 +933,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 if (t.kind === 'propose') {
                   const p = out as Proposal
                   const recordVersion = await recordVersionOf(p, ctx)
-                  const card: StoredCard = { ...p, ...(t.version ? { version: t.version } : {}), id: crypto.randomUUID(), threadId: thread.id, runId, status: 'shown', ...(seen.size ? { untrustedSources: [...seen] } : {}), ...(recordVersion !== undefined ? { recordVersion } : {}) }
+                  const card: StoredCard = { ...p, source: `tool:${t.name}`, ...(t.version ? { version: t.version } : {}), id: crypto.randomUUID(), threadId: thread.id, runId, status: 'shown', ...(seen.size ? { untrustedSources: [...seen] } : {}), ...(recordVersion !== undefined ? { recordVersion } : {}) }
                   await storage.saveCard(card)
                   await logEvent(card, 'proposed', identity!)
                   config.on?.card?.(card)
@@ -987,15 +987,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             execute: async (data: unknown, { toolCallId }: { toolCallId: string }) => {
               if (v.name === 'form') {
                 const kind = (data as FormData).submit.kind
-                const spec = config.forms?.[kind]
-                if (!spec) throw new Error(`There is no form for "${kind}". Use one of: ${Object.keys(config.forms ?? {}).join(', ') || 'none'}.`)
+                const mine = allowed(config.forms, identity!.role)
+                const spec = mine[kind]
+                if (!spec) throw new Error(`There is no form for "${kind}". Use one of: ${Object.keys(mine).join(', ') || 'none'}.`)
                 const missing = missingFields(spec, data as FormData)
                 if (missing) throw new Error(missing)
               }
               const pick = v.name === 'table' ? (data as { pick?: { kind: string }; rows: Record<string, unknown>[] }) : undefined
               if (pick?.pick) {
-                const spec = config.picks?.[pick.pick.kind]
-                if (!spec) throw new Error(`There is no tick list for "${pick.pick.kind}". Use one of: ${Object.keys(config.picks ?? {}).join(', ') || 'none'}, or show the table without pick.`)
+                const mine = allowed(config.picks, identity!.role)
+                const spec = mine[pick.pick.kind]
+                if (!spec) throw new Error(`There is no tick list for "${pick.pick.kind}". Use one of: ${Object.keys(mine).join(', ') || 'none'}, or show the table without pick.`)
                 if (pick.rows.some((r) => typeof r[spec.key] !== 'string' && typeof r[spec.key] !== 'number')) throw new Error(`Every row of a "${pick.pick.kind}" tick list needs its "${spec.key}".`)
                 // The button's words are the app's, not the model's.
                 pick.pick = { kind: pick.pick.kind, ...(spec.label ? { label: spec.label } : {}) } as { kind: string }
@@ -1333,6 +1335,37 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // A tool switched off for everyone is off for this tenant too.
     const settings: TenantSettings = { ...(own ?? DEFAULT_SETTINGS), toolsOff: [...new Set([...(own?.toolsOff ?? []), ...(switches?.toolsOff ?? [])])] }
     return { settings, switches }
+  }
+
+  /** Forms and tick lists this role may use. */
+  const allowed = <T extends { roles?: readonly string[] } | ((...a: never[]) => unknown)>(specs: Record<string, T> | undefined, role: string): Record<string, T> =>
+    Object.fromEntries(Object.entries(specs ?? {}).filter(([, s]) => typeof s === 'function' || !(s as { roles?: readonly string[] }).roles || (s as { roles?: readonly string[] }).roles!.includes(role)))
+
+  /**
+   * Whether this person may make (confirm) or take back (undo) this change now, or the sentence refusing it. Checked
+   * at that moment, not only when the card was made: the assistant or the change may have been switched off since,
+   * the person's role may have changed, the conversation may have been removed. Roles come from what made the card
+   * (its tool, form or tick list), the applier, and, when the applier names none, the tool of the same name, so an
+   * owner-only `refund` tool keeps `refund` cards owner-only however else they were made.
+   */
+  async function changeRefusal(identity: Identity, card: StoredCard, decision: Decision): Promise<string | null> {
+    if (decision === 'skip') return null
+    const { settings, switches } = await settingsOf(identity.tenantId)
+    const [type, name] = card.source?.split(':') ?? []
+    if (decision === 'confirm') {
+      if (switches?.enabled === false || settings.enabled === false) return 'The assistant is switched off here, so nothing was changed.'
+      if (type === 'tool' && name && settings.toolsOff?.includes(name)) return 'This kind of change is switched off for now, so nothing was changed.'
+      if (!(await config.storage.getThread(identity.tenantId, identity.userId, card.threadId))) return 'That conversation was removed, so its changes can no longer be made here.'
+    }
+    const applier = config.cards?.[card.kind]
+    const roleLists = [
+      type === 'tool' ? config.tools.find((t) => t.name === name)?.roles : undefined,
+      type === 'form' && name ? (config.forms?.[name] as FormSpec | undefined)?.roles : undefined,
+      type === 'pick' && name ? config.picks?.[name]?.roles : undefined,
+      applier?.roles ?? config.tools.find((t) => t.name === card.kind && t.kind === 'propose')?.roles,
+    ]
+    if (roleLists.some((r) => r && !r.includes(identity.role))) return 'Your role can’t make this change. Ask an owner.'
+    return null
   }
 
   // ---- Long runs ----
@@ -1713,12 +1746,15 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const picked = part?.data.view === 'table' && (part.data.data as unknown as { pick?: unknown }).pick
     if (!message || !part || (part.data.view !== 'form' && !picked)) return json(404, { error: 'That form was not found.' })
     if (part.data.submitted) return json(409, { error: 'This form was already sent.' })
+    const { settings, switches } = await settingsOf(identity.tenantId)
+    if (switches?.enabled === false || settings.enabled === false) return json(503, { error: 'The assistant is switched off here, so nothing was prepared.' })
     let body: { values?: unknown }
     try { body = (await req.json()) as { values?: unknown } } catch { return json(400, { error: 'The request was not valid JSON.' }) }
     if (picked) return submitPick(req, identity, thread.id, message, part as never, body.values)
     const checked = checkForm(part.data.data, body.values)
     if ('error' in checked) return json(400, { error: checked.error })
-    const spec = config.forms?.[part.data.data.submit.kind]
+    const spec = allowed(config.forms, identity.role)[part.data.data.submit.kind]
+    if (config.forms?.[part.data.data.submit.kind] && !spec) return json(403, { error: 'Your role can’t use this form. Ask an owner.' })
     const handler = spec ? formHandler(spec) : undefined
     if (!handler) return json(501, { error: 'This app can’t take this form yet.' })
     const ctx: ToolContext<DB> = { identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)) }
@@ -1730,7 +1766,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // One card per form: its id comes from the conversation and the form, so a double tap (or two tabs) that both
     // get past the "already sent" check above save the same card, not two.
     const recordVersion = await recordVersionOf(proposal, ctx)
-    const card: StoredCard = { ...proposal, fields, id: await stableId(`${thread.id}:${viewId}`), threadId: thread.id, runId, status: 'shown', ...(recordVersion !== undefined ? { recordVersion } : {}) }
+    // Outside text anywhere in the conversation so far may have shaped what the form offered: the card says so.
+    const outside = untrustedIn(messages)
+    const card: StoredCard = { ...proposal, source: `form:${part.data.data.submit.kind}`, fields, id: await stableId(`${thread.id}:${viewId}`), threadId: thread.id, runId, status: 'shown', ...(outside.length ? { untrustedSources: outside } : {}), ...(recordVersion !== undefined ? { recordVersion } : {}) }
     await storage.saveCard(card)
     await logEvent(card, 'proposed', identity)
     config.on?.card?.(card)
@@ -1746,7 +1784,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function submitPick(req: Request, identity: Identity, threadId: string, message: UIMessage,
     part: { id: string; data: { view: string; data: { pick: { kind: string }; rows: Record<string, unknown>[] } } }, values: unknown): Promise<Response> {
     const { storage } = config
-    const spec = config.picks?.[part.data.data.pick.kind]
+    const spec = allowed(config.picks, identity.role)[part.data.data.pick.kind]
+    if (config.picks?.[part.data.data.pick.kind] && !spec) return json(403, { error: 'Your role can’t use this list. Ask an owner.' })
     if (!spec) return json(501, { error: 'This app can’t take this list yet.' })
     // The panel sends the ticked rows' places in the table; the ids are read from the table as it was saved.
     const rows = part.data.data.rows
@@ -1761,7 +1800,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     try { proposal = await spec.handle(picked, ctx) } catch (e) { return json(422, { error: e instanceof Error ? e.message : String(e) }) }
     const runId = (message.metadata as { runId?: string } | undefined)?.runId ?? crypto.randomUUID()
     const recordVersion = await recordVersionOf(proposal, ctx)
-    const card: StoredCard = { ...proposal, id: await stableId(`${threadId}:${part.id}`), threadId, runId, status: 'shown', ...(recordVersion !== undefined ? { recordVersion } : {}) }
+    const outside = untrustedIn(await storage.listMessages(threadId))
+    const card: StoredCard = { ...proposal, source: `pick:${part.data.data.pick.kind}`, id: await stableId(`${threadId}:${part.id}`), threadId, runId, status: 'shown', ...(outside.length ? { untrustedSources: outside } : {}), ...(recordVersion !== undefined ? { recordVersion } : {}) }
     await storage.saveCard(card)
     await logEvent(card, 'proposed', identity)
     config.on?.card?.(card)
@@ -2147,6 +2187,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     try {
       // An app-applied card reports whether its change can be taken back; nothing else is read from the body.
       const body = (await req.json().catch(() => ({}))) as { reversible?: unknown }
+      const existing = decision === 'skip' ? null : await config.storage.getCard(identity.tenantId, identity.userId, id)
+      const refusal = existing ? await changeRefusal(identity, existing, decision) : null
+      if (refusal) throw new CardError(403, refusal)
       const done = await decide({
         storage: config.storage, appliers: config.cards ?? {}, rules, identity, id, decision, reversible: body.reversible === true,
         ctx: async () => ({ identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)), ...withFile(fileOf(identity)) }),

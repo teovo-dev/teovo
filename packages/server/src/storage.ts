@@ -35,6 +35,11 @@ export interface StoredCard extends Proposal {
    * The panel labels the card so the user checks it before confirming.
    */
   untrustedSources?: string[]
+  /**
+   * What made the card: 'tool:<name>', 'form:<kind>' or 'pick:<kind>'. Confirm and Undo check, at that moment, that
+   * the person's role may still use it and that it is not switched off.
+   */
+  source?: string
   /** Only in the answer to a confirm, never stored: what applying it said, e.g. "Sale #12 saved". */
   note?: string
   /** Only in the answer to a confirm, never stored: where to see the result, e.g. { label: 'Open', to: '/sales/12' }. */

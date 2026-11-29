@@ -16,6 +16,7 @@ const card = (r: any): StoredCard => {
   if (r.undone_at) c.undoneAt = iso(r.undone_at)
   if (r.record_version) c.recordVersion = r.record_version
   if (r.untrusted_sources) c.untrustedSources = r.untrusted_sources
+  if (r.source) c.source = r.source
   if (r.fields) c.fields = r.fields
   if (r.items) c.items = r.items
   if (r.lines) c.lines = r.lines
@@ -130,9 +131,9 @@ export function postgresStorage(query: Query): Storage {
     },
     async saveCard(c: StoredCard) {
       await query(
-        `insert into tv_proposals (id, thread_id, run_id, kind, title, before, after, payload, status, untrusted_sources, fields, items, version, lines, record_version) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        `insert into tv_proposals (id, thread_id, run_id, kind, title, before, after, payload, status, untrusted_sources, fields, items, version, lines, record_version, source) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          on conflict (id) do nothing`,
-        [c.id, c.threadId, c.runId, c.kind, c.title, json(c.before), json(c.after), json(c.payload), c.status, json(c.untrustedSources), json(c.fields), json(c.items), c.version ?? null, json(c.lines), c.recordVersion ?? null])
+        [c.id, c.threadId, c.runId, c.kind, c.title, json(c.before), json(c.after), json(c.payload), c.status, json(c.untrustedSources), json(c.fields), json(c.items), c.version ?? null, json(c.lines), c.recordVersion ?? null, c.source ?? null])
     },
     async getCard(tenantId, userId, id) {
       if (!/^[0-9a-f-]{36}$/i.test(id)) return null
