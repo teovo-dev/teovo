@@ -430,6 +430,34 @@ suite('@teovo/db on Postgres', () => {
     client.release()
   })
 
+  it('long runs: claimNext gives many servers different runs at once (SKIP LOCKED), highest priority first, then oldest', async () => {
+    const { query, client } = await freshSchema()
+    await migrate(query)
+    const s = postgresStorage(query)
+    const t = await s.createThread('shop-1', 'u1')
+    const ids: string[] = []
+    for (const p of [0, 10, 0, 10, 5]) {
+      const id = crypto.randomUUID()
+      ids.push(id)
+      await s.startRun({ id, threadId: t.id, tenantId: 'shop-1', userId: 'u1', status: 'queued' })
+      await s.queue!.enqueue(id, { identity: { tenantId: 'shop-1', userId: 'u1', role: 'staff' }, messageId: 'm', models: ['gemini'], priority: p })
+      await new Promise((r) => setTimeout(r, 5))   // distinct start times
+    }
+    const pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}`, max: 8 })
+    pools.push(pool)
+    const got = await Promise.all(Array.from({ length: 8 }, (_, i) => postgresStorage((text, params) => pool.query(text, params as unknown[])).queue!.claimNext!(`w${i}`, 60_000)))
+    const won = got.filter(Boolean).map((c) => c!.id)
+    expect(won).toHaveLength(5)
+    expect(new Set(won).size).toBe(5)   // nobody got the same run
+    // One server at a time, the order is priority then age.
+    await query(`update tv_runs set status = 'queued', worker = null, lease_until = null`)
+    const order: string[] = []
+    for (let c = await s.queue!.claimNext!('w', 60_000); c; c = await s.queue!.claimNext!('w', 60_000)) order.push(c.id)
+    expect(order).toEqual([ids[1], ids[3], ids[4], ids[0], ids[2]])
+    expect((await s.queue!.state(ids[1]!))!.leaseUntil).toEqual(expect.any(String))
+    client.release()
+  })
+
   it('long runs: of many servers claiming at once exactly one wins; lease, stop, hand-back and the stream log', async () => {
     const { query, client } = await freshSchema()
     await migrate(query)

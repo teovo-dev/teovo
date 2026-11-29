@@ -6,7 +6,7 @@ import { fallbackModel } from './fallback.js'
 import { approveCard, CardError, cardForModel, changeLevel, decide, publicCard, type CardApplier, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
-import type { ClaimedRun, Memory, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
+import type { ClaimedRun, Memory, RunStatus, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
 import { fenceFields, toolsFor, type Action, type Identity, type RecordLink, type Proposal, type TeovoTool, type ToolContext } from './tools.js'
 import { makeUntrusted, untrustedIn, UNTRUSTED_RULE } from './untrusted.js'
 import { auditConfig, type AuditFinding } from './audit.js'
@@ -328,6 +328,16 @@ export interface RunsConfig<DB = unknown> {
   flushMs?: number
   /** This server's name in the run log. Default a random one per process. */
   worker?: string
+  /**
+   * Hand replies to the app's own job queue (pg-boss, BullMQ, Cloud Tasks, Cloudflare Queues…) instead of running them
+   * here or on Teovo's worker: the queue decides when and where each runs (its priorities, concurrency and scaling),
+   * Teovo still runs the reply (lease, resume, Stop, streaming). Called when a reply is queued, and again (`again`)
+   * when the server running it stopped and its lease ran out, so it is carried on in seconds whatever the queue's own
+   * timeout (`teovo.sweep()` on a schedule finds those; anyone streaming the reply does too). The app's job calls
+   * `teovo.runQueued(runId)`. `priority`: 10 for a person waiting, 0 for a reply the app started. With it, `inline`
+   * defaults to false.
+   */
+  enqueue?: (job: { runId: string; priority: number; again: boolean }) => Promise<void> | void
 }
 
 export interface RoleSpec {
@@ -866,8 +876,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * comes back in an object: an async function returning the promise itself would wait for the whole reply.
    */
   async function launch(rc: Omit<ReplyCtx<DB>, 'signal' | 'end'>): Promise<{ done: Promise<void> } | null> {
-    await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId), held: rc.held, ...(rc.ownKey ? { ownKey: true } : {}), queuedAt: new Date().toISOString() })
-    if (config.runs?.inline === false) return null
+    const priority = (rc.message.metadata as { from?: string } | undefined)?.from === 'app' ? 0 : 10
+    await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId), held: rc.held, ...(rc.ownKey ? { ownKey: true } : {}), queuedAt: new Date().toISOString(), priority })
+    if (config.runs?.enqueue) await config.runs.enqueue({ runId: rc.runId, priority, again: false })
+    if (config.runs?.inline === false || (config.runs?.enqueue && config.runs.inline === undefined)) return null
     const claimed = await queue!.claim(rc.runId, worker, leaseMs)
     const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior } = rc
     return claimed ? { done: drive(claimed, { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior }) } : null
@@ -1889,6 +1901,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return new ReadableStream<Chunk>({
       async start(out) {
         let attempt: number | undefined
+        let handedBack: number | undefined
         let seq = -1
         let sent = 0
         const send = (c: Chunk) => { out.enqueue(c); sent++ }
@@ -1920,6 +1933,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               for (const e of await q.events(runId, attempt, seq)) { for (const c of e.chunks as Chunk[]) send(c); seq = e.seq }
             }
             if (ENDED.has(st.status)) break
+            // Its server stopped (the lease ran out): with the app's queue, hand it back now, once per try.
+            if (st.status === 'running' && st.leaseUntil && Date.parse(st.leaseUntil) < Date.now() && handedBack !== st.attempts) {
+              handedBack = st.attempts
+              await handBack(runId)
+            }
             await sleep(pollMs)
           }
           if (!cancelled) out.close()
@@ -1931,9 +1949,27 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     })
   }
 
+  /** A reply whose server stopped, handed back to the app's queue (runs.enqueue) so it is carried on. */
+  async function handBack(runId: string): Promise<boolean> {
+    if (!config.runs?.enqueue) return false
+    const st = await queue!.state(runId)
+    await Promise.resolve(config.runs.enqueue({ runId, priority: st?.job?.priority ?? 0, again: true }))
+      .catch((e) => config.on?.error?.(e, { identity: st?.job?.identity ?? { tenantId: '', userId: '', role: '' }, threadId: st?.threadId ?? '' }))
+    return true
+  }
+
   /** Take waiting runs (queued, or left by a server that stopped) and run them here. */
   async function claimWaiting(room: number, onRun: (p: Promise<void>) => void): Promise<number> {
     let n = 0
+    if (queue!.claimNext) {
+      for (let i = 0; i < room; i++) {
+        const c = await queue!.claimNext(worker, leaseMs)
+        if (!c) break
+        n++
+        onRun(drive(c))
+      }
+      return n
+    }
     for (const id of await queue!.waiting(room)) {
       const c = await queue!.claim(id, worker, leaseMs)
       if (c) { n++; onRun(drive(c)) }
@@ -2805,6 +2841,42 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const f = config.files
       if (!f?.keepDays || !f.store.removeOlderThan) return 0
       return f.store.removeOlderThan(new Date(now.getTime() - f.keepDays * 86_400_000))
+    },
+    /**
+     * Long runs on the app's own queue (runs.enqueue): run this reply here, from the app's job. Claims it (a reply
+     * already finished, or held by a live server, is left alone: 'skipped'), runs it to the end or carries it on from
+     * its last step, and resolves with how it ended. `signal`: the job is being cancelled (the worker shutting down):
+     * the reply is handed back unfinished so another job carries it on.
+     */
+    async runQueued(runId: string, opts: { signal?: AbortSignal } = {}): Promise<{ status: RunStatus | 'skipped' }> {
+      if (!queue) throw new Error('runQueued needs createAssistant({ runs })')
+      if (!/^[0-9a-f-]{36}$/i.test(runId)) return { status: 'skipped' }
+      const c = await queue.claim(runId, worker, leaseMs)
+      if (!c) return { status: 'skipped' }
+      const cancel = async () => {
+        const l = locals.get(runId)
+        if (!l) return
+        l.lost = true
+        l.ctrl.abort()
+        await queue.release(runId, worker).catch(() => {})
+      }
+      opts.signal?.addEventListener('abort', () => { void cancel() }, { once: true })
+      await drive(c)
+      const st = await queue.state(runId)
+      return { status: st?.status ?? 'failed' }
+    },
+    /**
+     * Long runs on the app's own queue: hand back replies whose server stopped (lease ran out) so they are carried on.
+     * Call it on a schedule, e.g. every 30 seconds from the queue's cron. Returns how many were handed back.
+     */
+    async sweep(opts: { max?: number } = {}): Promise<number> {
+      if (!queue || !config.runs?.enqueue) return 0
+      let n = 0
+      for (const id of await queue.waiting(opts.max ?? 50)) {
+        const st = await queue.state(id)
+        if (st?.status === 'running' && (await handBack(id))) n++
+      }
+      return n
     },
     /**
      * Long runs: take waiting replies (queued ones, and ones a stopped or crashed server left) and run them here;

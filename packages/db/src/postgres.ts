@@ -62,7 +62,7 @@ export const auditRow = (e: AuditEntry): Record<string, unknown> => ({
 const AUDIT_COLUMNS = ['tenant_id', 'seq', 'at', 'actor_id', 'actor_kind', 'actor_role', 'action', 'target_type', 'target_id', 'thread_id', 'run_id', 'summary', 'details', 'request', 'content_hash', 'prev_hash', 'hash']
 
 export const claimed = (r: any): ClaimedRun => ({ id: r.id, threadId: r.thread_id, tenantId: r.tenant_id, userId: r.user_id, attempts: r.attempts, job: r.job, stopRequested: Boolean(r.stop_requested_at) })
-export const runState = (r: any): RunState => ({ id: r.id, threadId: r.thread_id, tenantId: r.tenant_id, userId: r.user_id, status: r.status, attempts: r.attempts, ...(r.job ? { job: r.job } : {}) })
+export const runState = (r: any): RunState => ({ id: r.id, threadId: r.thread_id, tenantId: r.tenant_id, userId: r.user_id, status: r.status, attempts: r.attempts, ...(r.job ? { job: r.job } : {}), ...(r.status === 'running' && r.lease_until ? { leaseUntil: new Date(r.lease_until).toISOString() } : {}) })
 
 const thread = (r: any): Thread => ({
   id: r.id, tenantId: r.tenant_id, userId: r.user_id, title: r.title, createdAt: new Date(r.created_at).toISOString(),
@@ -394,6 +394,15 @@ export function postgresStorage(query: Query): Storage {
            where id = $1 and job is not null and (status = 'queued' or (status = 'running' and lease_until < now())) returning *`, [id, worker, leaseMs])
         return r.rows[0] ? claimed(r.rows[0]) : null
       },
+      async claimNext(worker, leaseMs) {
+        // SKIP LOCKED: many servers claiming at once each get a different run, none waits on another's row.
+        const r = await query(
+          `update tv_runs set status = 'running', worker = $1, lease_until = now() + $2 * interval '1 millisecond', attempts = attempts + 1
+           where id = (select id from tv_runs where job is not null and status in ('queued', 'running') and (status = 'queued' or lease_until < now())
+             order by coalesce((job->>'priority')::int, 0) desc, started_at limit 1 for update skip locked)
+           returning *`, [worker, leaseMs])
+        return r.rows[0] ? claimed(r.rows[0]) : null
+      },
       async renew(id, worker, leaseMs) {
         const r = await query(`update tv_runs set lease_until = now() + $3 * interval '1 millisecond' where id = $1 and worker = $2 and status = 'running' returning stop_requested_at`, [id, worker, leaseMs])
         return r.rows[0] ? { stop: Boolean(r.rows[0].stop_requested_at) } : null
@@ -411,7 +420,7 @@ export function postgresStorage(query: Query): Storage {
       },
       async state(id) {
         if (!/^[0-9a-f-]{36}$/i.test(id)) return null
-        const r = await query('select id, thread_id, tenant_id, user_id, status, attempts, job from tv_runs where id = $1', [id])
+        const r = await query('select id, thread_id, tenant_id, user_id, status, attempts, job, lease_until from tv_runs where id = $1', [id])
         return r.rows[0] ? runState(r.rows[0]) : null
       },
       async active(threadId) {
