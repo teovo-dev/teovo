@@ -15,8 +15,16 @@ export interface CardApplier<P = any, DB = any> {
   current?: (payload: P, ctx: ToolContext<DB>) => unknown
   /** Make the change, as this user. Throw an Error with a sentence for the user to refuse it. */
   apply: (payload: P, ctx: ToolContext<DB>) => Promise<ApplyResult | void> | ApplyResult | void
-  /** Take the change back, given what apply returned as `undo`. Without it the card can't be undone. */
+  /** Take the change back, given what apply returned as `undo`. Without it (or `restore`) the card can't be undone. */
   undo?: (undo: unknown, payload: P, ctx: ToolContext<DB>) => Promise<void> | void
+  /**
+   * Instead of writing `undo`: save a version of what the card changes, just before it is applied. Return a version id
+   * when the app keeps versions (a document's history), or the record itself when it is small. Stored with the card,
+   * never sent to the browser. Throw an Error with a sentence to refuse the change. Needs `restore`.
+   */
+  snapshot?: (payload: P, ctx: ToolContext<DB>) => unknown
+  /** Undo by putting back what `snapshot` saved. Used when apply returned no `undo` of its own. */
+  restore?: (saved: unknown, payload: P, ctx: ToolContext<DB>) => Promise<void> | void
   /**
    * 'low': a small change that is easy to take back (a status, a note, a tag) is applied as soon as the card is made,
    * without Confirm; the card shows it done, with Undo for `undoMs`. It still waits for Confirm when this applier has
@@ -83,6 +91,10 @@ export interface CardRules {
   undoMs: number
 }
 
+/** Marks a card's undo data as a version saved by `snapshot`, to be put back with `restore`. */
+const SAVED = '__teovoSaved'
+const isSaved = (u: unknown): boolean => !!u && typeof u === 'object' && SAVED in u
+
 export class CardError extends Error {
   constructor(readonly status: number, message: string) { super(message) }
 }
@@ -141,10 +153,18 @@ export async function decide<DB>(opts: {
         throw new CardError(409, changed.length ? `This changed since the card was prepared (${changed.join(', ')}). Ask again for a fresh card.` : CHANGED_BEFORE_CONFIRM)
       }
     }
+    // A version saved before the change, for an applier that undoes by restoring it.
+    let version: { saved: unknown } | undefined
+    if (applier.snapshot && applier.restore) {
+      try { version = { saved: (await applier.snapshot(card.payload, ctx)) ?? null } } catch (e) { throw new CardError(422, e instanceof Error ? e.message : String(e)) }
+    }
     const claimed = await claim(['shown'], { status: 'confirmed', decidedBy: identity.userId, decidedAt: now.toISOString() })
     try {
-      const out = await applier.apply(card.payload, ctx)
-      const reversible = Boolean(applier.undo)
+      const own = await applier.apply(card.payload, ctx)
+      // apply's own undo wins; otherwise Undo restores the saved version.
+      const out = own?.undo === undefined && version ? { ...own, undo: { [SAVED]: version.saved } } : own
+      // Undoable when there is an undo to run it, or a saved version to put back.
+      const reversible = Boolean(applier.undo || version)
       // What applying left, so Undo can tell whether anything changed it since. If it can't be read, Undo isn't checked.
       const recordVersion = applier.current && reversible ? await readCurrent(applier, card.payload, ctx).then(fingerprint, () => undefined) : undefined
       const saved = (await storage.updateCard(id, ['confirmed'], { reversible, undo: out?.undo ?? null, recordVersion })) ?? claimed
@@ -158,7 +178,8 @@ export async function decide<DB>(opts: {
 
   // undo
   if (card.status !== 'confirmed') throw new CardError(409, 'Only a confirmed change can be undone.')
-  if (!applier?.undo || !card.reversible) throw new CardError(409, 'This change can’t be undone here.')
+  const restoring = isSaved(card.undo) && applier?.restore
+  if ((!applier?.undo && !restoring) || !card.reversible) throw new CardError(409, 'This change can’t be undone here.')
   if (card.decidedBy !== identity.userId) throw new CardError(403, 'Only the person who confirmed this can undo it.')
   if (now.getTime() - new Date(card.decidedAt!).getTime() > rules.undoMs) throw new CardError(410, 'It’s too late to undo this here.')
   const ctx = await opts.ctx()
@@ -167,7 +188,8 @@ export async function decide<DB>(opts: {
   }
   const claimed = await claim(['confirmed'], { status: 'undone', undoneAt: now.toISOString() })
   try {
-    await applier.undo(card.undo, card.payload, ctx)
+    if (restoring) await applier!.restore!((card.undo as Record<string, unknown>)[SAVED], card.payload, ctx)
+    else await applier!.undo!(card.undo, card.payload, ctx)
     return claimed
   } catch (e) {
     await storage.updateCard(id, ['undone'], { status: 'confirmed', undoneAt: undefined })
