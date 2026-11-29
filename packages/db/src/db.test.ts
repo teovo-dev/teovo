@@ -143,6 +143,23 @@ suite('@teovo/db on Postgres', () => {
     client.release()
   })
 
+  it('keeps what made a card, and finds cards waiting for approval across the tenant, newest first', async () => {
+    const { query, client } = await freshSchema()
+    await migrate(query, { features: { proposals: true } })
+    const s = postgresStorage(query)
+    const t = await s.createThread('shop-1', 'u1')
+    const other = await s.createThread('shop-2', 'u9')
+    const ids = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()]
+    for (const [i, id] of ids.entries()) await s.saveCard({ id, threadId: i === 2 ? other.id : t.id, runId: crypto.randomUUID(), kind: 'refund', title: `Refund ${i}`, payload: { i }, status: 'shown', source: 'tool:refund' })
+    expect((await s.getTenantCard!('shop-1', ids[0]!))?.source).toBe('tool:refund')
+    expect(await s.getTenantCard!('shop-2', ids[0]!)).toBeNull()
+    await s.updateCard(ids[0]!, ['shown'], { status: 'waiting_for_approval', decidedBy: 'u1', decidedAt: '2026-11-29T10:00:00.000Z' })
+    await s.updateCard(ids[1]!, ['shown'], { status: 'waiting_for_approval', decidedBy: 'u1', decidedAt: '2026-11-29T11:00:00.000Z' })
+    await s.updateCard(ids[2]!, ['shown'], { status: 'waiting_for_approval', decidedBy: 'u9', decidedAt: '2026-11-29T12:00:00.000Z' })
+    expect((await s.listWaitingCards!('shop-1', 10)).map((c) => [c.title, c.requestedBy])).toEqual([['Refund 1', 'u1'], ['Refund 0', 'u1']])
+    client.release()
+  })
+
   it('lists threads by latest activity, keeps titles, and archives only for the owner', async () => {
     const { query, client } = await freshSchema()
     await migrate(query)

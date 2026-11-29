@@ -33,6 +33,11 @@ model, with its threats and tests, is `docs/security.md`. Don't loosen one to ma
   customer text in it with `ctx.untrusted` instead. Start replies from webhooks with `teovo.start({ …, untrusted: 'WhatsApp message' })`.
 - **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi'] }` to keep it out of the model's input and the run log.
 - **Read tools don't write.** A `read` tool never changes data.
+- **Rules on the change, and a second person.** Put limits that depend on the change itself in the applier's `allow`
+  (`(p, ctx) => p.amount <= 500 || 'Refunds over ₹500 need an owner.'`). Add `approval: { roles: ['owner'] }` to send
+  refused changes to an approver instead (or `always: true` for four eyes). Approvers use `<Approvals />`. Nobody
+  approves their own request; the change runs as the approver. Split admin powers with `powers` (settings, modelKey,
+  runs, audit, dashboard, wipe) when they shouldn't all go to the same roles.
 - **Roles hold at Confirm, not just when a card is made.** Confirm and Undo check the role against what made the card
   (its tool, or a form or tick list's `roles`), the applier's `roles`, and, when the applier names none, the propose
   tool of the same name. They are refused if the assistant, the tenant or that tool was switched off since, or the

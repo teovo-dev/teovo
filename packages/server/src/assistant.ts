@@ -3,7 +3,7 @@ import { convertToModelMessages, createUIMessageStream, createUIMessageStreamRes
 import { CHECK_FAILED, firstProblem, refusedNote, type DoneCheck } from './checks.js'
 import { runTrace } from './trace.js'
 import { fallbackModel } from './fallback.js'
-import { CardError, cardForModel, decide, publicCard, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
+import { approveCard, CardError, cardForModel, decide, publicCard, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
 import type { ClaimedRun, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
@@ -188,6 +188,13 @@ export interface AssistantConfig<DB = unknown> {
   redact?: RedactOptions
   /** Roles that may read and change their tenant's settings (GET/PUT …/settings). Default ['owner', 'admin']. */
   settingsRoles?: readonly string[]
+  /**
+   * Who holds each admin power, when they shouldn't all go together. Each one left out falls back to settingsRoles.
+   * settings: the tenant's assistant settings. modelKey: the team's own model key. runs: read everyone's questions and
+   * replies, stop anyone's reply. audit: the audit trail and the miss log. dashboard: usage. wipe: delete other people's
+   * conversations. E.g. `{ audit: ['owner', 'auditor'], runs: ['owner'], wipe: ['owner'] }`.
+   */
+  powers?: Partial<Record<AdminPower, readonly string[]>>
   /**
    * Words and names the message box completes as people type, without asking the model: customers, products,
    * phrases. Called when the panel opens (GET …/completions); up to 500 are used.
@@ -427,6 +434,9 @@ async function readJson(req: Request, max = 1024 * 1024): Promise<unknown> {
 function decoded(s: string): string | null {
   try { return decodeURIComponent(s) } catch { return null }
 }
+
+/** The admin powers `powers` can give to different roles. */
+export type AdminPower = 'settings' | 'modelKey' | 'runs' | 'audit' | 'dashboard' | 'wipe'
 
 export class IdentifyError extends Error {
   constructor(readonly status: number, message: string) { super(message); this.name = 'IdentifyError' }
@@ -1013,7 +1023,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                   // A low-risk change is applied now, with Undo on the card, when it is safe to (see CardApplier.risk).
                   const applier = config.cards?.[card.kind]
                   let applied: StoredCard | undefined
-                  if (applier && !('inApp' in applier) && applier.risk === 'low' && applier.undo && !card.untrustedSources?.length &&
+                  if (applier && !('inApp' in applier) && applier.risk === 'low' && applier.undo && !applier.approval && !card.untrustedSources?.length &&
                     (!applier.roles || applier.roles.includes(identity!.role)) && (message.metadata as { from?: string } | undefined)?.from !== 'app') {
                     try {
                       applied = await decide({ storage, appliers: config.cards!, rules, identity: identity!, id: card.id, decision: 'confirm', ctx: async () => ctx })
@@ -1658,7 +1668,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       if (!active) return json(404, { error: 'That reply is not running.' })
       runId = active
     }
-    if (!(await queue.requestStop(identity.tenantId, runId, isAdmin(identity) ? undefined : identity.userId))) return json(404, { error: 'That reply is not running.' })
+    if (!(await queue.requestStop(identity.tenantId, runId, isAdmin(identity, 'runs') ? undefined : identity.userId))) return json(404, { error: 'That reply is not running.' })
     locals.get(runId)?.ctrl.abort()   // here already: no need to wait for the heartbeat
     // Stopped while still queued (never taken by a server, so ended at once): no server will settle its spend hold.
     const after = config.spend ? await queue.state(runId) : null
@@ -1765,7 +1775,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function tenantSettings(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return denied(identity, 'settings', req)
+    if (!isAdmin(identity, 'settings')) return denied(identity, 'settings', req)
     const tools = config.tools.map((t) => ({ name: t.name, description: t.description, kind: t.kind }))
     if (req.method === 'PUT') {
       let body: unknown
@@ -1940,11 +1950,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     } })
   }
 
-  async function logEvent(c: StoredCard, event: CardEventKind, who: Identity, opts: { req?: Request; action?: AuditInput['action']; reason?: string } = {}) {
-    await config.storage.addCardEvent({ cardId: c.id, threadId: c.threadId, tenantId: who.tenantId, userId: who.userId, kind: c.kind, title: c.title, event })
+  async function logEvent(c: StoredCard, event: CardEventKind | null, who: Identity, opts: { req?: Request; action?: AuditInput['action']; reason?: string } = {}) {
+    if (event) await config.storage.addCardEvent({ cardId: c.id, threadId: c.threadId, tenantId: who.tenantId, userId: who.userId, kind: c.kind, title: c.title, event })
       .catch((e) => config.on?.error?.(e, { identity: who, threadId: c.threadId }))
     await record({
-      tenantId: who.tenantId, actor: actorOf(who), action: opts.action ?? `card.${event}`, target: { type: 'card', id: c.id },
+      tenantId: who.tenantId, actor: actorOf(who), action: opts.action ?? (`card.${event ?? 'proposed'}` as AuditInput['action']), target: { type: 'card', id: c.id },
       threadId: c.threadId, ...(c.runId ? { runId: c.runId } : {}), summary: c.title,
       details: redact({
         kind: c.kind, status: c.status, before: c.before, after: c.after, payload: c.payload,
@@ -1984,7 +1994,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function runsRoute(req: Request, id?: string, trace = false): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return denied(identity, 'runs', req)
+    if (!isAdmin(identity, 'runs')) return denied(identity, 'runs', req)
     const { storage } = config
     if (!storage.listRuns || !storage.getRun) return json(501, { error: 'This storage does not keep a run log to browse.' })
     if (!id) {
@@ -2017,7 +2027,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return json(200, { run: { ...run, ...(question ? { question } : {}), ...(at >= 0 && words(messages[at]) ? { reply: words(messages[at]) } : {}) } })
   }
 
-  const isAdmin = (i: Identity) => (config.settingsRoles ?? ['owner', 'admin']).includes(i.role)
+  /** Whether this person holds an admin power: `powers[power]` when the app set it, else settingsRoles. */
+  const isAdmin = (i: Identity, power: AdminPower) => (config.powers?.[power] ?? config.settingsRoles ?? ['owner', 'admin']).includes(i.role)
 
   /**
    * GET/PUT/DELETE …/settings/model-key: the tenant's own model key (admins). GET answers which provider and the last 4
@@ -2026,7 +2037,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function modelKeyRoute(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return denied(identity, 'settings/model-key', req)
+    if (!isAdmin(identity, 'modelKey')) return denied(identity, 'settings/model-key', req)
     const keys = config.tenantKeys
     if (!keys) return json(404, { error: 'This app doesn’t take a team’s own model key.' })
     const providers = Object.entries(keys.providers).map(([id, p]) => ({ id, label: p.label ?? id }))
@@ -2064,7 +2075,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function dashboardRoute(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return denied(identity, 'dashboard', req)
+    if (!isAdmin(identity, 'dashboard')) return denied(identity, 'dashboard', req)
     if (!config.storage.dashboardRows) return json(501, { error: 'This storage keeps no history for a dashboard.' })
     const days = Math.min(90, Math.max(1, Math.floor(Number(new URL(req.url).searchParams.get('days')) || 30)))
     const now = new Date()
@@ -2081,7 +2092,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function adminList(req: Request, what: 'audit' | 'misses'): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return denied(identity, 'audit', req)
+    if (!isAdmin(identity, 'audit')) return denied(identity, 'audit', req)
     const q = new URL(req.url).searchParams
     const limit = Math.min(200, Math.max(1, Number(q.get('limit')) || 50))
     const before = q.get('before') && !Number.isNaN(Date.parse(q.get('before')!)) ? new Date(q.get('before')!).toISOString() : undefined
@@ -2098,7 +2109,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function verifyRoute(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!isAdmin(identity)) return denied(identity, 'audit/verify', req)
+    if (!isAdmin(identity, 'audit')) return denied(identity, 'audit/verify', req)
     if (!trailStore) return json(501, { error: 'This storage keeps no audit trail.' })
     return json(200, { check: await verifyTrail(trailStore, identity.tenantId) })
   }
@@ -2264,7 +2275,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     let body: { scope?: unknown; userId?: unknown }
     try { body = (await readJson(req)) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
     if (body.scope === 'me') return json(200, await wipe(identity.tenantId, identity.userId, identity, req))
-    if (!isAdmin(identity)) return denied(identity, 'wipe', req)
+    if (!isAdmin(identity, 'wipe')) return denied(identity, 'wipe', req)
     if (body.scope === 'user' && typeof body.userId === 'string' && body.userId) return json(200, await wipe(identity.tenantId, body.userId, identity, req))
     if (body.scope === 'tenant') return json(200, await wipe(identity.tenantId, undefined, identity, req))
     return json(400, { error: 'Send scope "me", "user" with a userId, or "tenant".' })
@@ -2277,6 +2288,44 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return async (id) => {
       const f = await files.store.get(identity.tenantId, id)
       return f && f.userId === identity.userId ? f : null
+    }
+  }
+
+  /** GET …/approvals: changes waiting for someone this person's role lets approve (never their own requests). */
+  async function approvalsRoute(req: Request): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!config.storage.listWaitingCards) return json(200, { approvals: [] })
+    const kinds = new Set(Object.entries(config.cards ?? {}).filter(([, h]) => !('inApp' in h) && h.approval?.roles.includes(identity.role)).map(([k]) => k))
+    const waiting = kinds.size ? await config.storage.listWaitingCards(identity.tenantId, 100) : []
+    return json(200, { approvals: waiting.filter((c) => kinds.has(c.kind) && c.requestedBy !== identity.userId).map((c) => ({ ...publicCard(c), requestedBy: c.requestedBy })) })
+  }
+
+  /** POST …/cards/:id/approve or /reject: an approver decides a change someone else asked for. */
+  async function approvalRoute(req: Request, id: string, decision: 'approve' | 'reject'): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    const existing = config.storage.getTenantCard ? await config.storage.getTenantCard(identity.tenantId, id) : null
+    try {
+      if (existing && decision === 'approve') {
+        const { settings, switches } = await settingsOf(identity.tenantId)
+        const [type, name] = existing.source?.split(':') ?? []
+        if (switches?.enabled === false || settings.enabled === false) throw new CardError(403, 'The assistant is switched off here, so nothing was changed.')
+        if (type === 'tool' && name && settings.toolsOff?.includes(name)) throw new CardError(403, 'This kind of change is switched off for now, so nothing was changed.')
+      }
+      const done = await approveCard({
+        storage: config.storage, appliers: config.cards ?? {}, identity, id, decision,
+        ctx: async () => ({ identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)) }),
+      })
+      await logEvent(done, decision === 'approve' ? 'confirmed' : 'skipped', identity, { req, action: decision === 'approve' ? 'card.approved' : 'card.rejected' })
+      config.on?.decision?.(done, decision === 'approve' ? 'confirm' : 'skip', identity)
+      return json(200, { card: publicCard(done) })
+    } catch (e) {
+      if (e instanceof CardError) {
+        if (existing) await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'card.refused', target: { type: 'card', id }, threadId: existing.threadId, summary: existing.title, details: { decision, status: e.status, reason: e.message } }, req)
+        return json(e.status, { error: e.message })
+      }
+      throw e
     }
   }
 
@@ -2293,7 +2342,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         storage: config.storage, appliers: config.cards ?? {}, rules, identity, id, decision, reversible: body.reversible === true,
         ctx: async () => ({ identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)), ...withFile(fileOf(identity)) }),
       })
-      await logEvent(done, ({ confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const)[decision], identity, { req })
+      if (done.status === 'waiting_for_approval') await logEvent(done, null, identity, { req, action: 'card.approval_requested' })
+      else await logEvent(done, ({ confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const)[decision], identity, { req })
       config.on?.decision?.(done, decision, identity)
       return json(200, { card: publicCard(done) })
     } catch (e) {
@@ -2482,6 +2532,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if (req.method === 'GET' && path.endsWith('/misses')) return adminList(req, 'misses')
         if (req.method === 'GET' && path.endsWith('/dashboard')) return dashboardRoute(req)
         if (req.method === 'POST' && path.endsWith('/wipe')) return wipeRoute(req)
+        const ap = /\/cards\/([0-9a-f-]{36})\/(approve|reject)$/i.exec(path)
+        if (req.method === 'POST' && ap) return approvalRoute(req, ap[1]!.toLowerCase(), ap[2]!.toLowerCase() as 'approve' | 'reject')
+        if (req.method === 'GET' && path.endsWith('/approvals')) return approvalsRoute(req)
         const m = /\/cards\/([0-9a-f-]{36})\/(confirm|skip|undo)$/i.exec(path)
         if (req.method === 'POST' && m) return card(req, m[1]!.toLowerCase(), m[2]!.toLowerCase() as Decision)
         return json(404, { error: 'Not found.' })

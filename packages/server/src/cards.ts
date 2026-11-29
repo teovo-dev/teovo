@@ -34,6 +34,18 @@ export interface CardApplier<P = any, DB = any> {
    * waits for Confirm.
    */
   risk?: 'low'
+  /**
+   * A rule on the change itself, checked at Confirm with the confirming person's context: return true to allow it,
+   * or a sentence saying why not, e.g. `(p, ctx) => p.amount <= 500 || ctx.identity.role === 'owner' || 'Refunds over
+   * ₹500 need an owner.'`. With `approval`, a change the rule refuses goes to an approver instead of being refused.
+   */
+  allow?: (payload: P, ctx: ToolContext<DB>) => true | string | Promise<true | string>
+  /**
+   * A second person approves before the change is made. `roles`: who may approve (never the person who asked).
+   * `always`: every change of this kind needs it (four eyes); otherwise only those `allow` refuses. `ttlMs`: how long
+   * a request waits. Default 3 days. The change is applied as the approver, so their permissions hold.
+   */
+  approval?: { roles: readonly string[]; always?: boolean; ttlMs?: number }
   /** The payload version this applier expects (the tool's version). Default 1. */
   version?: number
   /** Bring an older card's payload up to `version`. Without it, a card from another version is refused, not guessed at. */
@@ -148,12 +160,36 @@ export async function decide<DB>(opts: {
       card.payload = applier.migrate(card.payload, card.version ?? 1)
     }
     const ctx = await opts.ctx()
+    // A rule on the change itself, and a second person when it says so (or always, for four-eyes changes).
+    const verdict = applier.allow ? await applier.allow(card.payload, ctx) : true
+    if (verdict !== true && !applier.approval) throw new CardError(403, typeof verdict === 'string' && verdict ? verdict : 'This change isn’t allowed.')
+    if (applier.approval && (applier.approval.always || verdict !== true)) {
+      return claim(['shown'], { status: 'waiting_for_approval', decidedBy: identity.userId, decidedAt: now.toISOString() })
+    }
+    return applyCard(storage, applier, card, ctx, identity, 'shown')
+  }
+
+  // undo, and nothing else: an unknown decision is refused, never taken as undo.
+  if (decision !== 'undo') throw new CardError(400, 'Send confirm, skip or undo.')
+  return undoCard(storage, applier, card, identity, rules, opts.ctx, now)
+}
+
+/** Check the record hasn't changed, save a version if asked, claim the card and run the app's apply, as `identity`. */
+async function applyCard<DB>(storage: Storage, applier: CardApplier<any, DB>, card: StoredCard, ctx: ToolContext<DB>, identity: Identity, from: 'shown' | 'waiting_for_approval'): Promise<StoredCard> {
+  const id = card.id
+  const now = new Date()
+  const claim = async (patch: Parameters<Storage['updateCard']>[2]) => {
+    const c = await storage.updateCard(id, [from], patch)
+    if (!c) throw new CardError(409, 'This card was already decided.')
+    return c
+  }
+  {
     if (applier.current && (card.recordVersion !== undefined || card.before)) {
       const cur = await readCurrent(applier, card.payload, ctx)
       // Fields the card showed that differ now, named in the sentence when there are any.
       const changed = card.before ? Object.keys(card.before).filter((k) => fingerprint(((cur ?? {}) as Record<string, unknown>)[k]) !== fingerprint(card.before![k])) : []
       if (changed.length || (card.recordVersion !== undefined && fingerprint(cur) !== card.recordVersion)) {
-        await storage.updateCard(id, ['shown'], { status: 'expired' })
+        await storage.updateCard(id, [from], { status: 'expired' })
         throw new CardError(409, changed.length ? `This changed since the card was prepared (${changed.join(', ')}). Ask again for a fresh card.` : CHANGED_BEFORE_CONFIRM)
       }
     }
@@ -162,7 +198,7 @@ export async function decide<DB>(opts: {
     if (applier.snapshot && applier.restore) {
       try { version = { saved: (await applier.snapshot(card.payload, ctx)) ?? null } } catch (e) { throw new CardError(422, e instanceof Error ? e.message : String(e)) }
     }
-    const claimed = await claim(['shown'], { status: 'confirmed', decidedBy: identity.userId, decidedAt: now.toISOString() })
+    const claimed = await claim({ status: 'confirmed', decidedBy: identity.userId, decidedAt: now.toISOString() })
     try {
       const own = await applier.apply(card.payload, ctx)
       // apply's own undo wins; otherwise Undo restores the saved version.
@@ -177,20 +213,27 @@ export async function decide<DB>(opts: {
       return { ...saved, ...(out?.note ? { note: out.note } : {}), ...(link ? { link } : {}) }
     } catch (e) {
       // Nothing was applied: put the card back so the user can try again or skip it.
-      await storage.updateCard(id, ['confirmed'], { status: 'shown', decidedBy: undefined, decidedAt: undefined })
+      await storage.updateCard(id, ['confirmed'], from === 'shown' ? { status: 'shown', decidedBy: undefined, decidedAt: undefined } : { status: from, decidedBy: card.decidedBy, decidedAt: card.decidedAt })
       throw new CardError(422, e instanceof Error ? e.message : String(e))
     }
   }
+}
 
-  // undo, and nothing else: an unknown decision is refused, never taken as undo.
-  if (decision !== 'undo') throw new CardError(400, 'Send confirm, skip or undo.')
+async function undoCard<DB>(storage: Storage, applier: CardApplier<any, DB> | undefined, card: StoredCard, identity: Identity, rules: CardRules, ctxOf: () => Promise<ToolContext<DB>>, now: Date): Promise<StoredCard> {
+  const id = card.id
+  const claim = async (from: CardStatus[], patch: Parameters<Storage['updateCard']>[2]) => {
+    const c = await storage.updateCard(id, from, patch)
+    if (!c) throw new CardError(409, 'This card was already decided.')
+    return c
+  }
+  const opts = { ctx: ctxOf }
   if (card.status !== 'confirmed') throw new CardError(409, 'Only a confirmed change can be undone.')
   const restoring = isSaved(card.undo) && applier?.restore
   if ((!applier?.undo && !restoring) || !card.reversible) throw new CardError(409, 'This change can’t be undone here.')
   if (card.decidedBy !== identity.userId) throw new CardError(403, 'Only the person who confirmed this can undo it.')
   if (now.getTime() - new Date(card.decidedAt!).getTime() > rules.undoMs) throw new CardError(410, 'It’s too late to undo this here.')
   const ctx = await opts.ctx()
-  if (applier.current && card.recordVersion !== undefined && fingerprint(await readCurrent(applier, card.payload, ctx)) !== card.recordVersion) {
+  if (applier?.current && card.recordVersion !== undefined && fingerprint(await readCurrent(applier, card.payload, ctx)) !== card.recordVersion) {
     throw new CardError(409, CHANGED_AFTER_CONFIRM)
   }
   const claimed = await claim(['confirmed'], { status: 'undone', undoneAt: now.toISOString() })
@@ -202,6 +245,44 @@ export async function decide<DB>(opts: {
     await storage.updateCard(id, ['undone'], { status: 'confirmed', undoneAt: undefined })
     throw new CardError(422, e instanceof Error ? e.message : String(e))
   }
+}
+
+const APPROVAL_TTL = 3 * 86_400_000
+
+/**
+ * An approver decides a change someone else asked for (status waiting_for_approval). Approve applies it as the
+ * approver (their database client), after the stale-record check; `allow` isn't asked again, since approving is what
+ * lets a change past it. Reject sets it aside. Never by the person who asked.
+ */
+export async function approveCard<DB>(opts: {
+  storage: Storage; appliers: Record<string, CardHandler<DB>>; identity: Identity; id: string; decision: 'approve' | 'reject'
+  ctx: () => Promise<ToolContext<DB>>
+}): Promise<StoredCard> {
+  const { storage, identity, id, decision } = opts
+  if (!storage.getTenantCard) throw new CardError(501, 'This storage can’t look up cards for approval.')
+  const card = await storage.getTenantCard(identity.tenantId, id)
+  const handler = card ? opts.appliers[card.kind] : undefined
+  const applier = handler && !isApp(handler) ? handler : undefined
+  if (!card || !applier?.approval) throw new CardError(404, 'That request was not found.')
+  if (card.status !== 'waiting_for_approval') throw new CardError(409, 'This request was already decided.')
+  if (!applier.approval.roles.includes(identity.role)) throw new CardError(403, 'Your role can’t approve this.')
+  if (card.decidedBy === identity.userId) throw new CardError(403, 'You asked for this change, so someone else has to approve it.')
+  const now = new Date()
+  if (card.decidedAt && now.getTime() - new Date(card.decidedAt).getTime() > (applier.approval.ttlMs ?? APPROVAL_TTL)) {
+    await storage.updateCard(id, ['waiting_for_approval'], { status: 'expired' })
+    throw new CardError(410, 'This request waited too long. Ask for a fresh card.')
+  }
+  if (decision === 'reject') {
+    const c = await storage.updateCard(id, ['waiting_for_approval'], { status: 'skipped', decidedBy: identity.userId, decidedAt: now.toISOString() })
+    if (!c) throw new CardError(409, 'This request was already decided.')
+    return c
+  }
+  if ((card.version ?? 1) !== (applier.version ?? 1)) {
+    if (!applier.migrate) { await storage.updateCard(id, ['waiting_for_approval'], { status: 'expired' }); throw new CardError(409, OLD_CARD) }
+    card.payload = applier.migrate(card.payload, card.version ?? 1)
+  }
+  // Approving is what lets past `allow`: who may is approval.roles. The change still runs as the approver (their db).
+  return applyCard(storage, applier, card, await opts.ctx(), identity, 'waiting_for_approval')
 }
 
 /** The app already applied (or skipped, or undid) it in the browser: check who may, then record it. */

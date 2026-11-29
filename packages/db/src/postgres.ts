@@ -145,6 +145,17 @@ export function postgresStorage(query: Query): Storage {
          on conflict (id) do nothing`,
         [c.id, c.threadId, c.runId, c.kind, c.title, json(c.before), json(c.after), json(c.payload), c.status, json(c.untrustedSources), json(c.fields), json(c.items), c.version ?? null, json(c.lines), c.recordVersion ?? null, c.source ?? null])
     },
+    async getTenantCard(tenantId, id) {
+      if (!/^[0-9a-f-]{36}$/i.test(id)) return null
+      const r = await query(`select p.* from tv_proposals p join tv_threads t on t.id = p.thread_id where p.id = $1 and t.tenant_id = $2`, [id, tenantId])
+      return r.rows[0] ? card(r.rows[0]) : null
+    },
+    async listWaitingCards(tenantId, limit) {
+      const r = await query(
+        `select p.*, coalesce(p.decided_by, t.user_id) as requested_by from tv_proposals p join tv_threads t on t.id = p.thread_id
+         where t.tenant_id = $1 and p.status = 'waiting_for_approval' order by p.decided_at desc nulls last limit $2`, [tenantId, limit])
+      return r.rows.map((x) => ({ ...card(x), requestedBy: x.requested_by as string }))
+    },
     async getCard(tenantId, userId, id) {
       if (!/^[0-9a-f-]{36}$/i.test(id)) return null
       const r = await query(

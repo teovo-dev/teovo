@@ -7,6 +7,7 @@
 /** What happened. Card entries follow a change; the rest are admin and security actions. */
 export type AuditAction =
   | 'card.proposed' | 'card.confirmed' | 'card.applied_at_once' | 'card.skipped' | 'card.undone' | 'card.expired' | 'card.refused'
+  | 'card.approval_requested' | 'card.approved' | 'card.rejected'
   | 'settings.changed' | 'switches.changed' | 'model_key.set' | 'model_key.removed'
   | 'data.wiped' | 'runs.viewed' | 'run.exported' | 'audit.viewed' | 'dashboard.viewed'
   | 'access.denied'

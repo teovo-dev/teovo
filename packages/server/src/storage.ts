@@ -85,6 +85,12 @@ export interface Storage {
   getCard(tenantId: string, userId: string, id: string): Promise<StoredCard | null>
   listCards(threadId: string): Promise<StoredCard[]>
   /**
+   * Approvals: a card anywhere in the tenant (an approver isn't the person whose conversation it is), and the cards
+   * waiting for approval, newest first. Optional; without them changes can't need approval.
+   */
+  getTenantCard?(tenantId: string, id: string): Promise<StoredCard | null>
+  listWaitingCards?(tenantId: string, limit: number): Promise<(StoredCard & { requestedBy: string })[]>
+  /**
    * Change a card only if its status is still one of `from`; returns the updated card, or null if someone
    * (a second tab, a double tap) got there first. This is what makes Confirm safe to press twice.
    */
@@ -368,6 +374,15 @@ export function memoryStorage() {
       const c = cards.get(id)
       const t = c && threads.get(c.threadId)
       return c && t && t.tenantId === tenantId && t.userId === userId ? structuredClone(c) : null
+    },
+    async getTenantCard(tenantId, id) {
+      const c = cards.get(id)
+      return c && threads.get(c.threadId)?.tenantId === tenantId ? structuredClone(c) : null
+    },
+    async listWaitingCards(tenantId, limit) {
+      return [...cards.values()].filter((c) => c.status === 'waiting_for_approval' && threads.get(c.threadId)?.tenantId === tenantId)
+        .sort((a, b) => (b.decidedAt ?? '').localeCompare(a.decidedAt ?? '')).slice(0, limit)
+        .map((c) => ({ ...structuredClone(c), requestedBy: c.decidedBy ?? threads.get(c.threadId)!.userId }))
     },
     async listCards(threadId) { return [...cards.values()].filter((c) => c.threadId === threadId).map((c) => structuredClone(c)) },
     async updateCard(id, from, patch) {

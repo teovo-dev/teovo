@@ -138,6 +138,16 @@ export function supabaseStorage(db: SupabaseLike): Storage {
         items: c.items ?? null, version: c.version ?? null, lines: c.lines ?? null, record_version: c.recordVersion ?? null, source: c.source ?? null,
       }, { onConflict: 'id', ignoreDuplicates: true }))   // the same card saved twice keeps the first (and its decision)
     },
+    async getTenantCard(tenantId, id) {
+      if (!UUID.test(id)) return null
+      const rows = await ok(db.from('tv_proposals').select('*, tv_threads!inner(tenant_id, user_id)').eq('id', id).eq('tv_threads.tenant_id', tenantId).limit(1))
+      return rows[0] ? card(rows[0]) : null
+    },
+    async listWaitingCards(tenantId, limit) {
+      const rows = await ok(db.from('tv_proposals').select('*, tv_threads!inner(tenant_id, user_id)').eq('status', 'waiting_for_approval')
+        .eq('tv_threads.tenant_id', tenantId).order('decided_at', { ascending: false }).limit(limit))
+      return rows.map((x: any) => ({ ...card(x), requestedBy: (x.decided_by ?? x.tv_threads?.user_id) as string }))
+    },
     async getCard(tenantId, userId, id) {
       if (!UUID.test(id)) return null
       const rows = await ok(db.from('tv_proposals').select('*, tv_threads!inner(tenant_id, user_id)')
