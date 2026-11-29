@@ -3,7 +3,7 @@
 // The tables go in the public schema (the one Supabase's API serves); each test uses its own tenant.
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
 import { createClient } from '@supabase/supabase-js'
-import { createAssistant, defineTool, memoryFiles } from '@teovo/server'
+import { appendTrail, createAssistant, defineTool, memoryFiles, verifyTrail } from '@teovo/server'
 import { MockLanguageModelV4 } from 'ai/test'
 import pg from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
@@ -144,10 +144,25 @@ suite('@teovo/db on Supabase (supabaseStorage)', () => {
     const id = crypto.randomUUID()
     await index.put({ id, tenantId: t, userId: 'u1', threadId: th.id, mediaType: 'image/png' })
     expect((await index.list(t, 'u1')).map((f) => f.id)).toEqual([id])
-    expect(await s.wipe(t, 'u1')).toEqual({ threads: 1 })
+    expect(await s.wipe(t, 'u1')).toEqual({ threads: 1, files: 1 })
     expect(await s.listThreads(t, 'u2', 5)).toHaveLength(1)
     expect(await s.listCardEvents(t, { limit: 5 })).toEqual([])
-    expect(await index.list(t, 'u1')).toEqual([])   // owner rows went with the conversation
+    expect(await index.list(t, 'u1')).toEqual([])   // wipe deletes the owner rows (the server removed the files first)
+  })
+
+  it('keeps the audit trail in tv_audit: chained, append-only, erased on a wipe without breaking the chain', async () => {
+    const s = supabaseStorage(service()) as Required<ReturnType<typeof supabaseStorage>>
+    const t = tenant()
+    const details = { z: [1, { b: 'ü 🙂', a: null }], a: 0.30000000000000004 }
+    const first = await appendTrail(s, { tenantId: t, actor: { userId: 'u1', role: 'owner', kind: 'user' }, action: 'card.confirmed', target: { type: 'card', id: 'c' }, summary: 'Paid', details, request: { ip: '1.2.3.4' } })
+    await appendTrail(s, { tenantId: t, actor: { userId: 'app', kind: 'app' }, action: 'settings.changed', summary: 'Settings' })
+    expect(await verifyTrail(s, t)).toEqual({ ok: true, checked: 2 })
+    expect(await s.appendAudit({ ...first, summary: 'again' })).toBe(false)
+    expect((await s.listAudit(t, { limit: 5, actorId: 'u1' }))[0]).toMatchObject({ seq: 1, details, at: first.at })
+    const forged = await service().from('tv_audit').update({ summary: 'forged' }).eq('tenant_id', t)
+    expect(forged.error).not.toBeNull()
+    expect(await s.eraseAudit(t, 'u1')).toBe(1)
+    expect(await verifyTrail(s, t)).toEqual({ ok: true, checked: 2 })
   })
 
   it('locks the tables against the browser: the public key sees and changes nothing', async () => {

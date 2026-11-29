@@ -47,7 +47,16 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   person is identified, so a cookie sign-in can't be used to confirm a card from elsewhere (`allowedOrigins`).
 - **Tenant model keys are sealed.** A tenant's own key is encrypted with AES-GCM, bound to the tenant id, and never
   sent back to the browser.
-- **Files are private.** A picture is served only to the person who sent it, with `nosniff` and a private cache.
+- **Files are private.** A picture is served only to the person who sent it, with `nosniff`, a private cache and
+  `content-security-policy: sandbox`; only raster images (PNG, JPEG, GIF, WebP, AVIF, BMP) open in place, anything
+  else (SVG, HTML) downloads. A reply carried on by another server loads back only the person's own pictures.
+- **The browser never writes Teovo's tables.** In every mode the browser's database roles (Supabase's `anon` and
+  `authenticated`) hold no right on any `tv_` table, sequence or function, `tv_migrations` included. With `rls`,
+  writes are for the server's roles only, and `readers` may at most read their own conversations and messages. See
+  [decision 0003](decisions/0003-database-roles.md).
+- **The audit trail can't be rewritten.** `tv_audit` refuses updates, deletes and truncates for every role, the
+  owner included, except a wipe's erasing of summaries (the hashes stay, so `verifyTrail` still passes) and
+  `prune --audit-days`. Wipes and pruned conversations leave it alone.
 - **Limits stop abuse.** Per-user and per-tenant limits on messages, tokens and replies at once, checked before
   anything is saved.
 - **Answers are checked before they ship.** Done-checks such as `noClaimedChanges` refuse a reply that says it changed
@@ -68,6 +77,9 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
 | Free text from read tools treated as trusted | A `notes` field returned by a read tool without `ctx.untrusted` | Tools list their untrusted fields (`untrusted: { notes: 'customer note' }`, or `untrusted` on a `queryTool` column); `teovo audit` flags read tools that look like they return outside text | Built (`untrusted.test.ts`, `audit.test.ts`) |
 | Runaway cost | A script sends thousands of messages | Limits per user and tenant, replies at once, spend holds | Built |
 | Key theft from the database | A copy of `tv_tenant_keys` leaks | Keys are encrypted with the app's secret, which isn't in the database; the secret can be rotated (`secret: [new, old]`), and old keys are sealed again as they are read | Built (`keys.test.ts`) |
+| The browser writing Teovo's tables | A signed-in person uses the app's public Supabase key to rewrite their run's job (a worker then acts as someone else), the tenant's instructions or budgets, their usage, card events, cards or the migration ledger | No API role holds any right on a `tv_` table or function in any mode; `rls` writes only for the server's roles; the worker refuses a job whose person is not the run's owner | Built (`packages/db/src/access.test.ts`, `long-runs.test.ts`) |
+| Editing the audit trail | An admin or a compromised server deletes or rewrites the entry for a change | Append-only trigger for every role; erasing and retention only through owner functions; the hash chain shows a gap or a change | Built (`access.test.ts`, `trail.test.ts`) |
+| A picture that runs script | An SVG with script uploaded as a picture, opened from the files route | Only raster types open in place; everything is served with `sandbox` and `nosniff` | Built (`files.test.ts`) |
 | Guessing sign-ins | Many requests with bad tokens | After 20 failed sign-ins in 10 minutes from one address, it gets 429 without `identify` running, and `alerts` hear once (`signIns`) | Built (`signins.test.ts`) |
 
 ## What Teovo does not cover
@@ -130,6 +142,27 @@ Teovo has no security problems. A full audit is under way (started 29 Nov 2026),
 way outside text gets in, runs without a person present, the database and its row-level rules, the browser panel, and
 the change path with its audit trail and permissions. Its findings, ranked by severity, will be listed here with what
 was done about each. Until it is finished, read "Built" above as "built and tested", not "proven safe".
+
+### Database and row-level rules
+
+Proved in a Supabase container (`rls` mode from `teovo init --supabase`) by a signed-in person's token through
+Supabase's API, then fixed, each attack kept as a test in [`access.test.ts`](../packages/db/src/access.test.ts) that
+runs against a real Postgres in CI (with Supabase's default grants recreated). Fixed by migrations 0030 to 0040, so
+existing installs are fixed by `npx teovo migrate`.
+
+| # | Severity | Finding | Done |
+| --- | --- | --- | --- |
+| DB-1 / RN-1 | High | `tv_runs` was writable by the user: job, status, conversation and tries, and the worker trusted the job's person | API roles lose every right; server writes need the run's conversation to be the same person's; `restore()` refuses a job whose person is not the run's owner |
+| DB-2 / RN-2 | High | Any member could rewrite tenant settings (instructions, on/off, tools off, the model key), budgets and usage; `tv_add_usage_daily` took negative amounts from the browser | No API role can read or write them, or call any `tv_` function; the function refuses a negative amount |
+| DB-3 | Medium | Card events, misses, run steps and the stream log could be rewritten or deleted | No API role can write them |
+| DB-5 / CA-11 | Medium | Cards could be forged through their conversation; `system` messages could be added | No API role can write them; readers get only threads and messages, read-only |
+| DB-6 | Medium | `tv_migrations` had no protection in any mode: future ids could be marked done | Row-level security on, no API rights |
+| DB-7 | Low | Prune deleted picture rows with their conversation, orphaning files in a bucket; `r2Files` had no `removeOlderThan`; card events and misses were kept forever | Picture rows outlive their conversation until the store deletes the file; `r2Files.removeOlderThan`; `prune --card-event-days`, `--miss-days`, `--audit-days` |
+| DB-8 | Low | No `force row level security`; switching to `server-only` left the old policies | Switching drops Teovo's old policies. FORCE left out on purpose (decision 0003) |
+| DB-9 | Low | Changing the tenancy SQL did not apply the rules again | The access migration's id carries a hash of the rules and tables |
+| DB-10 | Low | `r2Files.removeFor('a')` also deleted tenant `a/b`'s pictures | Only keys that are exactly `<tenant>/<id>` |
+| DB-11 | Low | `loadFiles` checked the tenant only | It checks the person too |
+| DB-12 | Low | The files route served SVG and other non-raster types inline | Non-raster types download; every file is sandboxed |
 
 ## The first gaps
 

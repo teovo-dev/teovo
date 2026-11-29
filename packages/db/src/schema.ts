@@ -11,8 +11,32 @@ export interface SchemaOptions {
    * tv_ table gets rules so a user sees only their own tenant's rows (and only their own threads).
    * Example for scoops on Supabase: { tenant: 'public.current_business_id()::text', user: 'auth.uid()::text' }.
    */
-  rls?: { tenant: string; user: string; roles?: string[] } | 'server-only'
+  rls?: RlsRules | 'server-only'
 }
+
+/** Row-level rules built from the app's own tenancy (see SchemaOptions.rls). */
+export interface RlsRules {
+  /** SQL returning the current tenant id as text, e.g. "current_setting('app.tenant', true)". */
+  tenant: string
+  /** SQL returning the current user id as text, e.g. "auth.uid()::text". */
+  user: string
+  /**
+   * The database roles the app's server connects as (a restricted role that sets app.tenant and app.user per
+   * transaction). Only they may write, and only their own tenant's rows. Default: any role that is not one of the
+   * browser's API roles (Supabase's anon and authenticated). Never list anon or authenticated here: the browser can
+   * sign in as those, and Teovo's tables are written only by the server.
+   */
+  roles?: string[]
+  /**
+   * Roles that may read (never write) a person's own conversations straight from the database: tv_threads (without
+   * the summary) and tv_messages. Default: none, so the browser reaches Teovo's tables only through the server.
+   * `npx teovo init --supabase` sets ['authenticated'].
+   */
+  readers?: string[]
+}
+
+/** The roles a browser can use on Supabase's API. They never write Teovo's tables. */
+export const API_ROLES = ['anon', 'authenticated']
 
 const core: Migration = {
   id: '0001_core',
@@ -286,7 +310,7 @@ end $$;`
   return { id: 'server_only', sql }
 }
 
-function rlsMigration(tables: string[], rls: Exclude<NonNullable<SchemaOptions['rls']>, 'server-only'>): Migration {
+function rlsMigration(tables: string[], rls: RlsRules): Migration {
   const to = (rls.roles?.length ? rls.roles : ['public']).join(', ')
   const own = `tenant_id = (${rls.tenant}) and user_id = (${rls.user})`
   const viaThread = `exists (select 1 from tv_threads t where t.id = thread_id and t.tenant_id = (${rls.tenant}) and t.user_id = (${rls.user}))`
@@ -375,6 +399,213 @@ const threadPins: Migration = {
   sql: `alter table tv_threads add column if not exists pinned_at timestamptz;`,
 }
 
+/**
+ * A picture's owner row outlives its conversation, so pruning or wiping conversations never leaves a picture in an
+ * object store (Supabase Storage) with nothing pointing at it. prune and wipe delete the rows themselves: pictures
+ * kept in the table go with their conversation, and the store's own removeOlderThan clears the rest, files first.
+ */
+const filesOutliveThreads: Migration = {
+  id: '0030_files_outlive_threads',
+  sql: `do $$ declare c record; begin
+  for c in select conname from pg_constraint where conrelid = 'tv_files'::regclass and contype = 'f' loop
+    execute format('alter table tv_files drop constraint %I', c.conname);
+  end loop;
+end $$;
+create index if not exists tv_files_thread on tv_files (thread_id);`,
+}
+
+/** Running totals only ever go up: the function refuses a negative amount. */
+const usageGuard: Migration = {
+  id: '0031_usage_guard',
+  sql: `create or replace function tv_add_usage_daily(p_tenant text, p_user text, p_day date, p_unit text, p_amount numeric)
+returns void language plpgsql security invoker as $$
+begin
+  if p_amount is null or p_amount < 0 then raise exception 'tv_add_usage_daily: amount must be 0 or more'; end if;
+  insert into tv_usage_daily (tenant_id, user_id, day, unit, amount) values (p_tenant, p_user, p_day, p_unit, p_amount), (p_tenant, '', p_day, p_unit, p_amount)
+  on conflict (tenant_id, user_id, day, unit) do update set amount = tv_usage_daily.amount + excluded.amount;
+end $$;
+revoke all on function tv_add_usage_daily(text, text, date, text, numeric) from public;`,
+}
+
+/**
+ * The audit trail (trail.ts in @teovo/server): one row per entry, chained by hash per tenant. Append-only: a trigger
+ * refuses every update, delete and truncate, except two narrow ones made by functions that run as the tables' owner:
+ * tv_erase_audit blanks summary and details on a wipe (the hashes stay, so the chain still checks), and
+ * tv_prune_audit deletes entries older than a number of days, only when prune is asked to (--audit-days). `at` is
+ * kept as the exact text that was hashed. Wipes and pruned conversations leave the trail alone.
+ */
+const auditTrail: Migration = {
+  id: '0032_audit_trail',
+  sql: `create table if not exists tv_audit (
+  tenant_id    text not null,
+  seq          bigint not null check (seq > 0),
+  at           text not null,
+  actor_id     text not null,
+  actor_kind   text not null check (actor_kind in ('user', 'app', 'system')),
+  actor_role   text,
+  action       text not null,
+  target_type  text,
+  target_id    text,
+  thread_id    text,
+  run_id       text,
+  summary      text not null,
+  details      jsonb,
+  request      jsonb,
+  content_hash text not null,
+  prev_hash    text,
+  hash         text not null,
+  erased_at    timestamptz,
+  primary key (tenant_id, seq)
+);
+create index if not exists tv_audit_actor on tv_audit (tenant_id, actor_id, seq desc);
+create or replace function tv_audit_guard() returns trigger language plpgsql as $$
+declare owner_ok boolean := (select c.relowner = r.oid from pg_class c, pg_roles r where c.oid = tg_relid and r.rolname = current_user);
+begin
+  if tg_op = 'DELETE' and owner_ok and current_setting('teovo.audit', true) = 'prune' then return old; end if;
+  if tg_op = 'UPDATE' and owner_ok and current_setting('teovo.audit', true) = 'erase'
+     and (new.tenant_id, new.seq, new.at, new.actor_id, new.actor_kind, new.actor_role, new.action, new.target_type, new.target_id,
+          new.thread_id, new.run_id, new.request, new.content_hash, new.prev_hash, new.hash)
+         is not distinct from
+         (old.tenant_id, old.seq, old.at, old.actor_id, old.actor_kind, old.actor_role, old.action, old.target_type, old.target_id,
+          old.thread_id, old.run_id, old.request, old.content_hash, old.prev_hash, old.hash)
+  then return new; end if;
+  raise exception 'tv_audit is append-only: % is refused (a wipe erases summaries with tv_erase_audit; prune --audit-days removes old entries)', lower(tg_op);
+end $$;
+drop trigger if exists tv_audit_append_only on tv_audit;
+create trigger tv_audit_append_only before update or delete on tv_audit for each row execute function tv_audit_guard();
+drop trigger if exists tv_audit_no_truncate on tv_audit;
+create trigger tv_audit_no_truncate before truncate on tv_audit for each statement execute function tv_audit_guard();
+create or replace function tv_erase_audit(p_tenant text, p_actor text) returns int language plpgsql security definer as $$
+declare n int;
+begin
+  perform set_config('teovo.audit', 'erase', true);
+  update tv_audit set summary = '', details = null, erased_at = now()
+    where tenant_id = p_tenant and (p_actor is null or actor_id = p_actor) and erased_at is null;
+  get diagnostics n = row_count;
+  perform set_config('teovo.audit', '', true);
+  return n;
+end $$;
+create or replace function tv_prune_audit(p_days int) returns int language plpgsql security definer as $$
+declare n int;
+begin
+  if p_days is null or p_days < 1 then raise exception 'tv_prune_audit: days must be 1 or more'; end if;
+  perform set_config('teovo.audit', 'prune', true);
+  delete from tv_audit where at::timestamptz < now() - make_interval(days => p_days);
+  get diagnostics n = row_count;
+  perform set_config('teovo.audit', '', true);
+  return n;
+end $$;
+do $$ begin
+  execute format('alter function tv_erase_audit(text, text) set search_path = %I, pg_temp', current_schema());
+  execute format('alter function tv_prune_audit(int) set search_path = %I, pg_temp', current_schema());
+end $$;
+revoke all on function tv_erase_audit(text, text) from public;
+revoke all on function tv_prune_audit(int) from public;
+revoke all on function tv_audit_guard() from public;`,
+}
+
+const FUNCTIONS = ['tv_add_usage_daily(text, text, date, text, numeric)', 'tv_list_threads(text, text, int)', 'tv_search_threads(text, text, text, int)', 'tv_erase_audit(text, text)', 'tv_prune_audit(int)', 'tv_audit_guard()']
+/** Functions the app's server calls (supabaseStorage through the API, postgresStorage for the trail). */
+const SERVER_FUNCTIONS = FUNCTIONS.filter((f) => !f.startsWith('tv_prune_audit') && !f.startsWith('tv_audit_guard'))
+
+/** A short, stable hash (FNV-1a), so a migration's id changes when what it was built from changes. */
+function shortHash(text: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0 }
+  return h.toString(16).padStart(8, '0')
+}
+
+const roleList = (roles: string[]) => roles.map((r) => (/^[a-z_][a-z0-9_$]*$/.test(r) ? r : `"${r.replace(/"/g, '""')}"`)).join(', ')
+
+/**
+ * Who may do what with Teovo's tables, in one migration that always runs last and whose id carries a hash of the
+ * tables, the mode and the rules, so changing any of them (a new feature's table, other tenancy SQL, switching to
+ * server-only) applies it again. See docs/decisions/0003-database-roles.md.
+ *
+ * - Every mode: the browser's API roles (anon, authenticated) lose every right on every tv_ table, sequence and
+ *   function, tv_migrations included. Teovo's tables are written only by the server.
+ * - 'server-only': row-level security on, no policies (and Teovo's earlier policies dropped): only roles that bypass
+ *   it (Supabase's service_role, the tables' owner) see anything.
+ * - rls: Teovo's earlier policies are replaced by a write policy for the server's roles (never the API roles), and,
+ *   for `readers`, a read-only policy on a person's own conversations and messages.
+ */
+function accessMigration(tables: string[], rls: SchemaOptions['rls']): Migration {
+  const mode = rls === 'server-only' ? 'server_only' : rls ? 'rls' : 'none'
+  const all = [...tables, 'tv_migrations']
+  const readers = rls && rls !== 'server-only' ? rls.readers ?? [] : []
+  const arr = (xs: string[]) => `array[${xs.map((x) => `'${x.replace(/'/g, "''")}'`).join(', ')}]`
+  const parts: string[] = []
+  if (mode !== 'none') {
+    parts.push(all.map((t) => `alter table ${t} enable row level security;`).join('\n'))
+    // Teovo's own policies, from this migration or the older ones (_own); an app's own policies are left alone.
+    parts.push(`do $$ declare p record; begin
+  for p in select policyname, tablename from pg_policies where schemaname = current_schema() and tablename = any(${arr(all)})
+    and policyname in (tablename || '_own', tablename || '_server', tablename || '_read') loop
+    execute format('drop policy %I on %I', p.policyname, p.tablename);
+  end loop;
+end $$;`)
+  } else {
+    parts.push(`alter table tv_migrations enable row level security;`)
+  }
+  if (rls && rls !== 'server-only') {
+    const bad = (rls.roles ?? []).filter((r) => API_ROLES.includes(r))
+    if (bad.length) throw new Error(`rls.roles lists ${bad.join(', ')}: those are the browser's roles and may not write Teovo's tables. List the role your server connects as, or leave roles out.`)
+    const to = rls.roles?.length ? roleList(rls.roles) : 'public'
+    const tenant = `(${rls.tenant})`, user = `(${rls.user})`
+    const notApi = `current_user::text <> all (${arr(API_ROLES)})`
+    const own = `tenant_id = ${tenant} and user_id = ${user}`
+    const ownThread = `exists (select 1 from tv_threads t where t.id = thread_id and t.tenant_id = ${tenant} and t.user_id = ${user})`
+    const ownRun = `exists (select 1 from tv_runs r where r.id = run_id and r.tenant_id = ${tenant} and r.user_id = ${user})`
+    const rule: Record<string, string> = {
+      tv_threads: own, tv_messages: ownThread, tv_proposals: ownThread, tv_run_events: ownRun, tv_run_steps: ownRun,
+      // A run points only at a conversation of the same person.
+      tv_runs: `${own} and exists (select 1 from tv_threads t where t.id = thread_id and t.tenant_id = tv_runs.tenant_id and t.user_id = tv_runs.user_id)`,
+      tv_files: own, tv_card_events: own, tv_misses: own, tv_usage: own,
+      tv_usage_daily: `tenant_id = ${tenant}`, tv_budgets: `tenant_id = ${tenant}`, tv_tenant_settings: `tenant_id = ${tenant}`, tv_audit: `tenant_id = ${tenant}`,
+    }
+    parts.push(tables.filter((t) => rule[t]).map((t) =>
+      `create policy ${t}_server on ${t} for all to ${to} using ((${rule[t]}) and ${notApi}) with check ((${rule[t]}) and ${notApi});`).join('\n'))
+    if (readers.length) {
+      parts.push(`create policy tv_threads_read on tv_threads for select to ${roleList(readers)} using (${own});
+create policy tv_messages_read on tv_messages for select to ${roleList(readers)} using (${ownThread});`)
+    }
+  }
+  const tableList = all.join(', ')
+  /** A loop running `template` (a format() string with one %I) for each sequence behind these tables. */
+  const eachSequence = (template: string) => `for q in select format('${template}', s.relname) from pg_class s
+      join pg_depend d on d.objid = s.oid join pg_class t on t.oid = d.refobjid
+      where s.relkind = 'S' and t.relname = any(${arr(all)}) and t.relnamespace = s.relnamespace
+        and s.relnamespace = (select oid from pg_namespace where nspname = current_schema())
+    loop execute q; end loop;`
+  parts.push(`do $$ declare q text; begin
+  if exists (select 1 from pg_roles where rolname = 'anon') and exists (select 1 from pg_roles where rolname = 'authenticated') then
+    revoke all on ${tableList} from anon, authenticated;
+    ${eachSequence('revoke all on sequence %I from anon, authenticated')}
+    revoke all on function ${FUNCTIONS.join(', ')} from anon, authenticated;
+  end if;
+  if exists (select 1 from pg_roles where rolname = 'service_role') then
+    grant select, insert, update, delete on ${tables.filter((t) => t !== 'tv_audit').join(', ')} to service_role;
+    grant select, insert on tv_audit to service_role;
+    revoke update, delete, truncate on tv_audit from service_role;
+    ${eachSequence('grant usage, select on sequence %I to service_role')}
+    grant execute on function ${SERVER_FUNCTIONS.join(', ')} to service_role;
+  end if;
+end $$;
+revoke all on function ${FUNCTIONS.join(', ')} from public;`)
+  if (readers.length) {
+    const others = readers.filter((r) => !API_ROLES.includes(r))
+    if (others.length) parts.push(`revoke all on ${tableList} from ${roleList(others)};`)
+    parts.push(`grant select (id, tenant_id, user_id, title, created_at, archived_at) on tv_threads to ${roleList(readers)};
+grant select on tv_messages to ${roleList(readers)};`)
+  }
+  if (rls && rls !== 'server-only' && rls.roles?.length) {
+    parts.push(`revoke update, delete, truncate on tv_audit from ${roleList(rls.roles)};
+grant execute on function ${SERVER_FUNCTIONS.join(', ')} to ${roleList(rls.roles)};`)
+  }
+  const hash = shortHash(JSON.stringify({ mode, tables: all, rls }))
+  return { id: `0040_access_${mode}_${hash}`, sql: parts.join('\n') }
+}
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -401,12 +632,17 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   list.push(threadSummary, threadSearch, tenantModelKey)
   if (options.features?.proposals) list.push(cardSource)
   list.push(threadPins)
+  if (options.features?.files) list.push(filesOutliveThreads)
+  list.push(usageGuard, auditTrail)
+  // Last: who may do what, over every table above (its id changes when the tables or the rules do).
+  const every = [...tables, ...later, 'tv_run_events', 'tv_audit']
+  list.push(accessMigration(every, options.rls))
   return list
 }
 
 /** Tables each feature needs, for the start-up check. */
 export const FEATURE_TABLES: Record<string, string[]> = {
-  core: ['tv_threads', 'tv_messages', 'tv_runs', 'tv_run_steps', 'tv_run_events', 'tv_usage', 'tv_usage_daily', 'tv_budgets', 'tv_tenant_settings', 'tv_card_events', 'tv_misses', 'tv_migrations'],
+  core: ['tv_threads', 'tv_messages', 'tv_runs', 'tv_run_steps', 'tv_run_events', 'tv_usage', 'tv_usage_daily', 'tv_budgets', 'tv_tenant_settings', 'tv_card_events', 'tv_misses', 'tv_audit', 'tv_migrations'],
   proposals: ['tv_proposals'],
   files: ['tv_files'],
 }

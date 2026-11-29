@@ -1,5 +1,5 @@
 import { periodKey, type CardEvent, type CardPatch, type Miss, type Storage, type StoredCard, type StoredFile, type Thread, type Totals, type Unit } from '@teovo/server'
-import { claimed, runState, runSummary, stepRecord } from './postgres.js'
+import { auditOf, auditRow, claimed, runState, runSummary, stepRecord } from './postgres.js'
 import type { UIMessage } from 'ai'
 
 /**
@@ -228,6 +228,31 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       const steps = await ok(db.from('tv_run_steps').select('*').eq('run_id', id).order('seq', { ascending: true }).order('id', { ascending: true }))
       return { ...runSummary({ ...rows[0], title: rows[0].thread?.title }, (await usageOf([id])).get(id) ?? {}), steps: steps.map(stepRecord) }
     },
+    async lastAudit(tenantId) {
+      const rows = await ok(db.from('tv_audit').select('seq, hash').eq('tenant_id', tenantId).order('seq', { ascending: false }).limit(1))
+      return rows[0] ? { seq: Number(rows[0].seq), hash: rows[0].hash as string } : null
+    },
+    async appendAudit(e) {
+      const { error } = await db.from('tv_audit').insert(auditRow(e))
+      if (!error) return true
+      // Someone else took this seq first: the caller reads the new end and tries again.
+      if ((error as { code?: string }).code === '23505' || /duplicate key/i.test(error.message)) return false
+      throw new Error(`Teovo storage: ${error.message}`)
+    },
+    async listAudit(tenantId, o) {
+      let q = db.from('tv_audit').select('*').eq('tenant_id', tenantId)
+      if (o.beforeSeq !== undefined) q = q.lt('seq', o.beforeSeq)
+      if (o.actorId) q = q.eq('actor_id', o.actorId)
+      if (o.action) q = q.eq('action', o.action)
+      return (await ok(q.order('seq', { ascending: false }).limit(o.limit))).map(auditOf)
+    },
+    async auditRange(tenantId, fromSeq, limit) {
+      return (await ok(db.from('tv_audit').select('*').eq('tenant_id', tenantId).gte('seq', fromSeq).order('seq', { ascending: true }).limit(limit))).map(auditOf)
+    },
+    async eraseAudit(tenantId, actorId) {
+      // Through the function: the table refuses every other change.
+      return Number(await ok(db.rpc('tv_erase_audit', { p_tenant: tenantId, p_actor: actorId ?? null })))
+    },
     queue: {
       async enqueue(id, job) { await ok(db.from('tv_runs').update({ job }).eq('id', id)) },
       async waiting(limit) {
@@ -339,9 +364,13 @@ export function supabaseStorage(db: SupabaseLike): Storage {
     },
     async wipe(tenantId, userId) {
       const scope = (q: any) => (userId === undefined ? q.eq('tenant_id', tenantId) : q.eq('tenant_id', tenantId).eq('user_id', userId))
+      // Picture rows first (they no longer go with their conversation); the server has already called the file
+      // store's removeFor. Apps without the files feature have no tv_files table, which is fine.
+      const pics = await scope(db.from('tv_files').delete()).select('id')
+      if (pics.error && !/tv_files|schema cache|does not exist/i.test(pics.error.message)) throw new Error(`Teovo storage: ${pics.error.message}`)
       const gone = await ok(scope(db.from('tv_threads').delete()).select('id'))
       for (const t of ['tv_runs', 'tv_usage', 'tv_card_events', 'tv_misses']) await ok(scope(db.from(t).delete()))
-      return { threads: (gone as unknown[]).length }
+      return { threads: (gone as unknown[]).length, files: pics.error ? 0 : (pics.data as unknown[]).length }
     },
     async budgets(tenantId, userId) {
       const rows = await ok(db.from('tv_budgets').select('user_id, unit, period, limit').eq('tenant_id', tenantId).in('user_id', [userId, '']))

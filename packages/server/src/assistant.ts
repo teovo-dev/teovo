@@ -1513,12 +1513,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function restore(claim: ClaimedRun): Promise<Omit<ReplyCtx<DB>, 'attempt' | 'signal' | 'end' | 'lost'> | { error: string }> {
     const { identity, messageId, page, models: ids } = claim.job
     if (!config.runs?.asUser) return { error: 'runs.asUser is not set, so no other server can carry this reply on' }
+    // The job is only data in the run's row: run it only as the person the row belongs to, in their own conversation.
+    if (identity?.tenantId !== claim.tenantId || identity.userId !== claim.userId) return { error: 'The job does not match the person the reply belongs to, so it was not run' }
     const thread = await config.storage.getThread(identity.tenantId, identity.userId, claim.threadId)
     if (!thread) return { error: 'The conversation was removed' }
     const list = await config.storage.listMessages(thread.id)
     const at = list.findIndex((m) => m.id === messageId)
     if (at < 0) return { error: 'The message was removed' }
-    const message = config.files ? await loadFiles(list[at]!, config.files.store, identity.tenantId) : list[at]!
+    const message = config.files ? await loadFiles(list[at]!, config.files.store, identity.tenantId, identity.userId) : list[at]!
     const earlier = list.slice(0, at)
     const plan = summaryPlan([...earlier, message], config.historyMessages ?? 30, thread.summary)
     const history = trimToolResults(picturesOnce(plan.window, message), config.historyToolChars ?? 1500)
@@ -1996,6 +1998,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return json(200, { ok: true })
   }
 
+  const RASTER = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp'])
   async function file(req: Request, id: string): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -2005,7 +2008,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!f || f.userId !== identity.userId) return json(404, { error: 'That picture was not found. Pictures are removed after a while.' })
     return new Response(f.bytes as Uint8Array<ArrayBuffer>, { headers: {
       'content-type': f.mediaType, 'content-length': String(f.bytes.length), 'cache-control': 'private, max-age=86400, immutable',
-      'x-content-type-options': 'nosniff', 'content-disposition': `inline${f.filename ? `; filename="${f.filename.replace(/["\\\r\n]/g, '')}"` : ''}`,
+      // Only pictures a browser draws as pixels open in place; anything else (SVG, HTML, PDF) downloads, and the sandbox
+      // keeps any script in it from running as the app.
+      'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; sandbox",
+      'content-disposition': `${RASTER.has(f.mediaType.toLowerCase()) ? 'inline' : 'attachment'}${f.filename ? `; filename="${f.filename.replace(/["\\\r\n]/g, '')}"` : ''}`,
     } })
   }
 

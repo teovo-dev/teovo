@@ -128,10 +128,19 @@ All prefixed `tv_`. Core tables are always created; a feature's tables only when
 | `tv_budgets` | A tenant's own limits, overriding the code's |
 | `tv_tenant_settings` | On/off, notes, glossary, tools off |
 | `tv_proposals` | Cards and their decisions (feature `proposals`) |
+| `tv_card_events`, `tv_misses` | The older record of card decisions, and questions it couldn't answer |
+| `tv_audit` | The audit trail, chained by hash per tenant; append-only (a trigger refuses changes) |
+| `tv_files` | Pictures, or only their owner rows when the bytes are in an object store (feature `files`) |
 | `tv_migrations` | Which migrations ran |
 
-With `rls` set, every table gets row-level rules built from the app's own tenancy, for example
-`{ tenant: 'public.current_business_id()::text', user: 'auth.uid()::text' }` on Supabase.
+**Only the server writes these tables** ([decision 0003](decisions/0003-database-roles.md)). In every mode the
+browser's database roles (Supabase's `anon` and `authenticated`) hold no right on any of them; the last migration,
+`0040_access_…`, sets this up and runs again whenever the tables or the rules change.
+
+With `rls` set, every table gets a write policy for the server built from the app's own tenancy, for example
+`{ tenant: 'public.current_business_id()::text', user: 'auth.uid()::text' }` on Supabase, for the roles in
+`rls.roles` (the role the server connects as; never `anon` or `authenticated`). `rls.readers` may read their own
+conversations and messages, and nothing else; `teovo init --supabase` sets `readers: ['authenticated']`.
 
 On plain Postgres, the app can say who is asking per transaction, and point the rules at those settings:
 
@@ -145,7 +154,13 @@ commit;
 
 With `supabaseStorage`, use `rls: 'server-only'` (`npx teovo init --server-only`) instead: the server's own key reads
 and writes the tables and Teovo scopes every call to one tenant and user, while a signed-in browser calling Supabase's
-API directly sees nothing and can't touch its usage rows.
+API directly sees nothing and can't touch its usage rows. Switching from `rls` to `server-only` drops Teovo's old
+policies.
+
+Retention: `teovo prune` deletes old conversations and usage detail, and on request card events, misses and audit
+entries (`--card-event-days`, `--miss-days`, `--audit-days`). A wipe never deletes audit entries; it erases their
+summaries. A picture's row stays until its file is gone: pictures in the table go with their conversation, pictures
+in an object store are deleted by `teovo.removeOldFiles()` (`files.keepDays`), file first, then the row.
 
 Use `set_config`, not `SET app.user = …`: `user` is a reserved word, so that line fails. The rules apply only to a
 database role that is not the tables' owner and not a superuser; connect the app as such a role. Checked by hand on

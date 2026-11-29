@@ -1,4 +1,4 @@
-import { periodKey, type ClaimedRun, type RunState, type CardEvent, type CardPatch, type Miss, type RunSummary, type StepRecord, type Storage, type StoredCard, type Thread, type Totals, type Unit } from '@teovo/server'
+import { periodKey, type AuditEntry, type ClaimedRun, type RunState, type CardEvent, type CardPatch, type Miss, type RunSummary, type StepRecord, type Storage, type StoredCard, type Thread, type Totals, type Unit } from '@teovo/server'
 import type { UIMessage } from 'ai'
 import type { Query } from './migrate.js'
 
@@ -38,6 +38,28 @@ export const stepRecord = (x: any): StepRecord => ({
   ...(x.tool_call_id ? { toolCallId: x.tool_call_id } : {}), ...(x.input !== null ? { input: x.input } : {}),
   ...(x.output !== null ? { output: x.output } : {}), ...(x.error ? { error: x.error } : {}),
 })
+
+/** A tv_audit row as an AuditEntry, exactly as it was hashed (absent fields stay absent). */
+export const auditOf = (r: any): AuditEntry => ({
+  tenantId: r.tenant_id, seq: Number(r.seq), at: r.at,
+  actor: { userId: r.actor_id, kind: r.actor_kind, ...(r.actor_role !== null && r.actor_role !== undefined ? { role: r.actor_role } : {}) },
+  action: r.action,
+  ...(r.target_type !== null && r.target_type !== undefined ? { target: { type: r.target_type, id: r.target_id } } : {}),
+  ...(r.thread_id !== null && r.thread_id !== undefined ? { threadId: r.thread_id } : {}),
+  ...(r.run_id !== null && r.run_id !== undefined ? { runId: r.run_id } : {}),
+  summary: r.summary,
+  ...(r.details !== null && r.details !== undefined ? { details: r.details } : {}),
+  ...(r.request !== null && r.request !== undefined ? { request: r.request } : {}),
+  contentHash: r.content_hash, prevHash: r.prev_hash ?? null, hash: r.hash,
+  ...(r.erased_at ? { erasedAt: iso(r.erased_at) } : {}),
+})
+/** An AuditEntry as a tv_audit row. */
+export const auditRow = (e: AuditEntry): Record<string, unknown> => ({
+  tenant_id: e.tenantId, seq: e.seq, at: e.at, actor_id: e.actor.userId, actor_kind: e.actor.kind, actor_role: e.actor.role ?? null,
+  action: e.action, target_type: e.target?.type ?? null, target_id: e.target?.id ?? null, thread_id: e.threadId ?? null, run_id: e.runId ?? null,
+  summary: e.summary, details: e.details ?? null, request: e.request ?? null, content_hash: e.contentHash, prev_hash: e.prevHash, hash: e.hash,
+})
+const AUDIT_COLUMNS = ['tenant_id', 'seq', 'at', 'actor_id', 'actor_kind', 'actor_role', 'action', 'target_type', 'target_id', 'thread_id', 'run_id', 'summary', 'details', 'request', 'content_hash', 'prev_hash', 'hash']
 
 export const claimed = (r: any): ClaimedRun => ({ id: r.id, threadId: r.thread_id, tenantId: r.tenant_id, userId: r.user_id, attempts: r.attempts, job: r.job, stopRequested: Boolean(r.stop_requested_at) })
 export const runState = (r: any): RunState => ({ id: r.id, threadId: r.thread_id, tenantId: r.tenant_id, userId: r.user_id, status: r.status, attempts: r.attempts, ...(r.job ? { job: r.job } : {}) })
@@ -280,15 +302,42 @@ export function postgresStorage(query: Query): Storage {
     async wipe(tenantId, userId) {
       const who = userId === undefined ? 'tenant_id = $1' : 'tenant_id = $1 and user_id = $2'
       const args = userId === undefined ? [tenantId] : [tenantId, userId]
-      // Threads take their messages, cards, runs (and run steps) and pictures with them (on delete cascade).
+      // Threads take their messages, cards, runs (and run steps) with them (on delete cascade).
+      // Picture rows go here (they no longer go with their conversation); the server calls the file store's removeFor
+      // first, so pictures kept elsewhere go too. The audit trail stays: the server erases its summaries instead.
       const hasFiles = (await query(`select to_regclass('tv_files') is not null as ok`)).rows[0].ok as boolean
-      const files = hasFiles ? (await query(`select count(*)::int as n from tv_files where ${who}`, args)).rows[0].n as number : 0
+      const files = hasFiles ? (await query(`delete from tv_files where ${who} returning id`, args)).rows.length : 0
       const t = await query(`delete from tv_threads where ${who} returning id`, args)
       await query(`delete from tv_runs where ${who}`, args)
       await query(`delete from tv_usage where ${who}`, args)
       await query(`delete from tv_card_events where ${who}`, args)
       await query(`delete from tv_misses where ${who}`, args)
       return { threads: t.rows.length, files }
+    },
+    async lastAudit(tenantId) {
+      const r = await query('select seq, hash from tv_audit where tenant_id = $1 order by seq desc limit 1', [tenantId])
+      return r.rows[0] ? { seq: Number(r.rows[0].seq), hash: r.rows[0].hash as string } : null
+    },
+    async appendAudit(e) {
+      const row = auditRow(e)
+      const values = AUDIT_COLUMNS.map((k) => (k === 'details' || k === 'request' ? json(row[k] ?? undefined) : row[k]))
+      const r = await query(`insert into tv_audit (${AUDIT_COLUMNS.join(', ')}) values (${AUDIT_COLUMNS.map((_, i) => `$${i + 1}`).join(', ')})
+        on conflict (tenant_id, seq) do nothing returning seq`, values)
+      return r.rows.length > 0
+    },
+    async listAudit(tenantId, o) {
+      const r = await query(
+        `select * from tv_audit where tenant_id = $1 and ($2::bigint is null or seq < $2) and ($3::text is null or actor_id = $3) and ($4::text is null or action = $4)
+         order by seq desc limit $5`, [tenantId, o.beforeSeq ?? null, o.actorId ?? null, o.action ?? null, o.limit])
+      return r.rows.map(auditOf)
+    },
+    async auditRange(tenantId, fromSeq, limit) {
+      const r = await query('select * from tv_audit where tenant_id = $1 and seq >= $2 order by seq limit $3', [tenantId, fromSeq, limit])
+      return r.rows.map(auditOf)
+    },
+    async eraseAudit(tenantId, actorId) {
+      // Through the function: the table refuses every other change.
+      return Number((await query('select tv_erase_audit($1, $2) as n', [tenantId, actorId ?? null])).rows[0].n)
     },
     queue: {
       async enqueue(id, job) { await query('update tv_runs set job = $2 where id = $1', [id, json(job)]) },

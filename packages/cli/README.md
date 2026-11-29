@@ -17,6 +17,6 @@ npx teovo migrate
 | `generate` | Writes the tables as SQL, e.g. into `supabase/migrations` |
 | `migrate` | Applies what is missing (reads `TEOVO_DATABASE_URL` or `DATABASE_URL`, or `--url`) |
 | `status` | Lists the migrations and checks every table is there |
-| `prune --days 90 --yes` | Deletes conversations older than that |
+| `prune --days 90 --yes` | Deletes conversations older than that; `--file-days`, `--card-event-days`, `--miss-days` and `--audit-days` delete those older than theirs (kept by default) |
 
 The full guide is [AGENTS.md](https://github.com/teovo-dev/teovo/blob/main/AGENTS.md). MIT licensed.
