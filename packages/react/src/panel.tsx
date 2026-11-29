@@ -63,7 +63,7 @@ export interface AssistantPanelProps {
 }
 
 export type CardState = {
-  status: 'open' | 'busy' | 'confirmed' | 'skipped' | 'undone' | 'expired'; reversible?: boolean; error?: string
+  status: 'open' | 'busy' | 'confirmed' | 'skipped' | 'undone' | 'expired' | 'waiting'; reversible?: boolean; error?: string
   /** After confirming: what applying it said ("Sale #12 saved"), and where to see it. */
   note?: string; link?: { label: string; to: string }
 }
@@ -684,7 +684,7 @@ function readPhrases(where: 'local' | 'session', key: string): string[] {
   try { const v = JSON.parse(store.get(where, key) ?? '[]') as unknown; return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [] } catch { return [] }
 }
 
-const FINAL = { confirmed: 'confirmed', skipped: 'skipped', undone: 'undone', expired: 'expired' } as const
+const FINAL = { confirmed: 'confirmed', skipped: 'skipped', undone: 'undone', expired: 'expired', waiting_for_approval: 'waiting' } as const
 const AFTER = { confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const
 
 /**
@@ -724,7 +724,7 @@ function CardView({ card, renderCard, formats }: { card: Card; formats?: Formats
     setState({ ...state, status: 'busy', error: undefined })
     try {
       const now = await decideCard(card, d)
-      setState({ status: AFTER[d], reversible: now.reversible, ...(d === 'confirm' && now.note ? { note: now.note } : {}), ...(d === 'confirm' && isAppPath(now.link?.to) ? { link: now.link! } : {}) })
+      setState({ status: now.status === 'waiting_for_approval' ? 'waiting' : AFTER[d], reversible: now.reversible, ...(d === 'confirm' && now.note ? { note: now.note } : {}), ...(d === 'confirm' && isAppPath(now.link?.to) ? { link: now.link! } : {}) })
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
       setState({ ...before, error })
@@ -791,6 +791,8 @@ function CardView({ card, renderCard, formats }: { card: Card; formats?: Formats
           {state.link ? <button type="button" className="tv-card-link" onClick={() => runAction({ label: state.link!.label, action: 'navigate', args: { to: state.link!.to } })}>{state.link.label}</button> : null}
           {state.reversible ? <button type="button" onClick={() => void decide('undo')}>Undo</button> : null}
         </div>
+      ) : state.status === 'waiting' ? (
+        <div className="tv-card-done tv-card-waiting">Waiting for approval. Nothing has changed yet.</div>
       ) : state.status === 'skipped' || state.status === 'undone' || state.status === 'expired' ? (
         <div className="tv-card-done">{{ skipped: 'Skipped', undone: 'Undone', expired: 'Expired' }[state.status]}</div>
       ) : (
