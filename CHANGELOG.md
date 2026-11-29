@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `ToolError`: a refusal the app wrote itself, thrown from a tool, reaches the model as it is and does not make the
+  conversation count as having read outside text. Other errors are still fenced.
 - Pictures and PDFs in one message may be at most 12 MB together (`attachments.maxTotalBytes`). Four 5 MB pictures
   passed every check and then failed the whole reply at Gemini's 20 MB request cap. Word and text files don't count.
 - A tool that runs longer than 25 s (or a long wait in the queue) no longer makes the panel say "Connection lost.

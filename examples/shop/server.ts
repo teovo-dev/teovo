@@ -3,7 +3,7 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
 import { migrate, postgresFiles, postgresStorage } from '@teovo/db'
-import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, type Identity, type SpendRules } from '@teovo/server'
+import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
 import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import pg from 'pg'
@@ -267,7 +267,7 @@ const teovo = createAssistant({
       input: z.object({ no: z.number(), amount: z.number().positive(), method: z.enum(['Cash', 'UPI', 'Card', 'Bank']).optional() }),
       run: ({ no, amount, method = 'Cash' }) => {
         const o = order(no)
-        if (amount > due(o)) throw new Error(`Order #${no} has only ₹${due(o)} due.`)
+        if (amount > due(o)) throw new ToolError(`Order #${no} has only ₹${due(o)} due.`)
         return { kind: 'record_payment', title: `Payment ₹${amount} by ${method} for order #${no} (${customerOf(o).name})`, before: { paid: paid(o) }, after: { paid: paid(o) + amount }, payload: { no, amount, method }, fields: [{ key: 'paid', label: 'Paid', format: 'money' as const }] }
       },
     }),
@@ -276,7 +276,7 @@ const teovo = createAssistant({
       input: z.object({ nos: z.array(z.number()).min(2).max(20) }),
       run: ({ nos }) => {
         const list = nos.map(order).filter((o) => due(o) > 0)
-        if (list.length < 2) throw new Error('Fewer than two of those orders have money due; record a single payment instead.')
+        if (list.length < 2) throw new ToolError('Fewer than two of those orders have money due; record a single payment instead.')
         return {
           kind: 'settle_orders', title: `Mark ${list.length} orders paid in full`, payload: { nos: list.map((o) => o.no) },
           fields: [{ key: 'paid', label: 'Paid', format: 'money' as const }],
@@ -289,7 +289,7 @@ const teovo = createAssistant({
       input: z.object({ no: z.number(), status: z.enum(STATUSES as [Status, ...Status[]]) }),
       run: ({ no, status }) => {
         const o = order(no)
-        if (o.status === status) throw new Error(`Order #${no} is already ${status}.`)
+        if (o.status === status) throw new ToolError(`Order #${no} is already ${status}.`)
         return { kind: 'set_status', title: `Order #${no} (${customerOf(o).name}): ${o.status} → ${status}`, before: { status: o.status }, after: { status }, payload: { no, status }, fields: [{ key: 'status', label: 'Status' }] }
       },
     }),
@@ -338,7 +338,7 @@ const teovo = createAssistant({
       description: 'mark the orders the user ticks as paid in full', key: 'no', label: 'Prepare payments',
       handle: (nos) => {
         const list = nos.map((no) => order(Number(no))).filter((o) => due(o) > 0)
-        if (!list.length) throw new Error('None of those orders has money due.')
+        if (!list.length) throw new ToolError('None of those orders has money due.')
         return {
           kind: 'settle_orders', title: `Mark ${list.length} ${list.length === 1 ? 'order' : 'orders'} paid in full`, payload: { nos: list.map((o) => o.no) },
           fields: [{ key: 'paid', label: 'Paid', format: 'money' as const }],
