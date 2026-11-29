@@ -74,7 +74,7 @@ export type CardState = {
 
 /** A ready-made chat panel. Unstyled apart from `tv-` class names; import '@teovo/react/styles.css' for defaults. */
 export function AssistantPanel(props: AssistantPanelProps) {
-  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, memoryWaiting, joinReply, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
+  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, memoryWaiting, joinReply, reconnecting, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
   const [text, setText] = useState('')
   const busy = chat.status === 'submitted' || chat.status === 'streaming'
   // Unsent words are kept per conversation (in this tab), so switching chats or reloading doesn't lose them.
@@ -258,7 +258,8 @@ export function AssistantPanel(props: AssistantPanelProps) {
           )
         })}
         {busy && !showsSomething(chat.messages.at(-1)) ? <div className="tv-thinking" role="status" aria-label="Thinking"><span /><span /><span /></div> : null}
-        {chat.error ? <div className="tv-error" role="alert">{errorText(chat.error)}</div> : null}
+        {reconnecting ? <div className="tv-reconnecting" role="status">Connection lost. Reconnecting…</div>
+          : chat.error ? <div className="tv-error" role="alert">{errorText(chat.error)}</div> : null}
         {quote ? (
           <button type="button" className="tv-quote" style={{ top: quote.top, left: quote.left }}
             onMouseDown={(e) => e.preventDefault()} onClick={() => {

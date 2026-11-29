@@ -288,6 +288,7 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-pending { list-style: none; display: flex; gap: 8px; margin: 0; padding: 0 16px 10px; }
 .tv-pending li { position: relative; }
 .tv-memory { padding: 12px 16px; overflow-y: auto; }
+.tv-reconnecting { margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: var(--tv-subtle); color: var(--tv-muted); font-size: 0.875em; }
 .tv-memory-heading { margin: 12px 0 6px; font-size: 0.8125em; font-weight: 600; color: var(--tv-muted); text-transform: none; }
 .tv-memory-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .tv-memory-item { border: 1px solid var(--tv-border); border-radius: 12px; padding: 10px 12px; background: var(--tv-bg); }
