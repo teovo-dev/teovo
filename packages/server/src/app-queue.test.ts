@@ -21,7 +21,7 @@ type Job = { runId: string; priority: number; again: boolean }
  * An app with its own job queue: enqueue only records the job; the test plays the queue's worker, calling runQueued
  * when it chooses (`deliver`), as pg-boss or BullMQ would.
  */
-function app(steps: Step[], extra: Partial<AssistantConfig['runs']> = {}, slow?: Promise<void>) {
+function app(steps: Step[], extra: Partial<AssistantConfig['runs']> = {}, slow?: Promise<void>, top: Partial<AssistantConfig> = {}) {
   const storage = memoryStorage()
   const jobs: Job[] = []
   const model = scriptedModel(steps, { modelId: 'gemini-test' })
@@ -29,6 +29,7 @@ function app(steps: Step[], extra: Partial<AssistantConfig['runs']> = {}, slow?:
     identify: () => nisha, asUser: () => null, instructions: 'Help.', storage, models: [model],
     tools: [defineTool({ name: 'add_up', kind: 'read', description: 'Adds up', input: z.object({}), run: async () => { await slow; return { total: 250 } } })],
     runs: { heartbeatMs: 10, pollMs: 10, flushMs: 5, asUser: () => null, enqueue: (j) => { jobs.push(j) }, ...extra },
+    ...top,
   })
   return { teovo, storage, model, jobs }
 }
@@ -112,6 +113,30 @@ describe("replies on the app's own queue", () => {
     const { threadId } = await reply
     const saved = (await a.storage.listMessages(threadId!)).at(-1)!
     expect(saved.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('')).toContain('The total is ₹250.')
+  })
+
+  it('a worker that lets a reply go (shutting down) shows the person no error and reports none', async () => {
+    let open!: () => void
+    const slow = new Promise<void>((r) => { open = r })
+    const errors: unknown[] = []
+    const a = app([callTool('add_up', {}), say('The total is ₹250.')], {}, slow, { on: { error: (e) => { errors.push(e) } } })
+    const reply = chat(a.teovo, 'add it up')
+    await until(() => a.jobs.length === 1)
+    const id = a.jobs[0]!.runId
+    const ctrl = new AbortController()
+    const first = a.teovo.runQueued(id, { signal: ctrl.signal })
+    await until(() => a.model.doStreamCalls.length === 1)
+    ctrl.abort()
+    await first
+    open()
+    await a.teovo.runQueued(id)
+    const out = await reply
+    expect(out.error).toBeUndefined()
+    const saved = (await a.storage.listMessages(out.threadId!)).at(-1)!
+    expect(saved.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('')).toContain('The total is ₹250.')
+    const logged = (await a.storage.queue.events(id, 1, -1)).flatMap((e) => e.chunks as { type: string }[])
+    expect(logged.some((c) => c.type === 'error')).toBe(false)
+    expect(errors).toEqual([])
   })
 
   it("Teovo's own queue takes the highest priority first", async () => {
