@@ -1,6 +1,6 @@
 {
   "name": "@teovo/server",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "Teovo server handler: the assistant's tool loop, cards, limits and logs",
   "license": "MIT",
   "type": "module",
@@ -28,7 +28,8 @@
     "src",
     "!src/**/*.test.ts",
     "!src/**/*.test.tsx",
-    "!src/trials"
+    "!src/trials",
+    "!src/fixtures"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

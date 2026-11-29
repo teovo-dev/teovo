@@ -2,7 +2,7 @@
 
 Notes for coding agents. Part 1 is for adding Teovo to an app. Part 2 is for working in this repository.
 
-The packages aren't published yet. Until they are, link them from this repo (npm workspaces or `npm link`).
+The packages are on npm (`npm install @teovo/server @teovo/react @teovo/db`, and `npx teovo` for the CLI). See CHANGELOG.md when upgrading.
 
 ---
 
