@@ -52,4 +52,17 @@ describe('attachments', () => {
     expect((await s.send([file(small, 'image/jpeg')])).error).toMatch(/isn’t a type/)   // declared type must match the data
     expect(s.model.doStreamCalls).toHaveLength(0)
   })
+
+  it('refuse pictures and PDFs too big together for the model, by default under its 20 MB request', async () => {
+    const mb = (n: number) => `data:image/png;base64,${Buffer.alloc(n * 1024 * 1024).toString('base64')}`
+    const s = setup({})   // defaults: 5 MB a file, 12 MB together
+    expect((await s.send([file(mb(4)), file(mb(4)), file(mb(4)), file(mb(1))])).error)
+      .toBe('These files are too big together. Send at most 12 MB of pictures and PDFs in one message.')
+    expect(s.model.doStreamCalls).toHaveLength(0)
+    expect((await s.send([file(mb(4)), file(mb(4)), file(mb(4))])).status).toBe(200)
+    // Word and text files go to the model as their text, so they don't count.
+    const docs = setup({ types: ['image/png', 'text/plain'], maxTotalBytes: 1024 * 1024 })
+    const txt = `data:text/plain;base64,${Buffer.alloc(900 * 1024, 'a').toString('base64')}`
+    expect((await docs.send([{ type: 'text', text: 'read these' }, file(mb(1)), file(txt, 'text/plain', 'a.txt')])).status).toBe(200)
+  })
 })
