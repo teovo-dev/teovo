@@ -1,4 +1,5 @@
 import type { UIMessage } from 'ai'
+import { memoryTrail, type AuditEntry, type TrailStore } from './trail.js'
 import type { DashboardRows } from './dashboard.js'
 import type { TenantSettings } from './settings.js'
 import type { Identity, Proposal } from './tools.js'
@@ -110,6 +111,16 @@ export interface Storage {
   budgets(tenantId: string, userId: string): Promise<Budget[]>
 
   // Audit trail and miss log.
+  /**
+   * The audit trail (trail.ts): every change and admin action, chained by hash. Optional for older stores; without
+   * these, only card events are kept. memoryStorage, postgresStorage and supabaseStorage have them.
+   */
+  lastAudit?: TrailStore['lastAudit']
+  appendAudit?: TrailStore['appendAudit']
+  listAudit?: TrailStore['listAudit']
+  auditRange?: TrailStore['auditRange']
+  eraseAudit?: TrailStore['eraseAudit']
+  /** The older, simpler record of card decisions; still written for the dashboard and older admin screens. */
   addCardEvent(e: CardEvent): Promise<void>
   /** A tenant's card events, newest first; `before` (an ISO time) pages back, `userId` narrows to one person. */
   listCardEvents(tenantId: string, opts: { limit: number; before?: string; userId?: string }): Promise<CardEvent[]>
@@ -222,6 +233,7 @@ export interface MemoryRun extends Omit<RunRecord, 'status'> {
 const strip = ({ archived: _, ...t }: Thread & { archived?: boolean }): Thread => ({ ...t })
 
 export function memoryStorage() {
+  const trail = memoryTrail()
   const threads = new Map<string, Thread & { archived?: boolean }>()
   const messages = new Map<string, UIMessage[]>()
   const cards = new Map<string, StoredCard>()
@@ -247,7 +259,7 @@ export function memoryStorage() {
     title: threads.get(r.threadId)?.title ?? null,
     usage: sum(usageRows.filter((u) => u.runId === r.id)),
   })
-  const storage: Storage & { queue: RunQueue; events: typeof events; threads: typeof threads; messages: typeof messages; cards: typeof cards; runs: typeof runs; steps: typeof steps; usageRows: typeof usageRows; budgetRows: typeof budgetRows; settings: typeof settings; cardEvents: typeof cardEvents; misses: typeof misses } = {
+  const storage: Storage & { queue: RunQueue; events: typeof events; threads: typeof threads; messages: typeof messages; cards: typeof cards; runs: typeof runs; steps: typeof steps; usageRows: typeof usageRows; budgetRows: typeof budgetRows; settings: typeof settings; cardEvents: typeof cardEvents; misses: typeof misses; auditEntries: AuditEntry[] } = {
     events, threads, messages, cards, runs, steps, usageRows, budgetRows, settings, cardEvents, misses,
     async addCardEvent(e) { cardEvents.push({ ...e, at: e.at ?? new Date().toISOString() }) },
     async listCardEvents(tenantId, o) {
@@ -428,6 +440,8 @@ export function memoryStorage() {
     async budgets(tenantId, userId) {
       return budgetRows.filter((b) => b.tenantId === tenantId && (b.userId === '' || b.userId === userId)).map(({ tenantId: _, ...b }) => b)
     },
+    auditEntries: trail.entries,
+    lastAudit: trail.lastAudit, appendAudit: trail.appendAudit, listAudit: trail.listAudit, auditRange: trail.auditRange, eraseAudit: trail.eraseAudit,
   }
   return storage
 }

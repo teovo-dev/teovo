@@ -176,7 +176,8 @@ export async function decide<DB>(opts: {
     }
   }
 
-  // undo
+  // undo, and nothing else: an unknown decision is refused, never taken as undo.
+  if (decision !== 'undo') throw new CardError(400, 'Send confirm, skip or undo.')
   if (card.status !== 'confirmed') throw new CardError(409, 'Only a confirmed change can be undone.')
   const restoring = isSaved(card.undo) && applier?.restore
   if ((!applier?.undo && !restoring) || !card.reversible) throw new CardError(409, 'This change can’t be undone here.')
@@ -214,6 +215,7 @@ async function recordAppDecision(storage: Storage, card: StoredCard, h: AppCard,
     }
     return claim(['shown'], { status: 'confirmed', decidedBy: identity.userId, decidedAt: now.toISOString(), reversible: reversible === true })
   }
+  if (decision !== 'undo') throw new CardError(400, 'Send confirm, skip or undo.')
   if (card.decidedBy !== identity.userId) throw new CardError(403, 'Only the person who confirmed this can undo it.')
   if (!card.reversible) throw new CardError(409, 'This change can’t be undone here.')
   if (now.getTime() - new Date(card.decidedAt!).getTime() > rules.undoMs) throw new CardError(410, 'It’s too late to undo this here.')
