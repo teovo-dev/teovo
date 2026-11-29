@@ -308,6 +308,11 @@ export function supabaseStorage(db: SupabaseLike): Storage {
         return (rows as any[]).map((x) => ({ seq: x.seq as number, chunks: x.chunks as unknown[] }))
       },
     },
+    async threadRun(threadId, since) {
+      if (!UUID.test(threadId)) return null
+      const rows = await ok(db.from('tv_runs').select('id').eq('thread_id', threadId).in('status', ['queued', 'running']).gt('started_at', since.toISOString()).order('started_at', { ascending: false }).limit(1))
+      return (rows[0]?.id as string | undefined) ?? null
+    },
     async runningRuns(tenantId, userId, since) {
       const { count, error } = await db.from('tv_runs').select('id', { count: 'exact', head: true })
         .eq('tenant_id', tenantId).eq('user_id', userId).in('status', ['queued', 'running']).gt('started_at', since.toISOString())

@@ -261,6 +261,11 @@ export function postgresStorage(query: Query): Storage {
       const steps = await query('select * from tv_run_steps where run_id = $1 order by seq, id', [id])
       return { ...runSummary(r.rows[0], (await usageOf([id])).get(id) ?? {}), steps: steps.rows.map(stepRecord) }
     },
+    async threadRun(threadId, since) {
+      if (!/^[0-9a-f-]{36}$/i.test(threadId)) return null
+      const r = await query(`select id from tv_runs where thread_id = $1 and status in ('queued', 'running') and started_at > $2 order by started_at desc limit 1`, [threadId, since.toISOString()])
+      return (r.rows[0]?.id as string | undefined) ?? null
+    },
     async runningRuns(tenantId, userId, since) {
       const r = await query(`select count(*)::int as n from tv_runs where tenant_id = $1 and user_id = $2 and status in ('queued', 'running') and started_at > $3`, [tenantId, userId, since.toISOString()])
       return r.rows[0].n as number

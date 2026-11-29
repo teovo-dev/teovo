@@ -119,6 +119,7 @@ every time.
 | A note or page can't plant a memory: a remember card made after outside text waits for Confirm, and the memory keeps where it came from | Yes |
 | A memory reaches only its person (personal) or its tenant (business); only admins change business ones | Yes |
 | A noticed lesson is only a suggestion until its person keeps it | Yes |
+| A picture or document added to a running reply counts as outside text for the rest of it | Yes (`join.test.ts`) |
 | Outside text can't close its fence early, even if it knew the marker | Yes |
 | A reply that read outside text is marked, so the panel draws no outside links in it | Yes |
 | Staff can't reach an owner-only tool, even when the model calls it by name | Yes |

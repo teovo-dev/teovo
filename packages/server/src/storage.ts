@@ -145,6 +145,8 @@ export interface Storage {
   getRun?(tenantId: string, runId: string): Promise<RunDetail | null>
   /** Number of this person's runs still running that started after `since` (older ones count as abandoned). */
   runningRuns(tenantId: string, userId: string, since: Date): Promise<number>
+  /** The reply being written (queued or running) in this conversation, started after `since`: its run id, or null. Optional: without it, a message sent mid-reply starts its own reply. */
+  threadRun?(threadId: string, since: Date): Promise<string | null>
   addUsage(rows: UsageRow[]): Promise<void>
   /** Totals for the current day or month (UTC), for this person and for the whole tenant. */
   usage(tenantId: string, userId: string, period: Period): Promise<{ user: Totals; tenant: Totals }>
@@ -489,6 +491,10 @@ export function memoryStorage() {
     },
     async runningRuns(tenantId, userId, since) {
       return [...runs.values()].filter((r) => r.tenantId === tenantId && r.userId === userId && (r.status === 'running' || r.status === 'queued') && r.startedAt > since).length
+    },
+    async threadRun(threadId, since) {
+      return [...runs.values()].filter((r) => r.threadId === threadId && (r.status === 'running' || r.status === 'queued') && r.startedAt > since)
+        .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())[0]?.id ?? null
     },
     queue: {
       async enqueue(id, job) { const r = runs.get(id); if (r) r.job = structuredClone(job) },

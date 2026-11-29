@@ -729,10 +729,29 @@ describe('AssistantPanel', () => {
     await waitFor(() => expect(s.bodies.at(-1)).toEqual({ value: 'down', note: 'He paid yesterday' }))
   })
 
-  it('a message typed during a reply waits, can be taken back, and sends itself when the reply ends', async () => {
+  it('a message typed during a reply joins it: shown at once, answered in the same reply', async () => {
     let open!: () => void
     gate = { open: () => open(), wait: new Promise<void>((r) => { open = r }) }
-    const s = server([call('get_sales', {}), say('₹950'), say('Yesterday ₹800.')])
+    const s = server([call('get_sales', {}), say('Today ₹950, yesterday ₹800.')])
+    mount({ fetch: s.fetch })
+    await ask('sales?')
+    await screen.findByText('Looked up get sales…')
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+    await userEvent.type(screen.getByRole('textbox'), 'and yesterday?')
+    await userEvent.click(screen.getByRole('button', { name: 'Add to this reply' }))
+    expect(await screen.findByText('and yesterday?')).toBeTruthy()   // shown at once, as their message
+    await act(async () => { await new Promise((r) => setTimeout(r, 1200)); gate!.open() })   // the reply looks every second
+    await screen.findByText('Today ₹950, yesterday ₹800.')
+    expect(s.model.doStreamCalls).toHaveLength(2)
+    expect(JSON.stringify(s.model.doStreamCalls[1]!.prompt)).toContain('and yesterday?')
+    const texts = Array.from(document.querySelectorAll('.tv-user .tv-text')).map((e) => e.textContent)
+    expect(texts).toEqual(['sales?', 'and yesterday?'])
+  })
+
+  it("with the server's midReply 'queue', a message typed during a reply waits, can be taken back, and sends itself when the reply ends", async () => {
+    let open!: () => void
+    gate = { open: () => open(), wait: new Promise<void>((r) => { open = r }) }
+    const s = server([call('get_sales', {}), say('₹950'), say('Yesterday ₹800.')], true, {}, { midReply: 'queue' })
     mount({ fetch: s.fetch })
     await ask('sales?')
     await screen.findByText('Looked up get sales…')

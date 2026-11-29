@@ -74,7 +74,7 @@ export type CardState = {
 
 /** A ready-made chat panel. Unstyled apart from `tv-` class names; import '@teovo/react/styles.css' for defaults. */
 export function AssistantPanel(props: AssistantPanelProps) {
-  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, memoryWaiting, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
+  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, memoryWaiting, joinReply, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
   const [text, setText] = useState('')
   const busy = chat.status === 'submitted' || chat.status === 'streaming'
   // Unsent words are kept per conversation (in this tab), so switching chats or reloading doesn't lose them.
@@ -173,10 +173,15 @@ export function AssistantPanel(props: AssistantPanelProps) {
   function ask(t: string) {
     if ((!t.trim() && !files.length) || (policy.notice && !noticeAccepted)) return
     if (busy) {
-      // Pictures wait in the box; words wait in the queue (a second one joins the first).
       if (!t.trim()) return
-      setQueued((q) => (q ? `${q}\n${t.trim()}` : t.trim()))
       setText('')
+      // Added to the reply being written (the server's default); else it waits and goes when the reply ends.
+      const words = t.trim()
+      const pics = files.map((f) => ({ type: 'file' as const, mediaType: f.mediaType, filename: f.name, url: f.url }))
+      void (policy.midReply === 'queue' ? Promise.resolve(false) : joinReply(words, pics.map(({ type: _, ...f }) => f))).then((joined) => {
+        if (joined) { setFiles([]); return }
+        setQueued((q) => (q ? `${q}\n${words}` : words))
+      })
       return
     }
     // Remember what this person writes, so it can be completed next time (on this device only).
@@ -363,7 +368,9 @@ export function AssistantPanel(props: AssistantPanelProps) {
               <button type="button" className="tv-icon tv-new" aria-label="New chat" title="Start a new chat" onClick={newChat}>{icons.plus}<span aria-hidden="true">New chat</span></button>
             ) : null}
             {busy && text.trim()
-              ? <button type="submit" className="tv-send" aria-label="Send after this reply" title="Send when this reply ends (Enter)">{icons.send}</button>
+              ? (policy.midReply === 'queue'
+                ? <button type="submit" className="tv-send" aria-label="Send after this reply" title="Send when this reply ends (Enter)">{icons.send}</button>
+                : <button type="submit" className="tv-send" aria-label="Add to this reply" title="Add to the reply being written (Enter)">{icons.send}</button>)
               : busy
                 ? <button type="button" className="tv-send tv-stop" aria-label="Stop" title="Stop" onClick={stop}>{icons.stop}</button>
                 : <button type="submit" className="tv-send" aria-label="Send" title="Send (Enter)" disabled={!text.trim() && !files.length}>{icons.send}</button>}

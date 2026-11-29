@@ -108,6 +108,11 @@ interface AssistantState {
   /** What the panel shows: the conversation, the list of earlier ones, or what the assistant remembers. */
   view: 'chat' | 'history' | 'memory'
   setView: (view: 'chat' | 'history' | 'memory') => void
+  /**
+   * Add a message to the reply being written (the server's midReply 'join'): it shows at once and the reply answers it
+   * too. Resolves false when it can't join (no reply running, or the server queues them): send it after the reply.
+   */
+  joinReply: (text: string, files?: { mediaType: string; filename?: string; url: string }[]) => Promise<boolean>
   /** Lessons the assistant noticed, waiting for this person to keep or drop (with memory on). */
   memoryWaiting: number
   /** Read the waiting suggestions again (after a change under What I remember). */
@@ -407,6 +412,29 @@ export function AssistantProvider(props: AssistantProviderProps) {
     request('/allowance').then(async (res) => { if (res.ok) setAllowance(((await res.json()) as { allowance?: AllowanceItem[] }).allowance ?? []) }).catch(() => {})
   }, [request])
   useEffect(() => { refreshAllowance() }, [refreshAllowance])
+  const joinReply = useCallback(async (text: string, files: { mediaType: string; filename?: string; url: string }[] = []) => {
+    if (policy.midReply === 'queue' || !thread.current) return false
+    const message: TeovoMessage = { id: crypto.randomUUID(), role: 'user', parts: [...files.map((f) => ({ type: 'file' as const, ...f })), ...(text ? [{ type: 'text' as const, text }] : [])], metadata: { at: new Date().toISOString() } } as TeovoMessage
+    const res = await request('/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(bodyFor([message])) }).catch(() => null)
+    if (!res) return false
+    if (res.status === 202) {
+      // Shown at once, before the reply being written: that is where it is kept, and the reply answers it too.
+      chat.setMessages((ms) => {
+        const last = ms.at(-1)
+        return last?.role === 'assistant' ? [...ms.slice(0, -1), message, last] : [...ms, message]
+      })
+      return true
+    }
+    if (res.ok) {
+      // The reply ended just before: the server answered this one on its own. Show the conversation as saved.
+      await res.text().catch(() => '')
+      if (thread.current) await openThread(thread.current)
+      return true
+    }
+    await res.text().catch(() => '')
+    return false
+  }, [policy.midReply, request, chat])   // eslint-disable-line react-hooks/exhaustive-deps
+
   // Lessons the assistant noticed (after a correction, a thumbs-down note, an undone change), waiting for this person.
   const refreshMemory = useCallback(() => {
     if (!policy.memory) return
@@ -498,9 +526,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [request])
 
   const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
-    runAction, open, setOpen, view, setView, memoryWaiting, refreshMemory, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
+    runAction, open, setOpen, view, setView, memoryWaiting, refreshMemory, joinReply, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
     [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
-      runAction, open, setOpen, view, memoryWaiting, refreshMemory, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
+      runAction, open, setOpen, view, memoryWaiting, refreshMemory, joinReply, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
 
