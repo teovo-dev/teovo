@@ -11,7 +11,9 @@ export interface Page {
 }
 
 /** Chips above the input; the box's placeholder for this screen; example questions it shows in turn (Tab takes one). */
-export interface Suggestions { suggestions: string[]; placeholder?: string; examples?: string[] }
+/** A chip from the app's data checks or this person's repeated questions: `label` is shown, `ask` is sent. */
+export interface Nudged { id: string; label: string; ask: string; from: 'check' | 'habit' }
+export interface Suggestions { suggestions: string[]; placeholder?: string; examples?: string[]; nudges?: Nudged[] }
 
 /** Links under an answer to the records it came from. */
 export interface Sources { links: { label: string; to: string }[] }

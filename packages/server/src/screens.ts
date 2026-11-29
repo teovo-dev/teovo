@@ -111,6 +111,23 @@ export interface Suggestions {
   placeholder?: string
   /** Example questions the empty message box shows in turn (Tab takes the one showing). Up to 6. */
   examples?: string[]
+  /**
+   * Set by Teovo, not the app: what its data checks found (`nudges`) and this person's own repeated questions
+   * (`habits`). The panel shows them first, ranked by how often this person taps each one.
+   */
+  nudges?: Nudged[]
+}
+
+/** A chip from a data check or a habit: `label` is shown, `ask` is sent when it is tapped. */
+export interface Nudged { id: string; label: string; ask: string; from: 'check' | 'habit' }
+
+/**
+ * A data check run when the panel opens with nothing in it, e.g. orders unpaid for 5 days. Return what to show and
+ * what to ask when it is tapped, or null when there is nothing to say. Runs as the person (`db`), at most 3 s.
+ */
+export interface Nudge<DB = any> {
+  name: string
+  check: (ctx: { identity: Identity; db: DB; page?: Page }) => { label: string; ask: string } | null | undefined | Promise<{ label: string; ask: string } | null | undefined>
 }
 
 /**
@@ -128,7 +145,7 @@ export function tidy(s: Suggestions): Suggestions {
   const suggestions = [...new Set(s.suggestions.map(clean).filter(Boolean))].slice(0, MAX_CHIPS)
   const placeholder = s.placeholder ? clean(s.placeholder) : undefined
   const examples = [...new Set((s.examples ?? []).map(clean).filter(Boolean))].slice(0, 6)
-  return { suggestions, ...(placeholder ? { placeholder } : {}), ...(examples.length ? { examples } : {}) }
+  return { suggestions, ...(placeholder ? { placeholder } : {}), ...(examples.length ? { examples } : {}), ...(s.nudges?.length ? { nudges: s.nudges.slice(0, 6) } : {}) }
 }
 
 /** A page from the request body or query string, with anything malformed dropped. */

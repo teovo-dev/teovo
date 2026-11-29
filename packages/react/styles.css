@@ -201,6 +201,8 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-chips { display: flex; gap: 8px; padding: 0 16px 10px; overflow-x: auto; scrollbar-width: none; }
 .tv-chips::-webkit-scrollbar { display: none; }
 .tv-chip { flex: none; border: 1px solid var(--tv-border); border-radius: 999px; padding: 6px 12px; background: var(--tv-bg); font-size: 0.875em; white-space: nowrap; transition: background 0.15s, border-color 0.15s; }
+.tv-chip-nudge { border-color: color-mix(in srgb, var(--tv-accent) 45%, var(--tv-border)); background: color-mix(in srgb, var(--tv-accent) 7%, var(--tv-bg)); }
+.tv-chip-nudge[data-from='check']::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--tv-accent); margin-right: 6px; vertical-align: 1px; }
 .tv-chip:hover { background: var(--tv-subtle); border-color: color-mix(in srgb, var(--tv-accent) 40%, var(--tv-border)); }
 
 /* ---------- Steps: what the assistant did ---------- */
@@ -489,3 +491,13 @@ ol.tv-dash-list { counter-reset: q; }
 .tv-key-form { display: flex; gap: 8px; flex-wrap: wrap; }
 .tv-key-form input, .tv-key-form select { flex: 1 1 220px; min-width: 0; padding: 7px 10px; border: 1px solid var(--tv-border); border-radius: 8px; background: var(--tv-bg); color: inherit; font: inherit; }
 .tv-key-form select { flex: 0 1 auto; }
+
+/* Thumbs down: what was wrong */
+.tv-msg-actions:has(.tv-why) { flex-wrap: wrap; }
+.tv-why { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 10px; border: 1px solid var(--tv-border); border-radius: var(--tv-radius); background: var(--tv-subtle); }
+.tv-why-title { font-size: 0.85em; font-weight: 600; }
+.tv-why-reasons { display: flex; flex-wrap: wrap; gap: 6px; }
+.tv-why-reasons .tv-chip { white-space: normal; }
+.tv-why-own { display: flex; gap: 6px; align-items: center; }
+.tv-why-own input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--tv-border); border-radius: 8px; background: var(--tv-bg); color: inherit; font: inherit; font-size: 0.9em; }
+.tv-why-thanks { font-size: 0.8em; color: var(--tv-muted); }

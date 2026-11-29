@@ -631,6 +631,67 @@ describe('AssistantPanel', () => {
     expect(JSON.stringify(s.model.doStreamCalls[1]!.prompt)).toContain('The document is still loading.')
   })
 
+  it('nudges come first, and the one this person taps most moves to the front', async () => {
+    localStorage.removeItem('teovo-nudge-taps')
+    const s = server([say('3 orders.'), say('2 products.')], true, {}, {
+      suggestions: () => ({ suggestions: ['What sold best?'] }),
+      nudges: [
+        { name: 'unpaid', check: () => ({ label: '3 unpaid for 5+ days', ask: 'Show orders unpaid for more than 5 days' }) },
+        { name: 'stock', check: () => ({ label: '2 products out of stock', ask: 'Which products are out of stock?' }) },
+      ],
+    })
+    const view = mount({ fetch: s.fetch })
+    const chips = async () => Array.from((await screen.findByRole('group', { name: 'Suggestions' })).querySelectorAll('button')).map((b) => b.textContent)
+    await waitFor(async () => expect(await chips()).toEqual(['3 unpaid for 5+ days', '2 products out of stock', 'What sold best?']))
+    await userEvent.click(screen.getByRole('button', { name: '2 products out of stock' }))
+    expect(s.bodies.at(-1).message.parts[0].text).toBe('Which products are out of stock?')
+    await screen.findByText('3 orders.')
+    view.unmount()
+    mount({ fetch: s.fetch })
+    await waitFor(async () => expect((await chips())[0]).toBe('2 products out of stock'))
+  })
+
+  it('reads a reply aloud in the tenant\'s language, without markdown, and stops on a second press', async () => {
+    const spokenNow: { text: string; lang: string; voice?: string }[] = []
+    let cancelled = 0
+    class Utterance { lang = ''; voice?: { lang: string; name: string }; onend?: () => void; onerror?: () => void; constructor(public text: string) {} }
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    vi.stubGlobal('speechSynthesis', {
+      getVoices: () => [{ lang: 'en-US', name: 'US' }, { lang: 'en-IN', name: 'India' }],
+      speak: (u: Utterance) => spokenNow.push({ text: u.text, lang: u.lang, voice: u.voice?.name }),
+      cancel: () => { cancelled++ },
+    })
+    try {
+      const s = server([say('**Riya Sharma** owes ₹880.\n\n- Order #147\n- [Open it](/orders/147)')], true, {}, { formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' } })
+      mount({ fetch: s.fetch })
+      await ask('who owes?')
+      await userEvent.click(await screen.findByRole('button', { name: 'Read aloud' }))
+      expect(spokenNow).toEqual([{ text: 'Riya Sharma owes ₹880. Order #147. Open it', lang: 'en-IN', voice: 'India' }])
+      const before = cancelled
+      await userEvent.click(screen.getByRole('button', { name: 'Stop reading' }))
+      expect(cancelled).toBe(before + 1)
+      expect(screen.getByRole('button', { name: 'Read aloud' })).toBeTruthy()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('a thumbs down asks what was wrong, and the reason is saved with the rating', async () => {
+    const s = server([say('Riya owes ₹500.'), say('Kabir owes ₹1,400.')])
+    mount({ fetch: s.fetch })
+    await ask('who owes?')
+    await userEvent.click(await screen.findByRole('button', { name: 'Bad answer' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Wrong numbers' }))
+    await screen.findByText('Thanks, noted.')
+    expect(s.bodies.filter((b) => 'value' in b)).toEqual([{ value: 'down' }, { value: 'down', note: 'Wrong numbers' }])
+    expect(screen.queryByRole('form', { name: 'What was wrong?' })).toBeNull()
+    // Their own words work too.
+    await ask('and Kabir?')
+    const bad = await screen.findAllByRole('button', { name: 'Bad answer' })
+    await userEvent.click(bad.at(-1)!)
+    await userEvent.type(screen.getByRole('textbox', { name: 'What was wrong' }), 'He paid yesterday')
+    await userEvent.click(screen.getByRole('button', { name: 'Send reason' }))
+    await waitFor(() => expect(s.bodies.at(-1)).toEqual({ value: 'down', note: 'He paid yesterday' }))
+  })
+
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
     const { chartView } = await import('@teovo/server')
     expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: '₹4,200' }] }).success).toBe(false)

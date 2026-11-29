@@ -21,7 +21,7 @@ import { checkMessage, type AttachmentRules } from './attachments.js'
 import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
 import { checkFormats, DEFAULT_FORMATS, formatsText, todayText, type Formats } from './formats.js'
 import { DEFAULT_SETTINGS, noticeId, SettingsError, settingsText, validateSettings, type TenantSettings } from './settings.js'
-import { findScreen, readPage, screenPath, screensText, screenText, tidy, type Page, type ScreenFn, type ScreenInfo, type SuggestionsFn } from './screens.js'
+import { findScreen, readPage, screenPath, screensText, screenText, tidy, type Nudge, type Nudged, type Page, type ScreenFn, type ScreenInfo, type Suggestions, type SuggestionsFn } from './screens.js'
 import { z } from 'zod'
 import { bytesOf, COULD_NOT_HEAR, readWith, ReaderError, transcribeWith, type ReaderDef, type ReaderInput, type Transcriber } from './readers.js'
 export type { Page } from './screens.js'
@@ -93,6 +93,16 @@ export interface AssistantConfig<DB = unknown> {
   screen?: ScreenFn<DB>
   /** Chips above the input and the hint inside it; also called after each reply for follow-ups. */
   suggestions?: SuggestionsFn<DB>
+  /**
+   * Data checks that become chips when the panel opens empty, e.g. "3 orders unpaid for 5+ days" (tapping asks
+   * "Show orders unpaid for more than 5 days"). Each runs as the person, at most 3 s; one that fails is left out. See Nudge.
+   */
+  nudges?: Nudge<DB>[]
+  /**
+   * Chips for questions this person asked at least `min` times in the last `days` days (default 2 in 30), so a
+   * daily question is one tap away. Needs a storage with the run log. Default: off.
+   */
+  habits?: boolean | { days?: number; min?: number }
   /**
    * How to apply each kind of card when the user confirms it, keyed by the card's `kind`: an applier that runs here,
    * or { inApp: true } when the app applies it in the browser (AssistantProvider onCard) and the server only records it.
@@ -1575,15 +1585,53 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function suggestions(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
-    if (!config.suggestions || ((await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS).enabled === false) return json(200, { suggestions: [] })
+    const any = config.suggestions || config.nudges?.length || config.habits
+    if (!any || ((await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS).enabled === false) return json(200, { suggestions: [] })
     const q = new URL(req.url).searchParams
     const page = readPage({ path: q.get('path'), title: q.get('title'), record: { type: q.get('recordType'), id: q.get('recordId') } })
-    try {
-      return json(200, tidy(await config.suggestions({ identity, page, db: await config.asUser(identity, req) })))
-    } catch (e) {
-      config.on?.error?.(e, { identity, threadId: '' })
-      return json(200, { suggestions: [] })
+    const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: '' })
+    const db = await config.asUser(identity, req)
+    const [base, nudged] = await Promise.all([
+      config.suggestions ? Promise.resolve().then(() => config.suggestions!({ identity, page, db })).catch((e) => { report(e); return { suggestions: [] } as Suggestions }) : { suggestions: [] } as Suggestions,
+      nudgesFor(identity, db, page, report),
+    ])
+    return json(200, tidy({ ...base, ...(nudged.length ? { nudges: nudged } : {}) }))
+  }
+
+  /** What the data checks found, and this person's repeated questions, as chips. */
+  async function nudgesFor(identity: Identity, db: DB, page: Page | undefined, report: (e: unknown) => void): Promise<Nudged[]> {
+    const clean = (t: unknown) => (typeof t === 'string' ? t.replace(/\s+/g, ' ').trim().slice(0, 120) : '')
+    const found = await Promise.all((config.nudges ?? []).map(async (n): Promise<Nudged | null> => {
+      try {
+        const r = await Promise.race([
+          Promise.resolve().then(() => n.check({ identity, db, ...(page ? { page } : {}) })),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+        ])
+        const label = clean(r?.label), ask = clean(r?.ask)
+        return label && ask ? { id: `check:${n.name}`, label, ask, from: 'check' } : null
+      } catch (e) { report(e); return null }
+    }))
+    const out = found.filter((x): x is Nudged => x !== null)
+    if (config.habits && config.storage.listRuns) {
+      const { days = 30, min = 2 } = typeof config.habits === 'object' ? config.habits : {}
+      const since = new Date(Date.now() - days * 86_400_000).toISOString()
+      try {
+        const runs = (await config.storage.listRuns(identity.tenantId, { userId: identity.userId, limit: 300 })).filter((r) => r.startedAt >= since && r.question)
+        const asked = new Map<string, { text: string; count: number }>()
+        for (const r of runs) {
+          const key = r.question!.toLowerCase().replace(/\s+/g, ' ').replace(/[\s?.!]+$/, '').trim()
+          if (key.length < 4) continue
+          const a = asked.get(key) ?? { text: clean(r.question), count: 0 }
+          a.count++
+          asked.set(key, a)
+        }
+        const taken = new Set(out.map((o) => o.ask.toLowerCase()))
+        for (const a of [...asked.values()].filter((a) => a.count >= min && !taken.has(a.text.toLowerCase())).sort((x, y) => y.count - x.count).slice(0, 3)) {
+          out.push({ id: `habit:${a.text.toLowerCase()}`.slice(0, 120), label: a.text, ask: a.text, from: 'habit' })
+        }
+      } catch (e) { report(e) }
     }
+    return out
   }
 
   async function tenantSettings(req: Request): Promise<Response> {

@@ -37,6 +37,8 @@ export interface AssistantPanelProps {
   renderAction?: (action: Action) => ReactNode
   /** Show suggestion chips above the input. Default true (they only appear when the server has some). */
   showSuggestions?: boolean
+  /** A Read aloud button under each reply, spoken by the browser's own voice in the tenant's language. Default true (shown where the browser can speak). */
+  readAloud?: boolean
   /**
    * The line above the message box that says which page the assistant sees, e.g. "On Orders · filter: unpaid".
    * Default on, whenever the app reports a page with useAssistantContext. Pass false to hide it, or a function to word it.
@@ -80,6 +82,10 @@ export function AssistantPanel(props: AssistantPanelProps) {
   })
   // The empty box shows the screen's example questions in turn; Tab takes the one showing.
   const examples = suggestions.examples ?? []
+  // Data checks and habits first, the ones this person taps most at the front (counted in this browser).
+  const [taps, setTaps] = useState<Record<string, number>>(() => readTaps())
+  const nudges = [...(suggestions.nudges ?? [])].map((n, i) => ({ n, i })).sort((a, b) => (taps[b.n.id] ?? 0) - (taps[a.n.id] ?? 0) || a.i - b.i).map(({ n }) => n).slice(0, 3)
+  const tapped = (id: string) => setTaps((t) => { const next = { ...t, [id]: (t[id] ?? 0) + 1 }; writeTaps(next); return next })
   const [exampleAt, setExampleAt] = useState(0)
   useEffect(() => {
     setExampleAt(0)
@@ -168,9 +174,14 @@ export function AssistantPanel(props: AssistantPanelProps) {
         {busy && !showsSomething(chat.messages.at(-1)) ? <div className="tv-thinking" role="status" aria-label="Thinking"><span /><span /><span /></div> : null}
         {chat.error ? <div className="tv-error" role="alert">{errorText(chat.error)}</div> : null}
       </div>
-      {props.showSuggestions !== false && !busy && suggestions.suggestions.length && !(policy.notice && !noticeAccepted) ? (
+      {props.showSuggestions !== false && !busy && (suggestions.suggestions.length || nudges.length) && !(policy.notice && !noticeAccepted) ? (
         <div className="tv-chips" role="group" aria-label="Suggestions">
-          {suggestions.suggestions.map((s) => <button key={s} type="button" className="tv-chip" onClick={() => ask(s)}>{s}</button>)}
+          {nudges.map((n) => (
+            <button key={n.id} type="button" className="tv-chip tv-chip-nudge" data-from={n.from} title={n.from === 'habit' ? 'You ask this often' : n.ask}
+              onClick={() => { tapped(n.id); ask(n.ask) }}>{n.label}</button>
+          ))}
+          {suggestions.suggestions.filter((s) => !nudges.some((n) => n.ask.toLowerCase() === s.toLowerCase() || n.label.toLowerCase() === s.toLowerCase()))
+            .slice(0, Math.max(0, 4 - nudges.length)).map((s) => <button key={s} type="button" className="tv-chip" onClick={() => ask(s)}>{s}</button>)}
         </div>
       ) : null}
       {files.length ? (
@@ -333,7 +344,7 @@ function Message({ message, ask, stopped, last, busy, ...props }: { message: Teo
           <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" title="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button>
         </div>
       ) : null}
-      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} /> : null}
+      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} readAloud={props.readAloud !== false} /> : null}
     </div>
   )
 }
@@ -443,19 +454,46 @@ function StepRow({ step, label, details }: { step: StepView; label: string; deta
 }
 
 /** Under a finished reply: copy it, rate it, and (the latest one) ask for it again. */
-function ReplyActions({ message, last, text }: { message: TeovoMessage; last: boolean; text: string }) {
+function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessage; last: boolean; text: string; readAloud: boolean }) {
   const { chat, rate } = useAssistant()
+  const [speaking, setSpeaking] = useState(false)
+  const canSpeak = readAloud && Boolean(text) && typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
+  useEffect(() => () => { if (speakingNow === message.id) { window.speechSynthesis?.cancel(); speakingNow = undefined } }, [message.id])
+  function speak() {
+    const synth = window.speechSynthesis
+    if (speaking) { synth.cancel(); setSpeaking(false); return }
+    synth.cancel()   // one reply at a time
+    const u = new SpeechSynthesisUtterance(spoken(text))
+    const lang = message.metadata?.formats?.locale ?? navigator.language
+    u.lang = lang
+    const voice = synth.getVoices().find((v) => v.lang === lang) ?? synth.getVoices().find((v) => v.lang.split('-')[0] === lang.split('-')[0])
+    if (voice) u.voice = voice
+    u.onend = u.onerror = () => { if (speakingNow === message.id) speakingNow = undefined; setSpeaking(false) }
+    speakingNow = message.id
+    setSpeaking(true)
+    synth.speak(u)
+  }
   const [copied, setCopied] = useState(false)
   const [rating, setRating] = useState<'up' | 'down' | null>(null)
   const [error, setError] = useState<string>()
   const runId = message.metadata?.runId
+  // After a thumbs down: a few reasons to tap, or their own words; sent with the rating, for the run viewer and dashboard.
+  const [asking, setAsking] = useState(false)
+  const [why, setWhy] = useState('')
+  const [thanked, setThanked] = useState(false)
   async function give(v: 'up' | 'down') {
     if (!runId) return
     const next = rating === v ? null : v
     const before = rating
     setRating(next)
     setError(undefined)
-    try { await rate(runId, next) } catch (e) { setRating(before); setError(e instanceof Error ? e.message : String(e)) }
+    setAsking(next === 'down')
+    setThanked(false)
+    try { await rate(runId, next) } catch (e) { setRating(before); setAsking(false); setError(e instanceof Error ? e.message : String(e)) }
+  }
+  async function tell(reason: string) {
+    if (!runId || !reason.trim()) return
+    try { await rate(runId, 'down', reason); setAsking(false); setWhy(''); setThanked(true) } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   return (
     <div className="tv-msg-actions">
@@ -465,6 +503,10 @@ function ReplyActions({ message, last, text }: { message: TeovoMessage; last: bo
           {copied ? icons.check : icons.copy}
         </button>
       ) : null}
+      {canSpeak ? (
+        <button type="button" className="tv-icon tv-icon-sm" aria-label={speaking ? 'Stop reading' : 'Read aloud'} title={speaking ? 'Stop reading' : 'Read aloud'}
+          aria-pressed={speaking} onClick={speak}>{speaking ? icons.mute : icons.speak}</button>
+      ) : null}
       {runId ? (
         <>
           <button type="button" className="tv-icon tv-icon-sm" aria-label="Good answer" title="Good answer" aria-pressed={rating === 'up'} onClick={() => void give('up')}>{icons.up}</button>
@@ -472,9 +514,53 @@ function ReplyActions({ message, last, text }: { message: TeovoMessage; last: bo
         </>
       ) : null}
       {last ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Try again" title="Try again" onClick={() => void chat.regenerate()}>{icons.again}</button> : null}
+      {thanked ? <span className="tv-why-thanks" role="status">Thanks, noted.</span> : null}
       {error ? <span className="tv-error" role="alert">{error}</span> : null}
+      {asking ? (
+        <form className="tv-why" aria-label="What was wrong?" onSubmit={(e) => { e.preventDefault(); void tell(why) }}>
+          <span className="tv-why-title">What was wrong?</span>
+          <div className="tv-why-reasons">
+            {WHY.map((r) => <button key={r} type="button" className="tv-chip" onClick={() => void tell(r)}>{r}</button>)}
+          </div>
+          <div className="tv-why-own">
+            <input value={why} onChange={(e) => setWhy(e.target.value.slice(0, 500))} placeholder="Or say what was wrong" aria-label="What was wrong" />
+            <button type="submit" className="tv-btn" aria-label="Send reason" disabled={!why.trim()}>Send</button>
+            <button type="button" className="tv-icon tv-icon-sm" aria-label="Close" title="Close" onClick={() => setAsking(false)}>{icons.cross}</button>
+          </div>
+        </form>
+      ) : null}
     </div>
   )
+}
+
+const WHY = ['Wrong numbers', 'Didn’t answer my question', 'Too long', 'Didn’t do what I asked']
+
+/** The reply now being read aloud (one at a time across the panel). */
+let speakingNow: string | undefined
+
+/** A reply as it should sound: no markdown marks, tables read row by row, links by their words. */
+export function spoken(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s*\|?\s*:?-{2,}.*$/gm, '')
+    .replace(/\|/g, ', ')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/[*_`~]+/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s*\n\s*/g, '. ').replace(/(\.\s*){2,}/g, '. ').replace(/,\s*\./g, '.')
+    .trim()
+}
+
+const TAPS = 'teovo-nudge-taps'
+function readTaps(): Record<string, number> {
+  try { const v = JSON.parse(localStorage.getItem(TAPS) ?? '{}') as unknown; return v && typeof v === 'object' ? v as Record<string, number> : {} } catch { return {} }
+}
+function writeTaps(t: Record<string, number>) {
+  // Keep the 50 most tapped, so the list never grows without end.
+  try { localStorage.setItem(TAPS, JSON.stringify(Object.fromEntries(Object.entries(t).sort((a, b) => b[1] - a[1]).slice(0, 50)))) } catch { /* storage off: no ranking */ }
 }
 
 const FINAL = { confirmed: 'confirmed', skipped: 'skipped', undone: 'undone', expired: 'expired' } as const
@@ -610,6 +696,8 @@ const icons = {
   again: svg(<path d="M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.3L3 16M3 21v-5h5" />),
   chevron: svg(<path d="M9 6l6 6-6 6" />),
   cross: svg(<path d="M6 6l12 12M18 6L6 18" />),
+  speak: svg(<><path d="M11 5L6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></>),
+  mute: svg(<><path d="M11 5L6 9H3v6h3l5 4z" /><path d="M16 9l5 6M21 9l-5 6" /></>),
 }
 
 /** True when the reply on screen already shows text, a view, a card, a button or a running step. */
