@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When `runs.enqueue` throws, the reply still waits (the error goes to `on.error`), and `sweep` hands a reply still
+  waiting after `runs.requeueMs` (60 s) to the app's queue again. Key jobs by `runId` so repeats collapse.
 - Tools get `ctx.runId`, `ctx.threadId` and `ctx.signal` (aborted on Stop); `instructions` as a function gets the
   message's `text`, `runId` and `threadId`; done-checks get each tool call's `output` or `error`, and `runId` and
   `threadId`.

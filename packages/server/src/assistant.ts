@@ -365,9 +365,13 @@ export interface RunsConfig<DB = unknown> {
    * when the server running it stopped and its lease ran out, so it is carried on in seconds whatever the queue's own
    * timeout (`teovo.sweep()` on a schedule finds those; anyone streaming the reply does too). The app's job calls
    * `teovo.runQueued(runId)`. `priority`: 10 for a person waiting, 0 for a reply the app started. With it, `inline`
-   * defaults to false.
+   * defaults to false. If it throws, the reply still waits and `sweep` hands it over again after `requeueMs`. A reply
+   * may be handed over more than once (it runs once): key the job by `runId` so repeats collapse (pg-boss
+   * `singletonKey`, BullMQ `jobId`).
    */
   enqueue?: (job: { runId: string; priority: number; again: boolean }) => Promise<void> | void
+  /** With `enqueue`: `sweep` hands a reply still waiting to start after this long to the app's queue again. Default 60 s. */
+  requeueMs?: number
 }
 
 export interface RoleSpec {
@@ -1004,7 +1008,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   async function launch(rc: Omit<ReplyCtx<DB>, 'signal' | 'end'>): Promise<{ done: Promise<void> } | null> {
     const priority = (rc.message.metadata as { from?: string } | undefined)?.from === 'app' ? 0 : 10
     await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId), held: rc.held, ...(rc.ownKey ? { ownKey: true } : {}), queuedAt: new Date().toISOString(), priority })
-    if (config.runs?.enqueue) await config.runs.enqueue({ runId: rc.runId, priority, again: false })
+    // The app's queue may be down for a moment: the reply still waits, and sweep hands it over again.
+    if (config.runs?.enqueue) await Promise.resolve().then(() => config.runs!.enqueue!({ runId: rc.runId, priority, again: false })).catch((e) => config.on?.error?.(e, { identity: rc.identity, threadId: rc.thread.id }))
     if (config.runs?.inline === false || (config.runs?.enqueue && config.runs.inline === undefined)) return null
     const claimed = await queue!.claim(rc.runId, worker, leaseMs)
     const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior } = rc
@@ -3141,15 +3146,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       return { status: st?.status ?? 'failed' }
     },
     /**
-     * Long runs on the app's own queue: hand back replies whose server stopped (lease ran out) so they are carried on.
-     * Call it on a schedule, e.g. every 30 seconds from the queue's cron. Returns how many were handed back.
+     * Long runs on the app's own queue: hand back replies whose server stopped (lease ran out) so they are carried on,
+     * and replies still waiting to start after `runs.requeueMs` (the app's queue lost or never got the job). Call it on
+     * a schedule, e.g. every 30 seconds from the queue's cron. Returns how many were handed back.
      */
     async sweep(opts: { max?: number } = {}): Promise<number> {
       if (!queue || !config.runs?.enqueue) return 0
       let n = 0
       for (const id of await queue.waiting(opts.max ?? 50)) {
         const st = await queue.state(id)
-        if (st?.status === 'running' && (await handBack(id))) n++
+        const stale = st?.status === 'queued' && st.job?.queuedAt && Date.now() - Date.parse(st.job.queuedAt) > (config.runs.requeueMs ?? 60_000)
+        if ((st?.status === 'running' || stale) && (await handBack(id))) n++
       }
       return n
     },
