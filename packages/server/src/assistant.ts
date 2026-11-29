@@ -3219,6 +3219,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     audit: (): AuditFinding[] => auditConfig(config),
     /** Mount under any path, e.g. app.all('/api/assistant/*', teovo.fetch). Handles POST …/chat (a message sent again replaces it and what came after), POST …/runs/:id/rating, GET or POST …/threads (POST takes { limit, q } as a JSON body), GET …/threads/:id, POST …/threads/:id/archive, GET or POST …/suggestions (POST takes { path, title, recordType, recordId }), GET/PUT …/settings and POST …/cards/:id/(confirm|skip|undo). */
     async fetch(req: Request, ctx?: WaitUntil): Promise<Response> {
+      const res = await answer()
+      // Conversations, cards and admin lists are one person's: no CDN or proxy in front (Firebase Hosting, a
+      // company proxy) may keep a copy. A route that sets its own (pictures, by their id) keeps it; the AI SDK's
+      // no-cache on streams still lets a proxy store them, so it is replaced.
+      const cc = res.headers.get('cache-control')
+      if (!cc || cc === 'no-cache') { try { res.headers.set('cache-control', 'private, no-store') } catch { /* fixed headers */ } }
+      return res
+      async function answer(): Promise<Response> {
       if (!sameSite(req, config.allowedOrigins, config.trustProxy)) return json(403, { error: 'This request came from another site.' })
       if (signIns?.blocked(req)) return json(429, { error: 'Too many failed sign-ins. Try again in a few minutes.' })
       const route = async (): Promise<Response> => {
@@ -3282,6 +3290,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // Never a stack trace or a database message to the browser: a plain sentence, and the details to on.error.
         config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' })
         return json(500, { error: 'Something went wrong. Nothing was changed.' })
+      }
       }
     },
   }
