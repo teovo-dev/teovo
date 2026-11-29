@@ -606,6 +606,12 @@ grant execute on function ${SERVER_FUNCTIONS.join(', ')} to ${roleList(rls.roles
   return { id: `0040_access_${mode}_${hash}`, sql: parts.join('\n') }
 }
 
+/** Tenant settings: how far each kind of change may go without Confirm (lowered from the app's levels). */
+const changeLevels: Migration = {
+  id: '0033_change_levels',
+  sql: `alter table tv_tenant_settings add column if not exists change_levels jsonb;`,
+}
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -633,7 +639,7 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   if (options.features?.proposals) list.push(cardSource)
   list.push(threadPins)
   if (options.features?.files) list.push(filesOutliveThreads)
-  list.push(usageGuard, auditTrail)
+  list.push(usageGuard, auditTrail, changeLevels)
   // Last: who may do what, over every table above (its id changes when the tables or the rules do).
   const every = [...tables, ...later, 'tv_run_events', 'tv_audit']
   list.push(accessMigration(every, options.rls))

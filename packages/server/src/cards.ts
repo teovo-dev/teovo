@@ -27,13 +27,26 @@ export interface CardApplier<P = any, DB = any> {
   /** Undo by putting back what `snapshot` saved. Used when apply returned no `undo` of its own. */
   restore?: (saved: unknown, payload: P, ctx: ToolContext<DB>) => Promise<void> | void
   /**
-   * 'low': a small change that is easy to take back (a status, a note, a tag) is applied as soon as the card is made,
-   * without Confirm; the card shows it done, with Undo for `undoMs`. It still waits for Confirm when this applier has
-   * no `undo`, when the card was prepared after reading outside text (a customer message, a picture), when the
-   * person's role may not confirm it, or when no one is at the screen (a reply the app started). Default: every card
-   * waits for Confirm.
+   * How far this kind of change may go without Confirm. Default: every card waits for Confirm.
+   * - 'low': a small change that is easy to take back (a status, a note, a tag) is applied as soon as the card is
+   *   made; the card shows it done, with Undo for `undoMs`. It waits for Confirm when the card was prepared after
+   *   reading outside text (a customer message, a picture, a document, a web page).
+   * - 'gated': applied as soon as the card is made **even after outside text**, because the app has its own guard
+   *   after the change (the work it queues is reviewed before anything goes live). The card names the outside text,
+   *   and `apply` gets it in `ctx.change.outside`: hold the work for review when it is there. At most
+   *   `cardRules.gatedPerReply` such changes per reply; the rest wait for Confirm. Needs `undo` (or snapshot and
+   *   restore): createAssistant refuses a gated kind without one.
+   * Either way it waits for Confirm when the applier can't undo it, needs `approval`, its `allow` refuses it, the
+   * person's role may not confirm it, or no one is at the screen (a reply the app started). A tenant can lower it in
+   * its settings (`changeLevels`), never raise it.
    */
-  risk?: 'low'
+  risk?: 'low' | 'gated'
+  /**
+   * 'outside': the change reaches the world beyond the app (publishes, posts, sends, spends money). Only a label: it
+   * is shown to tenant admins with the levels, and `teovo audit` reports a risk when such a kind is 'gated' and a check
+   * when it is 'low'.
+   */
+  reach?: 'outside'
   /**
    * A rule on the change itself, checked at Confirm with the confirming person's context: return true to allow it,
    * or a sentence saying why not, e.g. `(p, ctx) => p.amount <= 500 || ctx.identity.role === 'owner' || 'Refunds over
@@ -105,7 +118,18 @@ export interface CardRules {
   ttlMs: number
   /** How long after confirming a change can be undone. Default 10 minutes. */
   undoMs: number
+  /** The most 'gated' changes applied without Confirm in one reply; the rest wait for Confirm. Default 3. */
+  gatedPerReply?: number
 }
+
+/** How far a kind of change goes without Confirm: the app's `risk`, lowered (never raised) by the tenant's setting. */
+export type ChangeLevel = 'confirm' | 'low' | 'gated'
+const RANK: Record<ChangeLevel, number> = { confirm: 0, low: 1, gated: 2 }
+export function changeLevel(applier: { risk?: 'low' | 'gated' } | undefined, tenant?: ChangeLevel): ChangeLevel {
+  const app: ChangeLevel = applier?.risk ?? 'confirm'
+  return tenant && RANK[tenant] < RANK[app] ? tenant : app
+}
+export const levelRank = (l: ChangeLevel) => RANK[l]
 
 /** Marks a card's undo data as a version saved by `snapshot`, to be put back with `restore`. */
 const SAVED = '__teovoSaved'
@@ -127,6 +151,8 @@ export async function decide<DB>(opts: {
   identity: Identity; ctx: () => Promise<ToolContext<DB>>; id: string; decision: Decision
   /** For an app-applied card: whether the app can take the change back (what its onCard returned). */
   reversible?: boolean
+  /** Applied as the card was made, by its level, not by a person's Confirm. */
+  atOnce?: boolean
 }): Promise<StoredCard> {
   const { storage, identity, id, decision, rules } = opts
   const card = await storage.getCard(identity.tenantId, identity.userId, id)
@@ -159,7 +185,9 @@ export async function decide<DB>(opts: {
       }
       card.payload = applier.migrate(card.payload, card.version ?? 1)
     }
-    const ctx = await opts.ctx()
+    // What apply knows about how it came to be applied: any outside text read before the card, and whether a person
+    // confirmed it or its level applied it at once.
+    const ctx = { ...(await opts.ctx()), change: { outside: [...(card.untrustedSources ?? [])], atOnce: Boolean(opts.atOnce) } }
     // A rule on the change itself, and a second person when it says so (or always, for four-eyes changes).
     const verdict = applier.allow ? await applier.allow(card.payload, ctx) : true
     if (verdict !== true && !applier.approval) throw new CardError(403, typeof verdict === 'string' && verdict ? verdict : 'This change isn’t allowed.')

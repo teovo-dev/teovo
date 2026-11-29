@@ -18,7 +18,7 @@ export { DOCUMENT_TYPES, documentText, IMAGE_TYPES, TEXT_TYPES, wordText, type D
 export { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, memoryFiles, picturesOnce, storeFiles, type FileRules, type FileStore, type StoredFile } from './files.js'
 export { checkFormats, DEFAULT_FORMATS, formatsText, todayText, type Formats } from './formats.js'
 export { DEFAULT_SETTINGS, settingsText, validateSettings, type TenantSettings } from './settings.js'
-export { cardForModel, CardError, publicCard, type AppCard, type ApplyResult, type CardApplier, type CardHandler, type CardRules, type Decision } from './cards.js'
+export { cardForModel, CardError, changeLevel, publicCard, type ChangeLevel, type AppCard, type ApplyResult, type CardApplier, type CardHandler, type CardRules, type Decision } from './cards.js'
 export { checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
 export { fallbackModel } from './fallback.js'
 export { UNTRUSTED_RULE } from './untrusted.js'

@@ -31,7 +31,7 @@ suite('@teovo/db on Postgres', () => {
 
   it('creates core tables only, adds a feature later, and never repeats a migration', async () => {
     const { query, client } = await freshSchema()
-    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
+    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
     expect(await missingTables(query, { proposals: true })).toEqual(['tv_proposals'])
     // A new table: the access migration runs again for it (its id carries a hash of the tables).
     expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
@@ -327,6 +327,8 @@ suite('@teovo/db on Postgres', () => {
     expect(await s.tenantSettings('shop-1')).toBeNull()
     await s.saveTenantSettings('shop-1', { enabled: true, instructions: 'Closed Sundays', glossary: { khata: 'credit' }, toolsOff: ['get_expenses'], formats: { currency: 'INR' } })
     expect(await s.tenantSettings('shop-1')).toEqual({ enabled: true, instructions: 'Closed Sundays', glossary: { khata: 'credit' }, toolsOff: ['get_expenses'], formats: { currency: 'INR' } })
+    await s.saveTenantSettings('shop-1', { enabled: true, changeLevels: { record_payment: 'confirm' } })
+    expect(await s.tenantSettings('shop-1')).toEqual({ enabled: true, changeLevels: { record_payment: 'confirm' } })
     await s.saveTenantSettings('shop-1', { enabled: true, privacy: { notice: 'Sent to Gemini.', pictures: false } })
     expect(await s.tenantSettings('shop-1')).toEqual({ enabled: true, privacy: { notice: 'Sent to Gemini.', pictures: false } })
     await s.saveTenantSettings('*', { enabled: true, modelsOff: ['gemini-2.5-flash'] })

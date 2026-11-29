@@ -165,7 +165,7 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       return rows[0] ? card(rows[0]) : null
     },
     async tenantSettings(tenantId) {
-      const rows = await ok(db.from('tv_tenant_settings').select('enabled, instructions, glossary, tools_off, formats, privacy, models_off').eq('tenant_id', tenantId).limit(1))
+      const rows = await ok(db.from('tv_tenant_settings').select('*').eq('tenant_id', tenantId).limit(1))
       const row = rows[0]
       if (!row) return null
       return {
@@ -176,6 +176,7 @@ export function supabaseStorage(db: SupabaseLike): Storage {
         ...(row.formats ? { formats: row.formats } : {}),
         ...(row.privacy ? { privacy: row.privacy } : {}),
         ...(row.models_off ? { modelsOff: row.models_off } : {}),
+        ...(row.change_levels ? { changeLevels: row.change_levels } : {}),
       }
     },
     async tenantKey(tenantId) {
@@ -190,8 +191,10 @@ export function supabaseStorage(db: SupabaseLike): Storage {
     async saveTenantSettings(tenantId, s) {
       await ok(db.from('tv_tenant_settings').upsert({
         tenant_id: tenantId, enabled: s.enabled, instructions: s.instructions ?? null, glossary: s.glossary ?? null, tools_off: s.toolsOff ?? null, formats: s.formats ?? null,
-        privacy: s.privacy ?? null, models_off: s.modelsOff ?? null,
+        privacy: s.privacy ?? null, models_off: s.modelsOff ?? null, ...(s.changeLevels ? { change_levels: s.changeLevels } : {}),
       }, { onConflict: 'tenant_id' }))
+      // Levels removed: cleared apart, so a database without migration 0033 still saves the rest.
+      if (!s.changeLevels) await db.from('tv_tenant_settings').update({ change_levels: null }).eq('tenant_id', tenantId)
     },
     async startRun(r) {
       await ok(db.from('tv_runs').insert({ id: r.id, thread_id: r.threadId, tenant_id: r.tenantId, user_id: r.userId, model: r.model ?? null, prompt_version: r.promptVersion ?? null, ...(r.question ? { question: r.question } : {}), ...(r.status ? { status: r.status } : {}) }))
