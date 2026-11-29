@@ -506,3 +506,22 @@ ol.tv-dash-list { counter-reset: q; }
 .tv-queued { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 6px 6px 6px 10px; border: 1px dashed var(--tv-border); border-radius: 10px; font-size: 0.85em; background: var(--tv-subtle); }
 .tv-queued-label { color: var(--tv-muted); white-space: nowrap; }
 .tv-queued-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Days, times, the way back down, quoting, pictures full size */
+.tv-messages { position: relative; }
+.tv-day { display: flex; align-items: center; gap: 10px; color: var(--tv-muted); font-size: 0.75em; margin: 4px 0; }
+.tv-day::before, .tv-day::after { content: ''; flex: 1; border-top: 1px solid var(--tv-border); }
+.tv-time { display: block; font-size: 0.7em; color: var(--tv-muted); opacity: 0; transition: opacity 0.15s; margin-top: 2px; }
+.tv-user .tv-time { text-align: right; }
+.tv-message:hover .tv-time, .tv-message:focus-within .tv-time { opacity: 1; }
+@media (hover: none) { .tv-time { opacity: 0.8; } }
+.tv-jump { position: absolute; bottom: 140px; left: 50%; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--tv-border); background: var(--tv-bg); color: inherit; box-shadow: 0 2px 8px rgb(0 0 0 / 0.12); display: grid; place-items: center; cursor: pointer; z-index: 2; }
+.tv-jump svg { width: 16px; height: 16px; }
+.tv-panel { position: relative; }
+.tv-panel .tv-quote { position: absolute; z-index: 3; padding: 5px 10px; border-radius: 8px; border: 0; background: var(--tv-fg); color: var(--tv-bg); font: inherit; font-size: 0.8em; cursor: pointer; box-shadow: 0 2px 8px rgb(0 0 0 / 0.2); }
+.tv-stopped { display: flex; align-items: center; gap: 10px; }
+.tv-continue { padding: 3px 10px; font-size: 0.85em; }
+.tv-attachment-open { padding: 0; border: 0; background: none; cursor: zoom-in; display: inline-block; }
+.tv-zoom { position: fixed; inset: 0; z-index: 2147483000; background: rgb(0 0 0 / 0.85); display: grid; place-items: center; padding: 24px; cursor: zoom-out; }
+.tv-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
+.tv-panel .tv-zoom-close { position: absolute; top: 12px; right: 12px; color: #fff; background: rgb(255 255 255 / 0.15); border-radius: 50%; }

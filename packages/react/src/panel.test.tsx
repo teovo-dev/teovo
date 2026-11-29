@@ -729,6 +729,50 @@ describe('AssistantPanel', () => {
     await waitFor(() => expect(box().value).toBe('half written'))
   })
 
+  it('times and a line for the day; Continue after Stop; a picture opens full size', async () => {
+    let open!: () => void
+    gate = { open: () => open(), wait: new Promise<void>((r) => { open = r }) }
+    const s = server([call('get_sales', {}), say('₹950'), say('Then it went on.')])
+    const { container } = mount({ fetch: s.fetch })
+    await ask('sales?')
+    await screen.findByText('Looked up get sales…')
+    await userEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    await act(async () => gate!.open())
+    expect(await screen.findByRole('separator', { name: 'Today' })).toBeTruthy()
+    expect(container.querySelector('.tv-user time')?.getAttribute('datetime')).toMatch(/^\d{4}-\d\d-\d\dT/)
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(container.querySelectorAll('.tv-assistant')).toHaveLength(2))
+    expect(s.bodies.filter((b) => b.message).at(-1).message.parts[0].text).toBe('Continue where you stopped.')
+    expect(screen.getAllByRole('separator')).toHaveLength(1)   // one day, one line
+    cleanup()
+    // A picture sent with a message opens full size, and closes again.
+    const p = server([say('A croissant.')], true, {}, { attachments: {} })
+    render(<AssistantProvider endpoint="/api/assistant" fetch={p.fetch}><AssistantPanel attach /></AssistantProvider>)
+    const file = new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])], 'bill.png', { type: 'image/png' })
+    await userEvent.upload(screen.getByLabelText('Attach pictures'), file)
+    await ask('what is this?')
+    await userEvent.click(await screen.findByRole('button', { name: 'Open bill.png' }))
+    expect(screen.getByRole('dialog', { name: 'bill.png' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('selecting words in a reply offers "Ask about this", which quotes them in the box', async () => {
+    const s = server([say('Riya Sharma owes ₹880 since 24 Nov.')])
+    mount({ fetch: s.fetch })
+    await ask('who owes?')
+    const words = await screen.findByText('Riya Sharma owes ₹880 since 24 Nov.')
+    const node = words.firstChild!
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => 'owes ₹880', rangeCount: 1, anchorNode: node, removeAllRanges: () => {},
+      getRangeAt: () => ({ getBoundingClientRect: () => ({ top: 100, left: 40 }) }),
+    } as unknown as Selection)
+    await userEvent.pointer({ keys: '[MouseLeft]', target: words })
+    await userEvent.click(await screen.findByRole('button', { name: 'Ask about this' }))
+    vi.restoreAllMocks()
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('“owes ₹880” ')
+  })
+
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
     const { chartView } = await import('@teovo/server')
     expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: '₹4,200' }] }).success).toBe(false)
@@ -873,7 +917,7 @@ describe('AssistantPanel', () => {
     await screen.findByText('₹880')
     expect(container.querySelector('.tv-assistant strong')?.textContent).toBe('₹880')
     expect(container.querySelector('.tv-user strong')).toBeNull()
-    expect(container.querySelector('.tv-user')?.textContent).toBe('who owes **most**?')
+    expect(container.querySelector('.tv-user .tv-text')?.textContent).toBe('who owes **most**?')
   })
 
   it('labels a card prepared after reading outside text', async () => {

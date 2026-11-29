@@ -529,7 +529,7 @@ function titleFrom(m: UIMessage): string {
 }
 
 /** One piece of a reply's stream, as the panel reads it. */
-type Chunk = InferUIMessageChunk<UIMessage<{ runId: string; threadId: string; formats: Formats }>>
+type Chunk = InferUIMessageChunk<UIMessage<{ runId: string; threadId: string; formats: Formats; at?: string }>>
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -736,7 +736,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!earlier.length && !thread.title) await storage.setThreadTitle(thread.id, titleFrom(message))
     // Pictures go to the file store; the saved message keeps a reference. The model still reads this message's
     // pictures in full, and earlier ones only as a note.
-    const saved = config.files ? await storeFiles(message, config.files, { tenantId: identity.tenantId, userId: identity.userId, threadId: thread.id }) : message
+    // When it was asked, by the server's clock (the panel shows it); whatever time the browser sent is replaced.
+    const stamped: UIMessage = { ...message, metadata: { ...(message.metadata as object | undefined), at: new Date().toISOString() } }
+    const saved = config.files ? await storeFiles(stamped, config.files, { tenantId: identity.tenantId, userId: identity.userId, threadId: thread.id }) : stamped
     const plan = summaryPlan([...earlier, message], config.historyMessages ?? 30, thread.summary)
     const history = trimToolResults(picturesOnce(plan.window, message), config.historyToolChars ?? 1500)
     await storage.saveMessages(thread.id, [saved])
@@ -880,13 +882,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       if (rows.length) { await storage.addUsage(rows); config.on?.usage?.(rows) }
     }
 
-    return createUIMessageStream<UIMessage<{ runId: string; threadId: string; formats: Formats }>>({
-      originalMessages: history as UIMessage<{ runId: string; threadId: string; formats: Formats }>[],
+    return createUIMessageStream<UIMessage<{ runId: string; threadId: string; formats: Formats; at?: string }>>({
+      originalMessages: history as UIMessage<{ runId: string; threadId: string; formats: Formats; at?: string }>[],
       execute: async ({ writer }) => {
         // The panel draws numbers and dates in views the same way.
         // A resumed run first sends again what the last try finished, then carries on from there.
         if (rc.replay?.length) for (const c of rc.replay) writer.write(c)
-        else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, ...(seen.size ? { outside: true } : {}) } })
+        else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, at: new Date().toISOString(), ...(seen.size ? { outside: true } : {}) } })
         // Once this reply has read outside text, the panel draws only the app's own links in it (see `links`).
         let outsideSent = seen.size > 0
         const markOutside = () => { if (seen.size && !outsideSent) { outsideSent = true; writer.write({ type: 'message-metadata', messageMetadata: { outside: true } } as never) } }

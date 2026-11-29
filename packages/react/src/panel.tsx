@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { readFile, useRecorder, useVoice, type PendingFile } from './input.js'
 import { Markdown } from './markdown.js'
 import { SPARKLE } from './icons.js'
@@ -89,6 +89,20 @@ export function AssistantPanel(props: AssistantPanelProps) {
   const [queued, setQueued] = useState<string | null>(null)
   const log = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)   // at the bottom: keep following new text
+  const [away, setAway] = useState(false)   // scrolled well up: offer a way back down
+  // Text selected in a reply: a button to ask about it, placed over the selection.
+  const [quote, setQuote] = useState<{ text: string; top: number; left: number } | null>(null)
+  function pickQuote() {
+    const sel = window.getSelection?.()
+    const el = log.current
+    const text = sel?.toString().replace(/\s+/g, ' ').trim() ?? ''
+    if (!sel || !el || !text || sel.rangeCount === 0) { setQuote(null); return }
+    const node = sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement
+    if (!node?.closest('.tv-assistant') || !el.contains(node)) { setQuote(null); return }
+    const r = sel.getRangeAt(0).getBoundingClientRect(), box0 = el.getBoundingClientRect()
+    setQuote({ text: text.slice(0, 300), top: r.top - box0.top + el.scrollTop - 36, left: Math.max(4, Math.min(r.left - box0.left, box0.width - 130)) })
+  }
+  const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null)
   const count = chat.messages.length
   const lastUser = chat.messages.map((m) => m.role).lastIndexOf('user')
   useEffect(() => { pinned.current = true }, [lastUser])   // the user just sent something: follow the reply
@@ -161,7 +175,8 @@ export function AssistantPanel(props: AssistantPanelProps) {
     clearSuggestions()
     const parts = files.map((f) => ({ type: 'file' as const, mediaType: f.mediaType, filename: f.name, url: f.url }))
     setFiles([])
-    void chat.sendMessage(parts.length ? { text: t.trim(), files: parts } : { text: t.trim() })
+    const metadata = { at: new Date().toISOString() }
+    void chat.sendMessage(parts.length ? { text: t.trim(), files: parts, metadata } : { text: t.trim(), metadata })
   }
   function send(e: FormEvent) {
     e.preventDefault()
@@ -201,13 +216,40 @@ export function AssistantPanel(props: AssistantPanelProps) {
   return (
     <section className={`tv-panel ${props.className ?? ''}`} aria-label="Assistant" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
       <div ref={log} className="tv-messages" role="log" aria-live="polite" data-count={count}
-        onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40 }}>
+        onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 200) }}
+        onMouseUp={pickQuote} onKeyUp={pickQuote} onTouchEnd={() => setTimeout(pickQuote, 50)}>
         {chat.messages.length === 0 && props.welcome ? <div className="tv-welcome">{props.welcome}</div> : null}
-        {chat.messages.map((m, i) => <Message key={m.id} message={m} ask={ask} stopped={stopped.has(m.id) || m.metadata?.stopped === true}
-          last={i === chat.messages.length - 1} busy={busy} {...props} />)}
+        {chat.messages.map((m, i) => {
+          const day = dayOf(m.metadata?.at, policy.locale)
+          const before = i > 0 ? dayOf(chat.messages[i - 1]!.metadata?.at, policy.locale) : undefined
+          return (
+            <Fragment key={m.id}>
+              {day && day !== before ? <div className="tv-day" role="separator" aria-label={day}><span>{day}</span></div> : null}
+              <Message message={m} ask={ask} stopped={stopped.has(m.id) || m.metadata?.stopped === true}
+                last={i === chat.messages.length - 1} busy={busy} onZoom={setZoom} {...props} />
+            </Fragment>
+          )
+        })}
         {busy && !showsSomething(chat.messages.at(-1)) ? <div className="tv-thinking" role="status" aria-label="Thinking"><span /><span /><span /></div> : null}
         {chat.error ? <div className="tv-error" role="alert">{errorText(chat.error)}</div> : null}
+        {quote ? (
+          <button type="button" className="tv-quote" style={{ top: quote.top, left: quote.left }}
+            onMouseDown={(e) => e.preventDefault()} onClick={() => {
+              setText((t) => `${t ? `${t} ` : ''}“${quote.text}” `)
+              setQuote(null); window.getSelection()?.removeAllRanges(); box.current?.focus()
+            }}>Ask about this</button>
+        ) : null}
       </div>
+      {away ? (
+        <button type="button" className="tv-jump" aria-label="Jump to latest" title="Jump to latest"
+          onClick={() => { const el = log.current; if (el) { pinned.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }) } }}>{icons.down2}</button>
+      ) : null}
+      {zoom ? (
+        <div className="tv-zoom" role="dialog" aria-label={zoom.alt} aria-modal="true" onClick={() => setZoom(null)} onKeyDown={(e) => { if (e.key === 'Escape') setZoom(null) }}>
+          <img src={zoom.src} alt={zoom.alt} />
+          <button type="button" className="tv-icon tv-zoom-close" aria-label="Close" autoFocus onClick={() => setZoom(null)}>{icons.cross}</button>
+        </div>
+      ) : null}
       {props.showSuggestions !== false && !busy && (suggestions.suggestions.length || nudges.length) && !(policy.notice && !noticeAccepted) ? (
         <div className="tv-chips" role="group" aria-label="Suggestions">
           {nudges.map((n) => (
@@ -307,7 +349,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
   )
 }
 
-function Message({ message, ask, stopped, last, busy, ...props }: { message: TeovoMessage; ask: (t: string) => void; stopped?: boolean; last: boolean; busy: boolean } & AssistantPanelProps) {
+function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { message: TeovoMessage; ask: (t: string) => void; stopped?: boolean; last: boolean; busy: boolean; onZoom: (z: { src: string; alt: string }) => void } & AssistantPanelProps) {
   const { runAction, submitForm, chat, policy } = useAssistant()
   const [editing, setEditing] = useState<string | null>(null)
   const ownText = message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n')
@@ -344,8 +386,10 @@ function Message({ message, ask, stopped, last, busy, ...props }: { message: Teo
         if (p.type === 'file') {
           return p.mediaType.startsWith('image/')
             ? (p.url.startsWith('teovo-file:')
-              ? <StoredPicture key={i} id={p.url.slice('teovo-file:'.length)} alt={p.filename ?? 'Picture'} />
-              : <img key={i} className="tv-attachment" src={p.url} alt={p.filename ?? 'Picture'} />)
+              ? <StoredPicture key={i} id={p.url.slice('teovo-file:'.length)} alt={p.filename ?? 'Picture'} onZoom={onZoom} />
+              : <button key={i} type="button" className="tv-attachment-open" aria-label={`Open ${p.filename ?? 'picture'}`} onClick={() => onZoom({ src: p.url, alt: p.filename ?? 'Picture' })}>
+                <img className="tv-attachment" src={p.url} alt={p.filename ?? 'Picture'} />
+              </button>)
             : <div key={i} className="tv-attachment">{p.filename ?? 'File'}</div>
         }
         if (p.type === 'data-card') return <CardView key={p.id ?? i} card={p.data as Card} formats={message.metadata?.formats} {...props} />
@@ -382,7 +426,10 @@ function Message({ message, ask, stopped, last, busy, ...props }: { message: Teo
         const { name, label } = p.data as Step
         return <div key={p.id} className="tv-step">{props.stepLabels?.[name] ?? label ?? `Using ${name.replace(/_/g, ' ')}`}…</div>
       }) : null}
-      {stopped ? <div className="tv-stopped">Stopped</div> : null}
+      {stopped ? (
+        <div className="tv-stopped">Stopped{last && !busy ? <button type="button" className="tv-btn tv-continue" onClick={() => ask('Continue where you stopped.')}>Continue</button> : null}</div>
+      ) : null}
+      {message.metadata?.at ? <time className="tv-time" dateTime={message.metadata.at}>{timeOf(message.metadata.at, policy.locale)}</time> : null}
       {!busy && message.role === 'user' && ownText && !fromApp ? (
         <div className="tv-msg-actions">
           <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" title="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button>
@@ -579,6 +626,19 @@ function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessag
 
 const WHY = ['Wrong numbers', 'Didn’t answer my question', 'Too long', 'Didn’t do what I asked']
 
+/** "Today", "Yesterday" or the date, for the line between days. */
+function dayOf(iso: string | undefined, locale?: string): string | undefined {
+  if (!iso) return undefined
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return undefined
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const ago = Math.round((start(new Date()) - start(d)) / 86_400_000)
+  if (ago === 0) return 'Today'
+  if (ago === 1) return 'Yesterday'
+  try { return new Intl.DateTimeFormat(locale, { weekday: ago < 7 ? 'long' : undefined, day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) }).format(d) } catch { return d.toDateString() }
+}
+const timeOf = (iso: string, locale?: string) => { try { return new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(iso)) } catch { return '' } }
+
 /** The reply now being read aloud (one at a time across the panel). */
 let speakingNow: string | undefined
 
@@ -614,7 +674,7 @@ const AFTER = { confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const
  * A picture kept in the server's file store. Fetched with the provider's headers (so header-based sign-in works,
  * which a plain <img src> can't do) and shown from a local blob URL.
  */
-function StoredPicture({ id, alt }: { id: string; alt: string }) {
+function StoredPicture({ id, alt, onZoom }: { id: string; alt: string; onZoom?: (z: { src: string; alt: string }) => void }) {
   const { request } = useAssistant()
   const [src, setSrc] = useState<string>()
   const [gone, setGone] = useState(false)
@@ -629,7 +689,10 @@ function StoredPicture({ id, alt }: { id: string; alt: string }) {
     return () => { live = false; if (url) URL.revokeObjectURL(url) }
   }, [id, request])
   if (gone) return <div className="tv-attachment tv-attachment-gone">{alt} (no longer kept)</div>
-  return src ? <img className="tv-attachment" src={src} alt={alt} /> : <div className="tv-attachment tv-attachment-loading" aria-label={`Loading ${alt}`} />
+  if (!src) return <div className="tv-attachment tv-attachment-loading" aria-label={`Loading ${alt}`} />
+  return onZoom
+    ? <button type="button" className="tv-attachment-open" aria-label={`Open ${alt}`} onClick={() => onZoom({ src, alt })}><img className="tv-attachment" src={src} alt={alt} /></button>
+    : <img className="tv-attachment" src={src} alt={alt} />
 }
 
 function CardView({ card, renderCard, formats }: { card: Card; formats?: Formats } & AssistantPanelProps) {
@@ -740,6 +803,7 @@ const icons = {
   again: svg(<path d="M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.3L3 16M3 21v-5h5" />),
   chevron: svg(<path d="M9 6l6 6-6 6" />),
   cross: svg(<path d="M6 6l12 12M18 6L6 18" />),
+  down2: svg(<path d="M12 5v14M5 12l7 7 7-7" />),
   speak: svg(<><path d="M11 5L6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></>),
   mute: svg(<><path d="M11 5L6 9H3v6h3l5 4z" /><path d="M16 9l5 6M21 9l-5 6" /></>),
 }

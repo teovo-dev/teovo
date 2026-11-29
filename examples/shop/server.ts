@@ -417,7 +417,8 @@ async function toRequest(req: IncomingMessage, res: ServerResponse): Promise<Req
   // read. Passing it on as the request's signal is what makes Teovo stop the model instead of paying for the rest.
   const ac = new AbortController()
   res.on('close', () => { if (!res.writableFinished) ac.abort() })
-  return new Request(`http://localhost${req.url}`, {
+  // The host the browser used (through Vite's proxy, the page's own), so Teovo's same-site check sees the real origin.
+  return new Request(`http://${req.headers.host ?? 'localhost'}${req.url}`, {
     method: req.method, headers: req.headers as Record<string, string>, signal: ac.signal,
     ...(req.method === 'GET' || req.method === 'HEAD' ? {} : { body: Buffer.concat(chunks) }),
   })
