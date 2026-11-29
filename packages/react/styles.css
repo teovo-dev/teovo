@@ -285,6 +285,11 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 
 .tv-pending { list-style: none; display: flex; gap: 8px; margin: 0; padding: 0 16px 10px; }
 .tv-pending li { position: relative; }
+.tv-pending .tv-doc { height: 56px; max-width: 180px; }
+.tv-doc { display: inline-flex; align-items: center; gap: 6px; max-width: 260px; padding: 8px 10px; border: 1px solid var(--tv-border); border-radius: 10px; background: var(--tv-subtle); color: var(--tv-fg); font-size: 0.875em; text-align: left; }
+.tv-doc span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-doc svg { flex: none; width: 18px; height: 18px; }
+.tv-panel .tv-doc-open { cursor: pointer; color: var(--tv-fg); }
 .tv-pending img { display: block; width: 56px; height: 56px; object-fit: cover; border-radius: 10px; border: 1px solid var(--tv-border); }
 .tv-pending button { position: absolute; top: -6px; right: -6px; border-radius: 999px; border: 2px solid var(--tv-bg); width: 22px; height: 22px; padding: 0; background: var(--tv-fg); color: var(--tv-bg); font-size: 13px; line-height: 1; }
 

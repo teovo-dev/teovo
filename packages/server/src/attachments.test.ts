@@ -45,7 +45,7 @@ describe('attachments', () => {
   it('refuse links, other types, big files and too many files, with a sentence', async () => {
     const s = setup({ maxBytes: 10, maxFiles: 2 })
     expect((await s.send([file('https://evil.test/x.png')])).error).toBe('“bill.png” must be sent with the message, not as a link.')
-    expect((await s.send([file('data:application/pdf;base64,AAAA', 'application/pdf', 'a.pdf')])).error).toBe('“a.pdf” isn’t a type this assistant reads (jpeg, png, webp).')
+    expect((await s.send([file('data:application/pdf;base64,AAAA', 'application/pdf', 'a.pdf')])).error).toBe('“a.pdf” isn’t a type this assistant reads (JPEG, PNG, WEBP).')
     expect((await s.send([file(png)])).error).toBe('“bill.png” is too big. The limit is 0 MB.')
     const small = 'data:image/png;base64,AAAA'
     expect((await s.send([file(small), file(small), file(small)])).error).toBe('Attach at most 2 files at a time.')

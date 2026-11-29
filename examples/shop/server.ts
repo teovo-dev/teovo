@@ -3,7 +3,7 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
 import { migrate, postgresFiles, postgresStorage } from '@teovo/db'
-import { browserTool, builtinViews, createAssistant, defineCheck, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, type Identity, type SpendRules } from '@teovo/server'
+import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, type Identity, type SpendRules } from '@teovo/server'
 import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import pg from 'pg'
@@ -150,16 +150,21 @@ const teovo = createAssistant({
     noClaimedChanges,
     defineCheck({
       name: 'amounts-from-tools',
-      check: (r) => (/₹\s?\d/.test(r.text) && !r.toolCalls.length && !r.cards.length
-        ? 'It gives an amount in rupees without looking anything up. Use the tools for every number, then answer.'
-        : null),
+      // Amounts read from a document the person shared count as looked up.
+      check: (r) => {
+        const amounts = [...r.text.matchAll(/₹\s?([\d,]+(?:\.\d+)?)/g)].map((m) => m[1]!.replace(/,/g, '').replace(/\.0+$/, ''))
+        const fromDocs = amounts.every((a) => r.documents.some((d) => d.text.replace(/,/g, '').includes(a)))
+        return amounts.length && !fromDocs && !r.toolCalls.length && !r.cards.length
+          ? 'It gives an amount in rupees without looking anything up. Use the tools for every number, then answer.'
+          : null
+      },
     }),
     // For seeing a refusal by hand: DEMO_REFUSE_FIRST=1 npm run server refuses every first reply once.
     ...(process.env.DEMO_REFUSE_FIRST ? [defineCheck({ name: 'demo-refuse-first', check: (r) => (r.attempt === 0 ? 'Start the reply with "Checked:".' : null) })] : []),
   ],
   // For trying the stalled-reply timeout by hand: DEMO_FIRST_CHUNK_MS=300 npm run server. Default: Teovo's (30 s).
   ...(process.env.DEMO_FIRST_CHUNK_MS ? { timeouts: { firstChunkMs: Number(process.env.DEMO_FIRST_CHUNK_MS) } } : {}),
-  attachments: {},
+  attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES] },
   // Pictures go to tv_files, not into the conversation; kept 30 days (call teovo.removeOldFiles() daily).
   files: { store: postgresFiles(query), keepDays: 30 },
   redact: { fields: ['phone'], patterns: ['phone', 'email', 'upi'] },

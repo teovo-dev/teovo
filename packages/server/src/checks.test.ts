@@ -80,7 +80,7 @@ describe('done-checks', () => {
 })
 
 describe('noClaimedChanges', () => {
-  const r = (text: string, cards = [{ kind: 'k', title: 'Payment ₹500' }]) => noClaimedChanges.check({ text, question: '', cards, toolCalls: [], attempt: 0 }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null })
+  const r = (text: string, cards = [{ kind: 'k', title: 'Payment ₹500' }]) => noClaimedChanges.check({ text, question: '', cards, toolCalls: [], attempt: 0, documents: [] }, { identity: { tenantId: 't', userId: 'u', role: 'owner' }, db: null })
   it('refuses "recorded" next to a card that only waits for Confirm', () => {
     expect(r('Payment has been recorded.')).toContain('Payment ₹500')
     expect(r('Done! Payment recorded.')).toBeTruthy()

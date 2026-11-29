@@ -83,10 +83,12 @@ export async function loadFiles(message: UIMessage, store: FileStore, tenantId: 
  */
 export function picturesOnce(messages: UIMessage[], current: UIMessage): UIMessage[] {
   return messages.map((m) => {
-    if (m === current) return m
+    // A document read into text reaches the model as its text (the data-document part after it), never as the file.
+    if (m === current) return m.parts.some((p, i) => p.type === 'file' && m.parts[i + 1]?.type === 'data-document')
+      ? { ...m, parts: m.parts.filter((p, i) => !(p.type === 'file' && m.parts[i + 1]?.type === 'data-document')) } : m
     if (!m.parts.some((p) => p.type === 'file')) return m
     return { ...m, parts: m.parts.map((p) => (p.type === 'file'
-      ? { type: 'text' as const, text: `[${p.mediaType.startsWith('image/') ? 'picture' : 'file'}${p.filename ? `: ${p.filename.replace(/[^\w .-]/g, '').slice(0, 60)}` : ''}, shared earlier]` }
+      ? { type: 'text' as const, text: `[${p.mediaType.startsWith('image/') ? 'picture' : 'document'}${p.filename ? `: ${p.filename.replace(/[^\w .-]/g, '').slice(0, 60)}` : ''}, shared earlier]` }
       : p)) }
   })
 }

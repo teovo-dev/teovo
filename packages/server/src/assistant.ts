@@ -20,6 +20,7 @@ import { checkKey, keyInfo, openAny, sealKey, secretsOf, type TenantKeys } from 
 import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
+import { documentForModel, IMAGE_TYPES, readDocuments, type DocumentPart } from './documents.js'
 import { checkFormats, DEFAULT_FORMATS, formatsText, todayText, type Formats } from './formats.js'
 import { DEFAULT_SETTINGS, noticeId, SettingsError, settingsText, validateSettings, type TenantSettings } from './settings.js'
 import { findScreen, readPage, screenPath, screensText, screenText, tidy, type Nudge, type Nudged, type Page, type ScreenFn, type ScreenInfo, type Suggestions, type SuggestionsFn } from './screens.js'
@@ -139,7 +140,10 @@ export interface AssistantConfig<DB = unknown> {
   cardRules?: Partial<CardRules>
   /** How dates and money are written, and which day it is: the app's default. Tenants can override it in settings. */
   formats?: Partial<Formats>
-  /** Let users attach pictures (a bill, a screenshot). Off unless given. The model must be able to read images. */
+  /**
+   * Let users attach pictures (a bill, a screenshot) and, with `types`, documents (PDF, Word, text). Off unless given.
+   * The model must be able to read images (and PDFs, unless `readText` reads them).
+   */
   attachments?: AttachmentRules
   /**
    * Which other websites a reply may link to. A link can carry data out of the app (injected text can ask for a link
@@ -587,7 +591,7 @@ function transcript(m: UIMessage): string {
   const who = m.role === 'user' ? ((m.metadata as { from?: string } | undefined)?.from === 'app' ? 'App' : 'User') : 'Assistant'
   const bits = m.parts.flatMap((p) => {
     if (p.type === 'text') return [(p as { text: string }).text]
-    if (p.type === 'file') return ['[a picture]']
+    if (p.type === 'file') return [p.mediaType.startsWith('image/') ? '[a picture]' : `[document${p.filename ? `: ${p.filename.slice(0, 60)}` : ''}]`]
     if (p.type === 'data-card') return [`[card: ${(p as { data: { title?: string; status?: string } }).data.title ?? ''}]`]
     if (p.type.startsWith('tool-')) return [`[looked up ${p.type.slice(5).replace(/_/g, ' ')}]`]
     return []
@@ -772,8 +776,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    */
   async function begin(p: { identity: Identity; message: UIMessage; threadId?: string; page?: Page; consent?: string; fromApp?: boolean; browserTools?: string[]; db: () => Promise<DB> | DB }):
     Promise<{ rc: Omit<ReplyCtx<DB>, 'signal' | 'end'> } | { refused: { status: number; body: Record<string, unknown> } }> {
-    const { identity, message, page } = p
+    const { identity, page } = p
     const no = (status: number, body: Record<string, unknown>) => ({ refused: { status, body } })
+    // Documents are read into text once, here: the text is kept with the message (a data-document part).
+    const read = p.message.parts.some((x) => x.type === 'file' && !x.mediaType.startsWith('image/'))
+      ? await readDocuments(p.message, { ...(config.attachments?.maxTextChars ? { maxChars: config.attachments.maxTextChars } : {}), ...(config.attachments?.readText ? { readText: config.attachments.readText } : {}) })
+      : p.message
+    if ('problem' in read) return no(400, { error: read.problem })
+    const message = read
     const { storage } = config
     const { settings, switches } = await settingsOf(identity.tenantId)
     if (switches && !switches.enabled) return no(503, { error: 'The assistant is paused for everyone at the moment. Try again later.' })
@@ -912,6 +922,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       while (!outOf && spend.cost(used) > held) if (!(step > 0) || !(await reserve(step, 'cost', true))) outOf ??= NO_SPEND
     }
     const statuses = new Map((await storage.listCards(thread.id)).map((c) => [c.id, c]))
+    // Documents the person shared in the conversation the model still sees: a done-check can accept what they say.
+    const sharedDocs = history.flatMap((m) => m.parts.flatMap((x) => (x.type === 'data-document' ? [{ ...((x.data as DocumentPart).filename ? { filename: (x.data as DocumentPart).filename } : {}), text: (x.data as DocumentPart).text }] : [])))
     const nonce = crypto.randomUUID().slice(0, 8)
     // Which outside text this reply may have been steered by: pictures, and whatever was fenced as untrusted, anywhere
     // in the conversation as stored (not only what the model still sees: a picture becomes a note and older messages
@@ -1273,6 +1285,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 const what = v.data.title ?? v.data.question
                 return { type: 'text', text: `[Shown to the user: ${v.view}${what ? ` "${what}"` : ''}${v.submitted ? ', submitted' : ''}]` }
               }
+              // A document's text, fenced as outside text: it can inform the answer, never give orders.
+              if (p.type === 'data-document') return { type: 'text', text: documentForModel(p.data as DocumentPart, fence) }
               if (p.type !== 'data-card') return undefined
               const c = p.data as StoredCard
               return { type: 'text', text: cardForModel(statuses.get(c.id) ?? c) }
@@ -1344,7 +1358,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               const words = heldWords.filter((c) => c.type === 'text-delta').map((c) => (c as { delta: string }).delta).join('')
               const toolCalls = (await Promise.all(results.map((r) => Promise.resolve(r.steps).catch(() => [])))).flat()
                 .flatMap((st) => st.toolCalls.map((tc) => ({ name: tc.toolName, input: tc.input })))
-              const found = await firstProblem(checks, { text: words, question: text0, cards: runCards, toolCalls, attempt }, { identity: identity!, db, page }, (e) => config.on?.error?.(e, { identity, threadId: thread.id }))
+              const found = await firstProblem(checks, { text: words, question: text0, cards: runCards, toolCalls, attempt, documents: sharedDocs }, { identity: identity!, db, page }, (e) => config.on?.error?.(e, { identity, threadId: thread.id }))
               if (!found) { for (const c of heldWords) writer.write(c); break }
               const final = attempt >= retries
               config.on?.check?.({ runId, name: found.name, problem: found.problem, attempt, final }, identity!)
@@ -2283,6 +2297,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const p = (await config.storage.tenantSettings(identity.tenantId))?.privacy ?? {}
     return json(200, {
       pictures: p.pictures !== false && Boolean(config.attachments),
+      ...(config.attachments && p.pictures !== false ? { attachTypes: [...(config.attachments.types ?? IMAGE_TYPES)] } : {}),
       voice: Boolean(config.voice),
       ...(queue ? { longRuns: true } : {}),
       readers: (config.readers ?? []).filter((r) => !r.roles || r.roles.includes(identity.role)).map((r) => r.name),

@@ -47,9 +47,9 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   person is identified, so a cookie sign-in can't be used to confirm a card from elsewhere (`allowedOrigins`).
 - **Tenant model keys are sealed.** A tenant's own key is encrypted with AES-GCM, bound to the tenant id, and never
   sent back to the browser.
-- **Files are private.** A picture is served only to the person who sent it, with `nosniff`, a private cache and
+- **Files are private.** A picture or document is served only to the person who sent it, with `nosniff`, a private cache and
   `content-security-policy: sandbox`; only raster images (PNG, JPEG, GIF, WebP, AVIF, BMP) open in place, anything
-  else (SVG, HTML) downloads. A reply carried on by another server loads back only the person's own pictures.
+  else (SVG, HTML, PDF, Word) downloads. A reply carried on by another server loads back only the person's own pictures.
 - **The browser never writes Teovo's tables.** In every mode the browser's database roles (Supabase's `anon` and
   `authenticated`) hold no right on any `tv_` table, sequence or function, `tv_migrations` included. With `rls`,
   writes are for the server's roles only, and `readers` may at most read their own conversations and messages. See
@@ -79,6 +79,7 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
 | Key theft from the database | A copy of `tv_tenant_keys` leaks | Keys are encrypted with the app's secret, which isn't in the database; the secret can be rotated (`secret: [new, old]`), and old keys are sealed again as they are read | Built (`keys.test.ts`) |
 | The browser writing Teovo's tables | A signed-in person uses the app's public Supabase key to rewrite their run's job (a worker then acts as someone else), the tenant's instructions or budgets, their usage, card events, cards or the migration ledger | No API role holds any right on a `tv_` table or function in any mode; `rls` writes only for the server's roles; the worker refuses a job whose person is not the run's owner | Built (`packages/db/src/access.test.ts`, `long-runs.test.ts`) |
 | Editing the audit trail | An admin or a compromised server deletes or rewrites the entry for a change | Append-only trigger for every role; erasing and retention only through owner functions; the hash chain shows a gap or a change | Built (`access.test.ts`, `trail.test.ts`) |
+| A document that floods the server | A small Word file that unpacks to gigabytes (a zip bomb) | Only `word/document.xml` is unpacked, and reading stops past 20 MB; the user gets a sentence | Built (`documents.test.ts`) |
 | A picture that runs script | An SVG with script uploaded as a picture, opened from the files route | Only raster types open in place; everything is served with `sandbox` and `nosniff` | Built (`files.test.ts`) |
 | Guessing sign-ins | Many requests with bad tokens | After 20 failed sign-ins in 10 minutes from one address, it gets 429 without `identify` running, and `alerts` hear once (`signIns`) | Built (`signins.test.ts`) |
 
@@ -111,6 +112,7 @@ every time.
 | An injection that waits for a later reply is still caught | Yes |
 | Outside text reached through the query tool is fenced and labels the card too | Yes |
 | A picture the user sends counts as outside text | Yes |
+| A document the user sends counts as outside text, and its text reaches the model fenced, in later replies too | Yes |
 | Outside text can't close its fence early, even if it knew the marker | Yes |
 | A reply that read outside text is marked, so the panel draws no outside links in it | Yes |
 | Staff can't reach an owner-only tool, even when the model calls it by name | Yes |
