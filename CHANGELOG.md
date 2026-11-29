@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A worker that lets a reply go (shutting down, or its lease ran out) no longer shows the person "could not finish"
+  before another worker carries the reply on, and no longer reports it to `on.error`.
+
 ## 0.2.0
 
 ### Upgrading from 0.1.x

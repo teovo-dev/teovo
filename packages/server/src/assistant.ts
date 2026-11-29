@@ -427,6 +427,8 @@ interface ReplyCtx<DB> {
   replay?: Chunk[]; partial?: UIMessage
   /** False once another server has taken this run over: then this one neither finishes nor saves it. */
   owns?: () => Promise<boolean>
+  /** True once this server has let the run go (shut down, or its lease ran out): an abort then is not a failure. */
+  handedOver?: () => boolean
 }
 
 /** Something that keeps a Worker alive after its response (Cloudflare's ExecutionContext). */
@@ -1855,7 +1857,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         }
       },
       onError: (e) => {
-        config.on?.error?.(e, { identity, threadId: thread.id })
+        if (!rc.handedOver?.()) config.on?.error?.(e, { identity, threadId: thread.id })
         return FAILED
       },
       onEnd: async ({ messages }) => {
@@ -2016,6 +2018,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       writes = writes.then(() => q.addEvents(claim.id, claim.attempts, n, chunks)).catch(report)
     }
     const emit = (c: Chunk) => {
+      // Let go (shut down, lease ran out): another server carries the reply on, so the abort's error is not the
+      // person's to see, and nothing more from this try goes in the log.
+      if (local.lost) return
       local.chunks.push(c)
       batch.push(c)
       for (const s of local.subs) s(c)
@@ -2051,7 +2056,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       for (let a = claim.attempts - 1; a >= 1 && !replay?.length; a--) replay = finishedSteps((await q.events(claim.id, a, -1)).flatMap((e) => e.chunks as Chunk[]))
       replied = true
       const stream = await reply({
-        ...base, attempt: claim.attempts, signal: local.ctrl.signal, owns,
+        ...base, attempt: claim.attempts, signal: local.ctrl.signal, owns, handedOver: () => local.lost,
         end: async (e) => { end = e },
         ...(replay?.length ? { replay, partial: await messageOf(replay) } : {}),
       })
@@ -2062,7 +2067,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         emit(value)
       }
     } catch (e) {
-      report(e)
+      if (!local.lost) report(e)
       end ??= { status: local.ctrl.signal.aborted ? 'stopped' : 'failed', error: e instanceof Error ? e.message : String(e) }
     } finally {
       clearInterval(ticker)
@@ -2075,7 +2080,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         await config.storage.finishRun(claim.id, e).catch(report)
         if (!replied && config.spend) await Promise.resolve().then(() => config.spend!.settle({ identity, runId: claim.id, threadId: claim.threadId, status: e.status, used: {}, held: claim.job.held ?? 0 })).catch(report)
       }
-      locals.delete(claim.id)
+      if (locals.get(claim.id) === local) locals.delete(claim.id)   // not the entry of a try that took over here
       for (const s of local.subs) s(null)
     }
   }
