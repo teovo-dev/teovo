@@ -232,7 +232,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }) : new DefaultChatTransport<TeovoMessage>({
     api: `${props.endpoint.replace(/\/$/, '')}/chat`,
     headers: headersNow,
-    prepareSendMessagesRequest: ({ messages }) => ({ body: bodyFor(messages) }),
+    // Try again and an edit resend a message on purpose (`again`); the same message sent twice by accident is not.
+    prepareSendMessagesRequest: ({ messages, trigger, messageId }) => ({ body: { ...bodyFor(messages), ...(trigger === 'regenerate-message' || messageId ? { again: true } : {}) } }),
     // Long runs: the reply this conversation is still waiting for, from its start.
     prepareReconnectToStreamRequest: () => ({ api: `${props.endpoint.replace(/\/$/, '')}/threads/${thread.current}/stream` }),
     fetch: async (input, init) => {

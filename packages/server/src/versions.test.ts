@@ -12,7 +12,7 @@ function app(replies: string[]) {
   const model = scriptedModel(replies.map((r) => say(r)))
   const teovo = createAssistant({ identify: () => nisha, asUser: () => null, instructions: 'Help.', storage, tools: [], models: [model] })
   const send = (threadId: string | undefined, id: string, text: string) =>
-    teovo.fetch(new Request('https://a.test/chat', { method: 'POST', body: JSON.stringify({ threadId, message: { id, role: 'user', parts: [{ type: 'text', text }] } }) })).then(async (r) => { await r.text(); return r.headers.get('x-teovo-thread')! })
+    teovo.fetch(new Request('https://a.test/chat', { method: 'POST', body: JSON.stringify({ threadId, again: true, message: { id, role: 'user', parts: [{ type: 'text', text }] } }) })).then(async (r) => { await r.text(); return r.headers.get('x-teovo-thread')! })
   return { teovo, storage, model, send }
 }
 

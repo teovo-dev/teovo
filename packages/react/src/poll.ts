@@ -51,11 +51,11 @@ export function pollTransport<M extends UIMessage>(o: PollOptions<M>): ChatTrans
   }
 
   return {
-    async sendMessages({ messages, abortSignal }) {
+    async sendMessages({ messages, abortSignal, trigger, messageId }) {
       const res = await o.fetch()(`${base()}/chat`, {
         method: 'POST', signal: abortSignal,
         headers: { 'content-type': 'application/json', ...(await o.headers()) },
-        body: JSON.stringify({ ...o.body(messages), transport: 'poll' }),
+        body: JSON.stringify({ ...o.body(messages), ...(trigger === 'regenerate-message' || messageId ? { again: true } : {}), transport: 'poll' }),
       })
       o.seen(res)
       if (!res.ok) throw new Error(await sentence(res))
