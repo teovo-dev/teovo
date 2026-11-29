@@ -68,9 +68,25 @@ export type CardState = {
 
 /** A ready-made chat panel. Unstyled apart from `tv-` class names; import '@teovo/react/styles.css' for defaults. */
 export function AssistantPanel(props: AssistantPanelProps) {
-  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, leaveOutPage, transcribe: transcribeAudio } = useAssistant()
+  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, leaveOutPage, transcribe: transcribeAudio, threadId } = useAssistant()
   const [text, setText] = useState('')
   const busy = chat.status === 'submitted' || chat.status === 'streaming'
+  // Unsent words are kept per conversation (in this tab), so switching chats or reloading doesn't lose them.
+  const draftKey = `teovo-draft:${threadId ?? 'new'}`
+  const draftFor = useRef(draftKey)
+  useEffect(() => {
+    // A new chat just got its id: what is being typed belongs to it, so it carries over.
+    const fromNew = draftFor.current === 'teovo-draft:new' && threadId
+    draftFor.current = draftKey
+    let saved: string | null = null
+    try { saved = sessionStorage.getItem(draftKey) } catch { /* no storage: nothing kept */ }
+    setText((now) => saved ?? (fromNew ? now : ''))
+  }, [draftKey])   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    try { if (text) sessionStorage.setItem(draftFor.current, text); else sessionStorage.removeItem(draftFor.current) } catch { /* fine without */ }
+  }, [text])
+  // A message written while a reply is still coming: it waits, and goes as soon as the reply ends.
+  const [queued, setQueued] = useState<string | null>(null)
   const log = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)   // at the bottom: keep following new text
   const count = chat.messages.length
@@ -126,7 +142,14 @@ export function AssistantPanel(props: AssistantPanelProps) {
   const voice = recorder ? recorded : { ...browserVoice, working: false }
 
   function ask(t: string) {
-    if ((!t.trim() && !files.length) || busy || (policy.notice && !noticeAccepted)) return
+    if ((!t.trim() && !files.length) || (policy.notice && !noticeAccepted)) return
+    if (busy) {
+      // Pictures wait in the box; words wait in the queue (a second one joins the first).
+      if (!t.trim()) return
+      setQueued((q) => (q ? `${q}\n${t.trim()}` : t.trim()))
+      setText('')
+      return
+    }
     // Remember what this person writes, so it can be completed next time (on this device only).
     const said = t.trim()
     if (said.length >= 6 && said.length <= 80) {
@@ -143,6 +166,17 @@ export function AssistantPanel(props: AssistantPanelProps) {
   function send(e: FormEvent) {
     e.preventDefault()
     ask(text)
+  }
+  useEffect(() => {
+    if (busy || !queued) return
+    const next = queued
+    setQueued(null)
+    ask(next)
+  }, [busy, queued])   // eslint-disable-line react-hooks/exhaustive-deps
+  /** The last thing this person asked here (↑ in an empty box brings it back to change and send again). */
+  const lastAsked = () => {
+    const mine = [...chat.messages].reverse().find((m) => m.role === 'user')
+    return mine?.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' ').trim() || phrases[0] || ''
   }
   async function pick(list: FileList | null) {
     if (!list || !attach) return
@@ -218,6 +252,13 @@ export function AssistantPanel(props: AssistantPanelProps) {
             <kbd aria-hidden="true">Tab ↹</kbd> {completion.word}
           </button>
         ) : null}
+        {queued ? (
+          <div className="tv-queued" role="status">
+            <span className="tv-queued-label">Sends when this reply ends</span>
+            <span className="tv-queued-text">{queued}</span>
+            <button type="button" className="tv-icon tv-icon-sm" aria-label="Don't send it" title="Don't send it" onClick={() => { setText(queued); setQueued(null) }}>{icons.cross}</button>
+          </div>
+        ) : null}
         <div className="tv-composer">
           <textarea
             ref={box}
@@ -228,6 +269,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
             onKeyDown={(e) => {
               if (e.key === 'Tab' && !text && hint) { e.preventDefault(); setText(hint) }   // take the example question, like autocomplete
               else if (e.key === 'Tab' && completion) { e.preventDefault(); setText(completion.full) }
+              else if (e.key === 'ArrowUp' && !text && !e.shiftKey && lastAsked()) { e.preventDefault(); setText(lastAsked()) }
               else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) send(e)
             }}
             rows={1}
@@ -250,9 +292,11 @@ export function AssistantPanel(props: AssistantPanelProps) {
             {chat.messages.length > 0 && !busy ? (
               <button type="button" className="tv-icon tv-new" aria-label="New chat" title="Start a new chat" onClick={newChat}>{icons.plus}<span aria-hidden="true">New chat</span></button>
             ) : null}
-            {busy
-              ? <button type="button" className="tv-send tv-stop" aria-label="Stop" title="Stop" onClick={stop}>{icons.stop}</button>
-              : <button type="submit" className="tv-send" aria-label="Send" title="Send (Enter)" disabled={!text.trim() && !files.length}>{icons.send}</button>}
+            {busy && text.trim()
+              ? <button type="submit" className="tv-send" aria-label="Send after this reply" title="Send when this reply ends (Enter)">{icons.send}</button>
+              : busy
+                ? <button type="button" className="tv-send tv-stop" aria-label="Stop" title="Stop" onClick={stop}>{icons.stop}</button>
+                : <button type="submit" className="tv-send" aria-label="Send" title="Send (Enter)" disabled={!text.trim() && !files.length}>{icons.send}</button>}
           </div>
         </div>
       </form>

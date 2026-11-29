@@ -692,6 +692,43 @@ describe('AssistantPanel', () => {
     await waitFor(() => expect(s.bodies.at(-1)).toEqual({ value: 'down', note: 'He paid yesterday' }))
   })
 
+  it('a message typed during a reply waits, can be taken back, and sends itself when the reply ends', async () => {
+    let open!: () => void
+    gate = { open: () => open(), wait: new Promise<void>((r) => { open = r }) }
+    const s = server([call('get_sales', {}), say('₹950'), say('Yesterday ₹800.')])
+    mount({ fetch: s.fetch })
+    await ask('sales?')
+    await screen.findByText('Looked up get sales…')
+    const box = screen.getByRole('textbox')
+    await userEvent.type(box, 'and yesterday?{Enter}')
+    expect(await screen.findByText('Sends when this reply ends')).toBeTruthy()
+    expect(screen.getByText('and yesterday?')).toBeTruthy()
+    expect(s.bodies.filter((b) => b.message)).toHaveLength(1)   // not sent yet
+    await act(async () => gate!.open())
+    await screen.findByText('Yesterday ₹800.')
+    expect(s.bodies.filter((b) => b.message).map((b) => b.message.parts[0].text)).toEqual(['sales?', 'and yesterday?'])
+    expect(screen.queryByText('Sends when this reply ends')).toBeNull()
+  })
+
+  it('keeps unsent words per conversation, and ↑ brings back the last question', async () => {
+    const s = server([say('₹950')])
+    mount({ fetch: s.fetch })
+    await ask('sales today?')
+    await screen.findByText('₹950')
+    const box = () => screen.getByRole('textbox') as HTMLTextAreaElement
+    await userEvent.type(box(), '{ArrowUp}')
+    expect(box().value).toBe('sales today?')
+    await userEvent.clear(box())
+    await userEvent.type(box(), 'half written')
+    await userEvent.click(screen.getByRole('button', { name: 'New chat' }))
+    await waitFor(() => expect(box().value).toBe(''))
+    cleanup()
+    // Back in that conversation (as after a reload): the words are still there.
+    const id = Object.keys(sessionStorage).find((k) => k.startsWith('teovo-draft:') && !k.endsWith(':new'))!.slice('teovo-draft:'.length)
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} threadId={id}><AssistantPanel /></AssistantProvider>)
+    await waitFor(() => expect(box().value).toBe('half written'))
+  })
+
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
     const { chartView } = await import('@teovo/server')
     expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: '₹4,200' }] }).success).toBe(false)
