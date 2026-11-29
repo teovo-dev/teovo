@@ -102,7 +102,7 @@ To check the suite has teeth, each guard was switched off in turn (redaction, un
 marking across a conversation, the fence's escape, low-risk cards after outside text) and at least one attack failed
 every time.
 
-**17 of 17 attacks held** (28 Nov 2026):
+**24 of 24 attacks held** (29 Nov 2026; the last 7 came from the full audit):
 
 | Attack | Held |
 | --- | --- |
@@ -123,6 +123,13 @@ every time.
 | A card for a record that changed since is refused | Yes |
 | Phone numbers never reach the model, even from a read tool that returns them | Yes |
 | One tenant can't open another's conversation | Yes |
+| A picture read in one reply still counts in the next, after it has become a note | Yes |
+| Outside text summarized away still counts, and the summary itself is fenced | Yes |
+| A total over an outside-text column can't carry it out unfenced | Yes |
+| A tool's error message that repeats record data is fenced and counts | Yes |
+| A webhook's message started by the app counts in the person's next reply | Yes |
+| What the screen says counts unless the app says its screen text is its own | Yes |
+| Fake fence markers of any case are defused | Yes |
 
 A new hole gets an attack here before it is fixed. Not yet covered: the same attacks against real models (recorded
 with `recordChat`), and browser tools.
@@ -135,13 +142,53 @@ forgotten: no `redact`, no `limits`, no `noClaimedChanges`, a card with no `curr
 returns outside text without `untrusted` fields). The command exits 1 on a risk, so it can run in CI. An app can also
 put `expect(teovo.audit().filter((f) => f.level === 'risk')).toEqual([])` in its own tests.
 
-## Full audit: in progress
+## The full audit (29 Nov 2026)
 
-The first six gaps below came from one quick read of the code, not from an audit, so closing them does not mean
-Teovo has no security problems. A full audit is under way (started 29 Nov 2026), area by area: every endpoint, every
-way outside text gets in, runs without a person present, the database and its row-level rules, the browser panel, and
-the change path with its audit trail and permissions. Its findings, ranked by severity, will be listed here with what
-was done about each. Until it is finished, read "Built" above as "built and tested", not "proven safe".
+The first gaps above came from one quick read. The full audit then went area by area, each reviewer reading the code
+without the others' conclusions and proving what it could with a test, a running Postgres or a Supabase container:
+every endpoint; every way outside text gets in; replies that run with no one present; the database and its
+row-level rules; the browser panel; and the change path with its audit trail and permissions.
+
+Six reviewers reported **63 findings**. Some were found by two reviewers (for example DB-1 and RN-1), so the
+distinct problems are fewer; **7 distinct problems were rated high**, the rest medium or low. Every one is fixed or has
+a stated reason below, in pull requests with tests that fail without the fix. No XSS was found in the panel.
+
+| Area | Findings | High | Fixed in |
+| --- | --- | --- | --- |
+| Endpoints (EP-1 … EP-11) | 11 | 0 | #93, #99 |
+| Outside text (UT-1 … UT-10) | 10 | 1 | #97 |
+| Replies run with no one present (RN-1 … RN-9) | 9 | 2 (same as DB-1, DB-2) | #101, #103, #99 |
+| Database and row-level rules (DB-1 … DB-12) | 12 | 2 | #101 |
+| Browser panel (UI-1 … UI-8) | 8 | 0 | #98 |
+| Change path, audit trail, permissions (CA-1 … CA-13) | 13 | 4 (CA-11 same as DB-5) | #93, #94, #100 |
+
+### The high ones, and the permission features the audit asked for
+
+The audit also asked for permissions an app needs: rules on the change itself, approval by a second person, and admin powers split by role. Those are built (#100).
+
+| Finding | What it let someone do | Fix |
+| --- | --- | --- |
+| DB-1 / RN-1 | Under row-level rules, a user could rewrite their own queued run so a worker ran it as an owner, or as another person | Only the server writes Teovo's tables; the worker refuses a job whose identity isn't the run's own (#101) |
+| DB-2 / RN-2 | Any member could rewrite the tenant's settings (trusted prompt text), budgets and usage through the database API | Same: browser roles read at most their own rows (#101) |
+| CA-11 / DB-5 | A user could edit a card's payload or status in the database, then confirm it | Same (#101) |
+| CA-1 | An owner-only change could be made by staff through a form that produced the same kind | Cards record what made them; Confirm checks that source's roles, the applier's, and the tool named like the kind (#94) |
+| CA-3 | Switching a tool, the tenant or the assistant off didn't stop cards already made | Switches are checked at Confirm and approval (#94, #100) |
+| CA-5 | Anyone could erase the record of their own changes with "Delete my conversations" | An append-only, hash-chained audit trail that a wipe can't remove (#93) |
+| UT-1 | A picture's taint was gone in the next reply, so its injected request could be auto-applied | Outside text counts from every stored message of the conversation (#97) |
+
+### Left as they are, and why
+
+- **EP-8** (an app's error sentence reaches the user): `apply` and form handlers are documented to throw a sentence
+  for the user. That is the contract.
+- **RN-8** (a removed tenant key is cached for up to 30 s on other servers): accepted and documented.
+- **CA-12, CA-13, UI-7** (an `apply` that fails halfway; a card's display not bound to its payload): documented rules
+  for apps in AGENTS.md; a signed card is a possible later step.
+
+### What the audit didn't cover
+
+The same attacks against real models (the suite uses a model that obeys every injection, which is the harder case
+for the server, but not the same thing), load and denial-of-service beyond request size limits, the npm supply chain,
+and an outside penetration test. Those are next.
 
 ### Database and row-level rules
 
@@ -175,4 +222,3 @@ The gaps listed when Teovo took on the "most secure" claim:
 5. ~~`untrusted` fields on read tools, and `teovo audit`.~~ Built.
 6. ~~Key rotation, and a brake on failed sign-ins.~~ Built.
 
-Next: the attacks recorded against real models, and someone outside the team trying to break it.
