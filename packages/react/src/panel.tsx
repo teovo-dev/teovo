@@ -37,6 +37,8 @@ export interface AssistantPanelProps {
   renderAction?: (action: Action) => ReactNode
   /** Show suggestion chips above the input. Default true (they only appear when the server has some). */
   showSuggestions?: boolean
+  /** A Read aloud button under each reply, spoken by the browser's own voice in the tenant's language. Default true (shown where the browser can speak). */
+  readAloud?: boolean
   /**
    * The line above the message box that says which page the assistant sees, e.g. "On Orders · filter: unpaid".
    * Default on, whenever the app reports a page with useAssistantContext. Pass false to hide it, or a function to word it.
@@ -342,7 +344,7 @@ function Message({ message, ask, stopped, last, busy, ...props }: { message: Teo
           <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" title="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button>
         </div>
       ) : null}
-      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} /> : null}
+      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} readAloud={props.readAloud !== false} /> : null}
     </div>
   )
 }
@@ -452,8 +454,25 @@ function StepRow({ step, label, details }: { step: StepView; label: string; deta
 }
 
 /** Under a finished reply: copy it, rate it, and (the latest one) ask for it again. */
-function ReplyActions({ message, last, text }: { message: TeovoMessage; last: boolean; text: string }) {
+function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessage; last: boolean; text: string; readAloud: boolean }) {
   const { chat, rate } = useAssistant()
+  const [speaking, setSpeaking] = useState(false)
+  const canSpeak = readAloud && Boolean(text) && typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
+  useEffect(() => () => { if (speakingNow === message.id) { window.speechSynthesis?.cancel(); speakingNow = undefined } }, [message.id])
+  function speak() {
+    const synth = window.speechSynthesis
+    if (speaking) { synth.cancel(); setSpeaking(false); return }
+    synth.cancel()   // one reply at a time
+    const u = new SpeechSynthesisUtterance(spoken(text))
+    const lang = message.metadata?.formats?.locale ?? navigator.language
+    u.lang = lang
+    const voice = synth.getVoices().find((v) => v.lang === lang) ?? synth.getVoices().find((v) => v.lang.split('-')[0] === lang.split('-')[0])
+    if (voice) u.voice = voice
+    u.onend = u.onerror = () => { if (speakingNow === message.id) speakingNow = undefined; setSpeaking(false) }
+    speakingNow = message.id
+    setSpeaking(true)
+    synth.speak(u)
+  }
   const [copied, setCopied] = useState(false)
   const [rating, setRating] = useState<'up' | 'down' | null>(null)
   const [error, setError] = useState<string>()
@@ -474,6 +493,10 @@ function ReplyActions({ message, last, text }: { message: TeovoMessage; last: bo
           {copied ? icons.check : icons.copy}
         </button>
       ) : null}
+      {canSpeak ? (
+        <button type="button" className="tv-icon tv-icon-sm" aria-label={speaking ? 'Stop reading' : 'Read aloud'} title={speaking ? 'Stop reading' : 'Read aloud'}
+          aria-pressed={speaking} onClick={speak}>{speaking ? icons.mute : icons.speak}</button>
+      ) : null}
       {runId ? (
         <>
           <button type="button" className="tv-icon tv-icon-sm" aria-label="Good answer" title="Good answer" aria-pressed={rating === 'up'} onClick={() => void give('up')}>{icons.up}</button>
@@ -484,6 +507,25 @@ function ReplyActions({ message, last, text }: { message: TeovoMessage; last: bo
       {error ? <span className="tv-error" role="alert">{error}</span> : null}
     </div>
   )
+}
+
+/** The reply now being read aloud (one at a time across the panel). */
+let speakingNow: string | undefined
+
+/** A reply as it should sound: no markdown marks, tables read row by row, links by their words. */
+export function spoken(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s*\|?\s*:?-{2,}.*$/gm, '')
+    .replace(/\|/g, ', ')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/[*_`~]+/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s*\n\s*/g, '. ').replace(/(\.\s*){2,}/g, '. ').replace(/,\s*\./g, '.')
+    .trim()
 }
 
 const TAPS = 'teovo-nudge-taps'
@@ -628,6 +670,8 @@ const icons = {
   again: svg(<path d="M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.3L3 16M3 21v-5h5" />),
   chevron: svg(<path d="M9 6l6 6-6 6" />),
   cross: svg(<path d="M6 6l12 12M18 6L6 18" />),
+  speak: svg(<><path d="M11 5L6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></>),
+  mute: svg(<><path d="M11 5L6 9H3v6h3l5 4z" /><path d="M16 9l5 6M21 9l-5 6" /></>),
 }
 
 /** True when the reply on screen already shows text, a view, a card, a button or a running step. */

@@ -651,6 +651,29 @@ describe('AssistantPanel', () => {
     await waitFor(async () => expect((await chips())[0]).toBe('2 products out of stock'))
   })
 
+  it('reads a reply aloud in the tenant\'s language, without markdown, and stops on a second press', async () => {
+    const spokenNow: { text: string; lang: string; voice?: string }[] = []
+    let cancelled = 0
+    class Utterance { lang = ''; voice?: { lang: string; name: string }; onend?: () => void; onerror?: () => void; constructor(public text: string) {} }
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    vi.stubGlobal('speechSynthesis', {
+      getVoices: () => [{ lang: 'en-US', name: 'US' }, { lang: 'en-IN', name: 'India' }],
+      speak: (u: Utterance) => spokenNow.push({ text: u.text, lang: u.lang, voice: u.voice?.name }),
+      cancel: () => { cancelled++ },
+    })
+    try {
+      const s = server([say('**Riya Sharma** owes ₹880.\n\n- Order #147\n- [Open it](/orders/147)')], true, {}, { formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' } })
+      mount({ fetch: s.fetch })
+      await ask('who owes?')
+      await userEvent.click(await screen.findByRole('button', { name: 'Read aloud' }))
+      expect(spokenNow).toEqual([{ text: 'Riya Sharma owes ₹880. Order #147. Open it', lang: 'en-IN', voice: 'India' }])
+      const before = cancelled
+      await userEvent.click(screen.getByRole('button', { name: 'Stop reading' }))
+      expect(cancelled).toBe(before + 1)
+      expect(screen.getByRole('button', { name: 'Read aloud' })).toBeTruthy()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
     const { chartView } = await import('@teovo/server')
     expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: '₹4,200' }] }).success).toBe(false)
