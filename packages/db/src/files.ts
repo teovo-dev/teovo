@@ -93,13 +93,33 @@ export function supabaseFiles(client: SupabaseStorageLike, bucket: string, index
 /** The calls Teovo makes on a Cloudflare R2 bucket binding. */
 export interface R2Like {
   put(key: string, value: Uint8Array, opts: { httpMetadata: { contentType: string }; customMetadata: Record<string, string> }): Promise<unknown>
-  list?(opts: { prefix: string; cursor?: string; include?: ('customMetadata')[] }): Promise<{ objects: { key: string; customMetadata?: Record<string, string> }[]; truncated: boolean; cursor?: string }>
+  list?(opts: { prefix?: string; cursor?: string; include?: ('customMetadata')[] }): Promise<{ objects: { key: string; uploaded?: Date; customMetadata?: Record<string, string> }[]; truncated: boolean; cursor?: string }>
   delete?(keys: string[]): Promise<void>
   get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer>; httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string>; uploaded: Date } | null>
 }
 
-/** Pictures in a Cloudflare R2 bucket, keyed by tenant and id, with the owner in the object's metadata. */
+const ID = /^[0-9a-f-]{36}$/i
+
+/**
+ * Pictures in a Cloudflare R2 bucket, keyed by tenant and id, with the owner in the object's metadata. Give the
+ * bucket `list` and `delete` so wipes and removeOldFiles (files.keepDays) can delete them.
+ */
 export function r2Files(bucket: R2Like): FileStore {
+  /** The keys under this prefix that `keep` picks, listed in full before any is deleted (so paging isn't upset). */
+  async function keys(prefix: string, keep: (o: { key: string; uploaded?: Date; customMetadata?: Record<string, string> }) => boolean): Promise<string[]> {
+    const out: string[] = []
+    let cursor: string | undefined
+    do {
+      const page = await bucket.list!({ ...(prefix ? { prefix } : {}), ...(cursor ? { cursor } : {}), include: ['customMetadata'] })
+      for (const o of page.objects) if (keep(o)) out.push(o.key)
+      cursor = page.truncated ? page.cursor : undefined
+    } while (cursor)
+    return out
+  }
+  async function remove(list: string[]): Promise<number> {
+    for (let i = 0; i < list.length; i += 1000) await bucket.delete!(list.slice(i, i + 1000))
+    return list.length
+  }
   return {
     async put(f) {
       await bucket.put(`${f.tenantId}/${f.id}`, f.bytes, {
@@ -109,17 +129,16 @@ export function r2Files(bucket: R2Like): FileStore {
     },
     async removeFor(tenantId, userId) {
       if (!bucket.list || !bucket.delete) return 0
-      let n = 0, cursor: string | undefined
-      do {
-        const page = await bucket.list({ prefix: `${tenantId}/`, ...(cursor ? { cursor } : {}), include: ['customMetadata'] })
-        const keys = page.objects.filter((o) => userId === undefined || o.customMetadata?.userId === userId).map((o) => o.key)
-        if (keys.length) { await bucket.delete(keys); n += keys.length }
-        cursor = page.truncated ? page.cursor : undefined
-      } while (cursor)
-      return n
+      const prefix = `${tenantId}/`
+      // Exactly <tenant>/<id>: tenant 'a' must not take tenant 'a/b''s pictures (their keys start with 'a/' too).
+      return remove(await keys(prefix, (o) => ID.test(o.key.slice(prefix.length)) && (userId === undefined || o.customMetadata?.userId === userId)))
+    },
+    async removeOlderThan(before) {
+      if (!bucket.list || !bucket.delete) return 0
+      return remove(await keys('', (o) => Boolean(o.uploaded && o.uploaded < before) && ID.test(o.key.slice(o.key.lastIndexOf('/') + 1))))
     },
     async get(tenantId, id) {
-      if (!/^[0-9a-f-]{36}$/i.test(id)) return null
+      if (!ID.test(id)) return null
       const o = await bucket.get(`${tenantId}/${id}`)
       if (!o) return null
       const m = o.customMetadata ?? {}

@@ -28,7 +28,9 @@ const files = postgresFiles(query)
   })
   ```
 - Cloudflare R2: `r2Files(bucket)`.
-- Row-level security: `rls: 'server-only'` (only your server's key touches the tables) or per-tenant rules.
+- Row-level security: `rls: 'server-only'` (only your server's key touches the tables) or per-tenant rules. In every
+  mode the browser's roles (`anon`, `authenticated`) can't write any Teovo table; `rls.readers` may read their own
+  conversations.
 
 It doesn't depend on a Postgres driver: pass your own query function or Supabase client. The full guide is
 [AGENTS.md](https://github.com/teovo-dev/teovo/blob/main/AGENTS.md). MIT licensed.

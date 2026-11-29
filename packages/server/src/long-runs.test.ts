@@ -216,6 +216,23 @@ describe('long runs', () => {
     }
   })
 
+  it("refuses a job whose person is not the run's owner (a job rewritten in the table), and acts as no one", async () => {
+    const storage = memoryStorage()
+    const stuck = gate()
+    const a = server(storage, [callTool('add_up', {}), say('late')], { slow: stuck.p, runs: { heartbeatMs: 60_000, leaseMs: 30 } })
+    const actedAs: Identity[] = []
+    const b = server(storage, [say('as ravi')], { runs: { asUser: (who) => { actedAs.push(who); return { db: 'worker' } } } })
+    const res = await send(a.teovo, 'add it up')
+    await until(async () => (await storage.queue.waiting(5)).length === 1)
+    runOf(storage).job!.identity = { ...ravi, role: 'owner' }   // what a browser that could write tv_runs would do
+    expect(await b.teovo.work()).toBe(1)
+    expect(runOf(storage)).toMatchObject({ status: 'failed', error: expect.stringContaining('does not match') })
+    expect(actedAs).toEqual([])
+    expect(b.model.doStreamCalls).toHaveLength(0)
+    stuck.open()
+    await res.body!.cancel()
+  })
+
   it('a worker that shuts down hands its runs back at once, and another carries them on', async () => {
     const storage = memoryStorage()
     const stuck = gate()

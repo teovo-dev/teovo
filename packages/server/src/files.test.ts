@@ -2,7 +2,7 @@ import { say, scriptedModel } from '@teovo/server/testing'
 import type { UIMessage } from 'ai'
 import { describe, expect, it } from 'vitest'
 import { createAssistant } from './assistant'
-import { decodeDataUrl, encodeDataUrl, memoryFiles } from './files'
+import { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, memoryFiles } from './files'
 import { memoryStorage } from './storage'
 import type { Identity } from './tools'
 
@@ -78,6 +78,32 @@ describe('file storage', () => {
     expect((await s.get(`files/${id}`)).status).toBe(404)
     s.as(u1)
     expect((await s.get(`files/${crypto.randomUUID()}`)).status).toBe(404)
+  })
+
+  it('opens only raster pictures in place; anything else downloads, sandboxed', async () => {
+    const s = setup()
+    await s.send(picture())
+    const png = [...s.files.files.keys()][0]!
+    const res = await s.get(`files/${png}`)
+    expect(res.headers.get('content-disposition')).toBe('inline; filename="bill.png"')
+    expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    const svg = crypto.randomUUID()
+    await s.files.put({ id: svg, tenantId: 'shop-1', userId: 'u1', threadId: 't', mediaType: 'image/svg+xml', filename: 'x.svg', bytes: new TextEncoder().encode('<svg onload="alert(1)"/>') })
+    const bad = await s.get(`files/${svg}`)
+    expect(bad.headers.get('content-disposition')).toBe('attachment; filename="x.svg"')
+    expect(bad.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    expect(bad.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+
+  it("loads back only the person's own pictures for a reply run elsewhere", async () => {
+    const store = memoryFiles()
+    const mine = crypto.randomUUID(), theirs = crypto.randomUUID()
+    await store.put({ id: mine, tenantId: 'shop-1', userId: 'u1', threadId: 't', mediaType: 'image/png', bytes: new Uint8Array([1]) })
+    await store.put({ id: theirs, tenantId: 'shop-1', userId: 'u2', threadId: 't2', mediaType: 'image/png', bytes: new Uint8Array([2]) })
+    const msg: UIMessage = { id: 'm', role: 'user', parts: [{ type: 'file', mediaType: 'image/png', url: `${FILE_SCHEME}${mine}` }, { type: 'file', mediaType: 'image/png', url: `${FILE_SCHEME}${theirs}` }] }
+    const out = await loadFiles(msg, store, 'shop-1', 'u1')
+    expect((out.parts[0] as { url: string }).url).toMatch(/^data:image\/png;base64,/)
+    expect((out.parts[1] as { url: string }).url).toBe(`${FILE_SCHEME}${theirs}`)
   })
 
   it('removes pictures after keepDays', async () => {

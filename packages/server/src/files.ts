@@ -64,12 +64,15 @@ export async function storeFiles(message: UIMessage, rules: FileRules, owner: { 
   return { ...message, parts }
 }
 
-/** The reverse of storeFiles, for a reply run away from its request: the message's own pictures, as data again. */
-export async function loadFiles(message: UIMessage, store: FileStore, tenantId: string): Promise<UIMessage> {
+/**
+ * The reverse of storeFiles, for a reply run away from its request: the message's own pictures, as data again. Only
+ * pictures this person sent: a reference to anyone else's (even in the same tenant) stays a reference.
+ */
+export async function loadFiles(message: UIMessage, store: FileStore, tenantId: string, userId: string): Promise<UIMessage> {
   const parts = await Promise.all(message.parts.map(async (p) => {
     if (p.type !== 'file' || !p.url.startsWith(FILE_SCHEME)) return p
     const f = await store.get(tenantId, p.url.slice(FILE_SCHEME.length))
-    return f ? { ...p, url: encodeDataUrl(f.mediaType, f.bytes) } : p
+    return f && f.userId === userId ? { ...p, url: encodeDataUrl(f.mediaType, f.bytes) } : p
   }))
   return { ...message, parts }
 }

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pg from 'pg'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { migrations } from '@teovo/db'
 import { main, type Io } from './cli'
 
 const url = process.env.TEOVO_TEST_DATABASE_URL
@@ -43,7 +44,7 @@ describe('teovo init and generate', () => {
     expect(r.code).toBe(0)
     expect(r.text).toContain('Next: npx teovo generate')
     expect(JSON.parse(readFileSync(join(p.cwd, 'teovo.config.json'), 'utf8'))).toEqual({
-      features: { proposals: true }, rls: { tenant: 'public.current_business_id()::text', user: 'auth.uid()::text' } })
+      features: { proposals: true }, rls: { tenant: 'public.current_business_id()::text', user: 'auth.uid()::text', readers: ['authenticated'] } })
     expect((await p.run('init')).code).toBe(1)
   })
 
@@ -95,10 +96,12 @@ db('teovo migrate, status and prune on Postgres', () => {
     expect(before.code).toBe(1)
     expect(before.text).toContain('pending  0002_proposals')
     expect(before.text).toContain('Missing tables: tv_threads')
-    expect((await p.run('migrate')).text).toBe('Applied: 0001_core, 0002_proposals, 0003_tenant_formats, 0004_proposal_sources, 0006_proposal_fields, 0007_api_functions, 0009_ratings, 0010_audit_misses, 0011_privacy_switches, 0012_card_items_versions, 0013_card_lines, 0014_run_viewer, 0015_long_runs, 0016_thread_summary, 0017_thread_search, 0018_tenant_model_key, 0019_card_source, 0020_thread_pins')
+    const access = migrations({ features: { proposals: true } }).at(-1)!.id
+    expect(access).toMatch(/^0040_access_none_[0-9a-f]{8}$/)
+    expect((await p.run('migrate')).text).toBe(`Applied: 0001_core, 0002_proposals, 0003_tenant_formats, 0004_proposal_sources, 0006_proposal_fields, 0007_api_functions, 0009_ratings, 0010_audit_misses, 0011_privacy_switches, 0012_card_items_versions, 0013_card_lines, 0014_run_viewer, 0015_long_runs, 0016_thread_summary, 0017_thread_search, 0018_tenant_model_key, 0019_card_source, 0020_thread_pins, 0031_usage_guard, 0032_audit_trail, ${access}`)
     expect((await p.run('migrate')).text).toBe('Already up to date.')
     const after = await p.run('status')
-    expect(after).toEqual({ code: 0, text: 'done     0001_core\ndone     0002_proposals\ndone     0003_tenant_formats\ndone     0004_proposal_sources\ndone     0006_proposal_fields\ndone     0007_api_functions\ndone     0009_ratings\ndone     0010_audit_misses\ndone     0011_privacy_switches\ndone     0012_card_items_versions\ndone     0013_card_lines\ndone     0014_run_viewer\ndone     0015_long_runs\ndone     0016_thread_summary\ndone     0017_thread_search\ndone     0018_tenant_model_key\ndone     0019_card_source\ndone     0020_thread_pins\nAll tables are there.' })
+    expect(after).toEqual({ code: 0, text: `done     0001_core\ndone     0002_proposals\ndone     0003_tenant_formats\ndone     0004_proposal_sources\ndone     0006_proposal_fields\ndone     0007_api_functions\ndone     0009_ratings\ndone     0010_audit_misses\ndone     0011_privacy_switches\ndone     0012_card_items_versions\ndone     0013_card_lines\ndone     0014_run_viewer\ndone     0015_long_runs\ndone     0016_thread_summary\ndone     0017_thread_search\ndone     0018_tenant_model_key\ndone     0019_card_source\ndone     0020_thread_pins\ndone     0031_usage_guard\ndone     0032_audit_trail\ndone     ${access}\nAll tables are there.` })
   })
 
   it('prunes only old conversations, and only with --yes', async () => {
@@ -120,6 +123,12 @@ db('teovo migrate, status and prune on Postgres', () => {
     expect((await q('select id from tv_threads order by created_at')).rows.map((r) => r.id).sort()).toEqual([revived, fresh2].sort())
     expect((await q('select count(*)::int n from tv_messages')).rows[0].n).toBe(1)
     expect((await q('select count(*)::int n from tv_usage_daily')).rows[0].n).toBe(1)   // totals stay
+
+    // Card events, misses and the audit trail are kept unless asked.
+    await q(`insert into tv_misses (tenant_id, user_id, question, reason, at) values ('s', 'u', 'q', 'r', now() - interval '200 days')`)
+    expect((await p.run('prune', '--days', '90', '--miss-days', 'soon')).text).toBe('--miss-days must be a whole number of days')
+    expect((await p.run('prune', '--days', '90', '--card-event-days', '30', '--miss-days', '30', '--audit-days', '365', '--yes')).text)
+      .toBe('Deleted 0 conversations and 0 usage rows older than 90 days, 0 card events older than 30 days, 1 unanswered questions older than 30 days, 0 audit entries older than 365 days.')
   })
 })
 

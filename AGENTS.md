@@ -64,6 +64,9 @@ npx teovo migrate
 
 - For Supabase, use `--supabase` in place of `--user-sql`. Then run `teovo generate`, which writes the SQL into `supabase/migrations`.
 - Use `--server-only` when only the server's own key may touch the tables. Don't combine it with the row-level flags.
+- In every mode the browser's database roles (Supabase's `anon`, `authenticated`) can't write Teovo's tables; with
+  `--supabase` a signed-in browser may only read its own conversations. Never list `anon` or `authenticated` in
+  `rls.roles`.
 - You can also migrate from code: `await migrate(query, { features: { proposals: true, files: true } })`.
 
 ### Step 2: Configure the server
@@ -195,6 +198,8 @@ npm run typecheck && npm test
 - `typecheck` builds the packages in this order: server, react, db, cli. It then type-checks the tests and both examples. Run it after changing any public type, because the examples break first.
 - The database tests run only when `TEOVO_TEST_DATABASE_URL` is set. Each test creates its own schema and drops it afterwards. Use a plain Postgres, not Supabase's local one, which has crashed on the role test.
 - Tests sit next to the code (`*.test.ts` / `*.test.tsx`) and run with vitest.
+- A new `tv_` table goes in the access migration's table list in `packages/db/src/schema.ts` (`every`), so the
+  browser's roles get no rights on it; `packages/db/src/access.test.ts` fails otherwise.
 - Code under `src/` imports with a `.js` extension, even from `.ts` files. Export everything public from the package's `src/index.ts`.
 - Put a short doc comment on each config option, saying what it does and its default. Users read those comments as the reference.
 - Read `docs/architecture.md`, `docs/plan.md`, `docs/security.md` and `docs/decisions/` before making design changes.

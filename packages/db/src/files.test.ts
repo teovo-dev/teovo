@@ -22,6 +22,45 @@ describe('r2Files', () => {
   })
 })
 
+describe('r2Files: removing', () => {
+  const day = 86_400_000
+  function bucket() {
+    const objects = new Map<string, { uploaded: Date; userId: string }>()
+    const b: R2Like = {
+      async put(key, _v, opts) { objects.set(key, { uploaded: new Date(), userId: opts.customMetadata.userId! }) },
+      async get() { return null },
+      async list({ prefix = '', cursor }) {
+        const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort()
+        const from = cursor ? Number(cursor) : 0
+        const page = keys.slice(from, from + 2)
+        return { objects: page.map((key) => ({ key, uploaded: objects.get(key)!.uploaded, customMetadata: { userId: objects.get(key)!.userId } })), truncated: from + 2 < keys.length, cursor: String(from + 2) }
+      },
+      async delete(keys) { for (const k of keys) objects.delete(k) },
+    }
+    return { objects, b }
+  }
+  const id = () => crypto.randomUUID()
+
+  it("wipes a tenant's pictures and never another tenant's whose id starts the same way", async () => {
+    const { objects, b } = bucket()
+    const store = r2Files(b)
+    for (const [tenantId, userId] of [['a', 'u1'], ['a', 'u2'], ['a/b', 'u1'], ['a/b', 'u1'], ['ab', 'u1']]) await store.put({ ...file, id: id(), tenantId: tenantId!, userId: userId! })
+    expect(await store.removeFor!('a', 'u1')).toBe(1)
+    expect(await store.removeFor!('a')).toBe(1)
+    expect([...objects.keys()].map((k) => k.slice(0, k.lastIndexOf('/')))).toEqual(['a/b', 'a/b', 'ab'])
+  })
+
+  it('removes pictures older than a date, page by page', async () => {
+    const { objects, b } = bucket()
+    const store = r2Files(b)
+    for (let i = 0; i < 5; i++) await store.put({ ...file, id: id() })
+    const keys = [...objects.keys()]
+    for (const k of keys.slice(0, 3)) objects.get(k)!.uploaded = new Date(Date.now() - 40 * day)
+    expect(await store.removeOlderThan!(new Date(Date.now() - 30 * day))).toBe(3)
+    expect([...objects.keys()].sort()).toEqual(keys.slice(3).sort())
+  })
+})
+
 describe('supabaseFiles', () => {
   it('uploads under tenant/user/thread/id to a private bucket and reads it back through the index', async () => {
     const uploads = new Map<string, Uint8Array>()

@@ -42,13 +42,17 @@ Options
   --features <list>        For init: comma list, e.g. proposals
   --tenant-sql <expr>      For init: SQL that returns the current tenant id as text
   --user-sql <expr>        For init: SQL that returns the current user id as text
-  --supabase               For init: use Supabase's auth.uid() for the user
+  --supabase               For init: use Supabase's auth.uid() for the user; a signed-in browser may then read
+                           its own conversations, never write (the server writes with its own key)
   --server-only            For init: only the server's own key may use the tables (supabaseStorage); the
                            browser's database login sees nothing
   --out <file>             For generate: where to write (default: a new file in supabase/migrations if that
                            folder exists, else print)
   --days <n>               For prune
   --file-days <n>          For prune: also delete pictures (tv_files) older than this
+  --card-event-days <n>    For prune: also delete card events (tv_card_events) older than this
+  --miss-days <n>          For prune: also delete unanswered questions (tv_misses) older than this
+  --audit-days <n>         For prune: also delete audit trail entries (tv_audit) older than this (default: kept)
   --yes                    For prune: really delete
 `
 
@@ -57,7 +61,8 @@ export async function main(argv: string[], io: Io): Promise<number> {
     args: argv, allowPositionals: true,
     options: {
       url: { type: 'string' }, features: { type: 'string' }, 'tenant-sql': { type: 'string' }, 'user-sql': { type: 'string' },
-      supabase: { type: 'boolean' }, 'server-only': { type: 'boolean' }, out: { type: 'string' }, days: { type: 'string' }, 'file-days': { type: 'string' }, yes: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      supabase: { type: 'boolean' }, 'server-only': { type: 'boolean' }, out: { type: 'string' }, days: { type: 'string' }, 'file-days': { type: 'string' },
+      'card-event-days': { type: 'string' }, 'miss-days': { type: 'string' }, 'audit-days': { type: 'string' }, yes: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   })
   const command = positionals[0]
@@ -86,10 +91,12 @@ export async function main(argv: string[], io: Io): Promise<number> {
         const tenant = values['tenant-sql']
         if (Boolean(user) !== Boolean(tenant)) throw new UserError('Row-level rules need both --tenant-sql and --user-sql (or --supabase for the user).')
         if (values['server-only'] && (user || tenant)) throw new UserError('Choose either --server-only or row-level rules (--tenant-sql and --user-sql), not both.')
-        const config: CliConfig = { features, ...(values['server-only'] ? { rls: 'server-only' as const } : user && tenant ? { rls: { tenant, user } } : {}) }
+        // On Supabase the browser may read its own conversations (never write); the server writes with its own key.
+        const rls = user && tenant ? { tenant, user, ...(values.supabase ? { readers: ['authenticated'] } : {}) } : undefined
+        const config: CliConfig = { features, ...(values['server-only'] ? { rls: 'server-only' as const } : rls ? { rls } : {}) }
         writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n')
         io.out(`Wrote ${CONFIG_FILE}.`)
-        io.out(config.rls === 'server-only' ? 'Tables: server key only (the browser sees nothing).' : config.rls ? 'Row-level rules: on.' : 'Row-level rules: off. Add --tenant-sql and --user-sql to turn them on (recommended when the browser can reach the database).')
+        io.out(config.rls === 'server-only' ? 'Tables: server key only (the browser sees nothing).' : config.rls ? `Row-level rules: on. Only the server writes Teovo's tables${values.supabase ? '; a signed-in browser can read its own conversations' : ''}.` : 'Row-level rules: off. Add --tenant-sql and --user-sql to turn them on (recommended when the browser can reach the database).')
         io.out(existsSync(join(io.cwd, 'supabase', 'migrations')) ? 'Next: npx teovo generate   (adds a migration to supabase/migrations)' : 'Next: npx teovo migrate    (or generate, to keep the SQL with your own migrations)')
         return 0
       }
@@ -122,13 +129,24 @@ export async function main(argv: string[], io: Io): Promise<number> {
       case 'prune': {
         const days = Number(values.days)
         if (!values.days || !Number.isInteger(days) || days < 1) throw new UserError('Say how old: --days 90')
-        const fileDays = values['file-days'] === undefined ? undefined : Number(values['file-days'])
-        if (fileDays !== undefined && (!Number.isInteger(fileDays) || fileDays < 1)) throw new UserError('--file-days must be a whole number of days')
-        const r = await withDb((q) => prune(q, { days, dryRun: !values.yes, ...(fileDays ? { fileDays } : {}) }))
-        const pics = fileDays ? ` and ${r.files} pictures older than ${fileDays} days` : ''
+        const daysOf = (flag: 'file-days' | 'card-event-days' | 'miss-days' | 'audit-days') => {
+          if (values[flag] === undefined) return undefined
+          const n = Number(values[flag])
+          if (!Number.isInteger(n) || n < 1) throw new UserError(`--${flag} must be a whole number of days`)
+          return n
+        }
+        const fileDays = daysOf('file-days'), cardEventDays = daysOf('card-event-days'), missDays = daysOf('miss-days'), auditDays = daysOf('audit-days')
+        const r = await withDb((q) => prune(q, { days, dryRun: !values.yes, ...(fileDays ? { fileDays } : {}), ...(cardEventDays ? { cardEventDays } : {}), ...(missDays ? { missDays } : {}), ...(auditDays ? { auditDays } : {}) }))
+        const extra = [
+          fileDays ? `${r.files} pictures older than ${fileDays} days` : '',
+          cardEventDays ? `${r.cardEvents} card events older than ${cardEventDays} days` : '',
+          missDays ? `${r.misses} unanswered questions older than ${missDays} days` : '',
+          auditDays ? `${r.auditEntries} audit entries older than ${auditDays} days` : '',
+        ].filter(Boolean).map((x) => `, ${x}`).join('')
         io.out(values.yes
-          ? `Deleted ${r.threads} conversations and ${r.usageRows} usage rows older than ${days} days${pics}.`
-          : `Would delete ${r.threads} conversations and ${r.usageRows} usage rows older than ${days} days${pics}. Add --yes to delete.`)
+          ? `Deleted ${r.threads} conversations and ${r.usageRows} usage rows older than ${days} days${extra}.`
+          : `Would delete ${r.threads} conversations and ${r.usageRows} usage rows older than ${days} days${extra}. Add --yes to delete.`)
+        if (r.filesInStore) io.out(`${r.filesInStore} older pictures are kept in an object store: the app's teovo.removeOldFiles() (files.keepDays) deletes them, then their rows.`)
         return 0
       }
       case 'audit': {

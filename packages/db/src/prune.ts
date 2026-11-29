@@ -5,38 +5,75 @@ export interface PruneOptions {
   days: number
   /** Count only; delete nothing. */
   dryRun?: boolean
-  /** Also delete pictures in tv_files older than this many days (they can go sooner than conversations). */
+  /**
+   * Also delete pictures kept in tv_files older than this many days (they can go sooner than conversations). Only
+   * pictures whose bytes are in the table: a picture kept in an object store (Supabase Storage) keeps its row until
+   * the store has deleted it (`teovo.removeOldFiles()` with `files.keepDays`), so no file is left behind with nothing
+   * pointing at it. Those are counted in `filesInStore`. Default: pictures go only with their conversation.
+   */
   fileDays?: number
+  /** Also delete card events (tv_card_events) older than this many days. Default: kept. */
+  cardEventDays?: number
+  /** Also delete unanswered questions (tv_misses) older than this many days. Default: kept. */
+  missDays?: number
+  /**
+   * Also delete audit trail entries (tv_audit) older than this many days. Default: kept forever; nothing else
+   * deletes them, not even a wipe. Once old entries are gone, the chain checks only from the oldest kept entry.
+   */
+  auditDays?: number
 }
 
-export interface PruneResult { threads: number; usageRows: number; files: number }
+export interface PruneResult {
+  threads: number
+  usageRows: number
+  /** Pictures deleted from tv_files. */
+  files: number
+  /** Pictures older than the cutoff whose bytes are in an object store: delete them through the store (removeOldFiles). */
+  filesInStore: number
+  cardEvents: number
+  misses: number
+  auditEntries: number
+}
+
+const daysOk = (name: string, n: number | undefined) => {
+  if (n !== undefined && (!Number.isFinite(n) || n < 1)) throw new Error(`prune: ${name} must be 1 or more`)
+}
 
 /**
  * Delete old conversations and detailed usage rows. Daily usage totals and budgets are kept, so limits and
  * reports still work. Run it on a schedule (e.g. `npx teovo prune --days 90 --yes` in a nightly job).
  */
-export async function prune(query: Query, { days, dryRun = false, fileDays }: PruneOptions): Promise<PruneResult> {
+export async function prune(query: Query, opts: PruneOptions): Promise<PruneResult> {
+  const { days, dryRun = false, fileDays, cardEventDays, missDays, auditDays } = opts
   if (!Number.isFinite(days) || days < 1) throw new Error('prune: days must be 1 or more')
+  daysOk('fileDays', fileDays); daysOk('cardEventDays', cardEventDays); daysOk('missDays', missDays); daysOk('auditDays', auditDays)
+  const has = async (t: string) => (await query(`select to_regclass($1) is not null as ok`, [t])).rows[0].ok as boolean
   const old = `select t.id from tv_threads t
     where t.created_at < now() - make_interval(days => $1)
       and not exists (select 1 from tv_messages m where m.thread_id = t.id and m.created_at >= now() - make_interval(days => $1))`
-  if (dryRun) {
-    const threads = (await query(`select count(*)::int as n from (${old}) x`, [days])).rows[0].n as number
-    const usageRows = (await query(`select count(*)::int as n from tv_usage where created_at < now() - make_interval(days => $1)`, [days])).rows[0].n as number
-    return { threads, usageRows, files: await countOrDeleteFiles(query, fileDays, true) }
-  }
-  const threads = (await query(`delete from tv_threads where id in (${old}) returning id`, [days])).rows.length
-  const usageRows = (await query(`delete from tv_usage where created_at < now() - make_interval(days => $1) returning id`, [days])).rows.length
-  return { threads, usageRows, files: await countOrDeleteFiles(query, fileDays, false) }
-}
+  const count = async (sql: string, args: unknown[]) => (await query(`select count(*)::int as n from (${sql}) x`, args)).rows[0].n as number
+  /** A `delete from <table> where …`, or in a dry run the count of what it would delete. */
+  const run = async (sql: string, args: unknown[]) => (dryRun
+    ? count(`select 1 from ${sql.replace(/^delete from /, '')}`, args)
+    : (await query(`${sql} returning 1`, args)).rows.length)
+  const older = (column: string) => `${column} < now() - make_interval(days => $1)`
+  const files = await has('tv_files')
 
-async function countOrDeleteFiles(query: Query, fileDays: number | undefined, dryRun: boolean): Promise<number> {
-  if (fileDays === undefined) return 0
-  if (!Number.isFinite(fileDays) || fileDays < 1) throw new Error('prune: fileDays must be 1 or more')
-  const exists = (await query(`select to_regclass('tv_files') is not null as ok`)).rows[0].ok as boolean
-  if (!exists) return 0
-  const where = `created_at < now() - make_interval(days => $1)`
-  return dryRun
-    ? (await query(`select count(*)::int as n from tv_files where ${where}`, [fileDays])).rows[0].n as number
-    : (await query(`delete from tv_files where ${where} returning id`, [fileDays])).rows.length
+  let filesGone = 0
+  // Pictures held in the table go with their conversation; rows of pictures in an object store stay for the store.
+  if (files) filesGone += await run(`delete from tv_files where bytes is not null and thread_id in (${old})`, [days])
+  const threads = dryRun ? await count(old, [days]) : (await query(`delete from tv_threads where id in (${old}) returning id`, [days])).rows.length
+  const usageRows = await run(`delete from tv_usage where ${older('created_at')}`, [days])
+  if (files && fileDays !== undefined) filesGone += await run(`delete from tv_files where bytes is not null and ${older('created_at')}`, [fileDays])
+  const filesInStore = files ? await count(`select 1 from tv_files where bytes is null and ${older('created_at')}`, [fileDays ?? days]) : 0
+  const cardEvents = cardEventDays === undefined ? 0 : await run(`delete from tv_card_events where ${older('at')}`, [cardEventDays])
+  const misses = missDays === undefined ? 0 : await run(`delete from tv_misses where ${older('at')}`, [missDays])
+  let auditEntries = 0
+  if (auditDays !== undefined && await has('tv_audit')) {
+    // The table refuses deletes; tv_prune_audit is the one way, and only for entries older than auditDays.
+    auditEntries = dryRun
+      ? await count(`select 1 from tv_audit where at::timestamptz < now() - make_interval(days => $1)`, [auditDays])
+      : Number((await query('select tv_prune_audit($1) as n', [auditDays])).rows[0].n)
+  }
+  return { threads, usageRows, files: filesGone, filesInStore, cardEvents, misses, auditEntries }
 }
