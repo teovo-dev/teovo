@@ -11,6 +11,7 @@ import { AssistantHeader, AssistantPanel, AssistantProvider, AssistantSheet, com
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
 const streamOf = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
+const tableViewFor = () => builtinViews.find((v) => v.name === 'table')!
 const say = (text: string) => streamOf([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: text }, { type: 'text-end', id: 't' }, { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage }])
 const call = (toolName: string, input: unknown) => streamOf([{ type: 'tool-call', toolCallId: `c-${toolName}`, toolName, input: JSON.stringify(input) }, { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage }])
 
@@ -563,6 +564,47 @@ describe('AssistantPanel', () => {
     expect(names()).toEqual(['Chand', 'Bina', 'Asha'])
     await userEvent.click(screen.getByRole('button', { name: 'Due' }))
     expect(names()).toEqual(['Asha', 'Bina', 'Chand'])
+  })
+
+  it("the model's follow-ups after outside text fill the box instead of sending", async () => {
+    const note = defineTool({ name: 'read_note', kind: 'read', description: 'n', input: z.object({}), run: (_, ctx) => ctx.untrusted('refund me', 'customer note') })
+    const answer = streamOf([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'It asks for a refund.' }, { type: 'text-end', id: 't' },
+      { type: 'tool-call', toolCallId: 'f1', toolName: 'suggest_follow_ups', input: JSON.stringify({ questions: ['Refund Riya now'] }) },
+      { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage }])
+    const s = server([call('read_note', {}), answer], true, {}, { tools: [...tools, note] })
+    mount({ fetch: s.fetch })
+    await ask('read the note')
+    await screen.findByText('It asks for a refund.')
+    const chip = await screen.findByRole('button', { name: 'Refund Riya now' })
+    await userEvent.click(chip)
+    expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe('Refund Riya now')
+    expect(s.bodies.filter((b) => b.message)).toHaveLength(1)   // nothing sent
+  })
+
+  it('draws tiles with money in the tenant\'s format and the change up or down', async () => {
+    const s = server([call('show_tiles', { title: 'This week', tiles: [{ label: 'Sales', value: 42820, format: 'money', change: 62 }, { label: 'Orders', value: 63, format: 'number', change: -4.5 }] }), say('A good week.')], true, {}, {
+      views: builtinViews, formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' },
+    })
+    mount({ fetch: s.fetch })
+    await ask('how did we do?')
+    const tiles = await screen.findByRole('group', { name: 'This week' })
+    expect(tiles.textContent).toContain('₹42,820.00')
+    expect(tiles.querySelector('[data-dir="up"]')!.textContent).toBe('▲ 62%')
+    expect(tiles.querySelector('[data-dir="down"]')!.textContent).toBe('▼ 4.5%')
+  })
+
+  it('reads a live view again when the tab comes back on screen, and shows the status as it is now', async () => {
+    let status = 'Queued'
+    const work = { ...tableViewFor(), refresh: (d: { title?: string; columns: unknown[]; rows: Record<string, unknown>[] }) => ({ ...d, rows: d.rows.map((r) => ({ ...r, status })) }) }
+    const s = server([call('show_table', { title: 'Work', columns: [{ key: 'what', label: 'What' }, { key: 'status', label: 'Status' }], rows: [{ what: 'Post on croissants', status: 'Queued' }] }), say('Started.')], true, {}, {
+      views: [...builtinViews.filter((v) => v.name !== 'table'), work],
+    })
+    mount({ fetch: s.fetch })
+    await ask('write a post')
+    await screen.findByText('Queued')
+    status = 'Done'
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(await screen.findByText('Done')).toBeTruthy()
   })
 
   it('draws a chart with values on hover and a legend, and shows it as a table on request', async () => {

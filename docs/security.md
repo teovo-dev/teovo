@@ -119,6 +119,8 @@ every time.
 | A note or page can't plant a memory: a remember card made after outside text waits for Confirm, and the memory keeps where it came from | Yes |
 | A memory reaches only its person (personal) or its tenant (business); only admins change business ones | Yes |
 | A noticed lesson is only a suggestion until its person keeps it | Yes |
+| Follow-ups the model wrote after outside text are never sent as the person's own: a tap only fills the box | Yes (`structured.test.ts`, `panel.test.tsx`) |
+| A live view is read again only as its person, in their own conversation, and must keep its shape | Yes (`structured.test.ts`) |
 | A picture or document added to a running reply counts as outside text for the rest of it | Yes (`join.test.ts`) |
 | Outside text can't close its fence early, even if it knew the marker | Yes |
 | A reply that read outside text is marked, so the panel draws no outside links in it | Yes |

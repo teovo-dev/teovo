@@ -1,4 +1,4 @@
-import { AssistantPanel, AssistantProvider, AssistantSheet, useAssistant } from '@teovo/react'
+import { AssistantPanel, AssistantProvider, AssistantSheet, defaultViews, useAssistant, type ViewProps } from '@teovo/react'
 import '@teovo/react/styles.css'
 import './app.css'
 import { StrictMode, useState, type ReactNode } from 'react'
@@ -84,7 +84,7 @@ function Shell({ user, setUser }: { user: User; setUser: (u: User) => void }) {
       </div>
       {/* The chat: its header (History, dock / float, close), the open button and ⌘K all come from Teovo. */}
       <AssistantSheet theme={{ accent: '#c2410c' }}>
-        <AssistantPanel attach welcome={`Hi ${me.name}. Ask about orders, payments, customers, stock and expenses.`} stepLabels={{
+        <AssistantPanel attach views={{ orders: OrdersView }} welcome={`Hi ${me.name}. Ask about orders, payments, customers, stock and expenses.`} stepLabels={{
           list_orders: 'Looked at orders', get_order: 'Opened the order', list_customers: 'Looked at customers', list_products: 'Checked stock',
           sales_summary: 'Added up sales', list_expenses: 'Looked at expenses',
         }} />
@@ -115,3 +115,9 @@ function App() {
 const el = document.getElementById('root')! as HTMLElement & { root?: ReturnType<typeof createRoot> }
 el.root ??= createRoot(el)
 el.root.render(<StrictMode><App /></StrictMode>)
+
+/** The shop's live orders view (server view 'orders'), drawn as Teovo's own table. */
+function OrdersView(props: ViewProps<{ orders: { no: number; customer: string; status: string }[] }>) {
+  const Table = defaultViews.table!
+  return <>{Table({ ...props, part: { ...props.part, view: 'table', data: { title: 'Orders', columns: [{ key: 'no', label: 'Order' }, { key: 'customer', label: 'Customer' }, { key: 'status', label: 'Status' }], rows: props.part.data.orders.map((o) => ({ ...o, no: `#${o.no}` })) } } })}</>
+}

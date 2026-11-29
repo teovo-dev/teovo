@@ -3,7 +3,7 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
 import { migrate, postgresFiles, postgresStorage } from '@teovo/db'
-import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, type Identity, type SpendRules } from '@teovo/server'
+import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, type Identity, type SpendRules } from '@teovo/server'
 import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import pg from 'pg'
@@ -182,7 +182,12 @@ const teovo = createAssistant({
   // Pictures go to tv_files, not into the conversation; kept 30 days (call teovo.removeOldFiles() daily).
   files: { store: postgresFiles(query), keepDays: 30 },
   redact: { fields: ['phone'], patterns: ['phone', 'email', 'upi'] },
-  views: builtinViews,
+  // The built-in views, and a live one: orders with their status, read again every 10 s while shown, so an order
+  // moved on elsewhere shows its new status in the chat too.
+  views: [...builtinViews, { ...defineView({
+    name: 'orders', description: 'Whenever you show orders with their status (up to 8), use this view instead of a table: it keeps each status current while the person looks at it.',
+    data: z.object({ orders: z.array(z.object({ no: z.number(), customer: z.string().max(60), status: z.string().max(30) })).min(1).max(8) }),
+  }), refresh: (d: { orders: { no: number; customer: string; status: string }[] }) => ({ orders: d.orders.map((o) => { try { return { ...o, status: order(o.no).status } } catch { return { ...o, status: 'Removed' } } }) }), refreshSeconds: 10 }],
   screens: [
     { path: '/dashboard', title: 'Dashboard', description: 'sales, money to collect, today\'s orders and low stock at a glance' },
     { path: '/orders', title: 'Orders', description: 'all orders, their status and what is due', filters: { unpaid: "'yes' to show only orders with money due", status: 'New, Baking, Ready or Delivered' } },

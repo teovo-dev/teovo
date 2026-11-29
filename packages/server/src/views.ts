@@ -6,11 +6,20 @@ import type { Proposal, ToolContext } from './tools.js'
  * checked against `data`, and the panel draws it. The model never writes HTML, and a view never writes: a form's
  * submit becomes a card the user confirms, like any other change.
  */
-export interface TeovoView<D = any> {
+export interface TeovoView<D = any, DB = any> {
   name: string
   /** When the model should use it. */
   description: string
   data: z.ZodType<D>
+  /**
+   * Live views: read the view's data again, as the person, so a view shown earlier stays current (a work item that was
+   * queued is now done). Gets the data as shown (it came from the model: use it only to find the records, e.g. by id)
+   * and returns it as it is now, checked against `data`. The panel calls it every `refreshSeconds` while the view is
+   * on screen, and when the tab comes back; the conversation keeps the latest.
+   */
+  refresh?: (data: D, ctx: ToolContext<DB>) => D | Promise<D>
+  /** How often a live view is read again, in seconds. Default 30. */
+  refreshSeconds?: number
 }
 
 export function defineView<D>(view: TeovoView<D>): TeovoView<D> {
@@ -77,8 +86,24 @@ export const chartView = defineView({
   }),
 })
 
+export const tilesView = defineView({
+  name: 'tiles',
+  description: 'Show 1 to 4 key numbers as tiles, e.g. sales this week, orders, money to collect. Give money as plain numbers with format "money"; ' +
+    '`change` is the percent change on the period before (12.5 for up 12.5%, -4 for down 4%). For a quick summary; use a table for many values.',
+  data: z.object({
+    title: z.string().max(120).optional(),
+    tiles: z.array(z.object({
+      label: z.string().max(40),
+      value: z.union([z.number(), z.string().max(40)]),
+      format: z.enum(['number', 'money', 'percent', 'text']).optional(),
+      change: z.number().optional(),
+      note: z.string().max(60).optional(),
+    })).min(1).max(4),
+  }),
+})
+
 /** The views every app gets: `views: builtinViews`, or add your own with `[...builtinViews, myView]`. */
-export const builtinViews: readonly TeovoView[] = [choicesView, tableView, recordView, formView, chartView]
+export const builtinViews: readonly TeovoView[] = [choicesView, tableView, recordView, formView, chartView, tilesView]
 
 /** Turns a submitted form into the card the user confirms. Keyed by the form's `submit.kind`. Throw to refuse with a sentence. */
 export type FormHandler<DB = any> = (values: Record<string, string | number | null>, ctx: ToolContext<DB>) => Promise<Proposal> | Proposal

@@ -1,5 +1,5 @@
 import type { LanguageModelV4 } from '@ai-sdk/provider'
-import { convertToModelMessages, experimental_createSteering as createSteering, createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, readUIMessageStream, streamText, tool, toUIMessageStream, type ModelMessage, type Experimental_Steering as Steering, type ToolSet, type UserModelMessage, type InferUIMessageChunk, type UIMessage } from 'ai'
+import { convertToModelMessages, experimental_createSteering as createSteering, hasToolCall, createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, readUIMessageStream, streamText, tool, toUIMessageStream, type ModelMessage, type Experimental_Steering as Steering, type ToolSet, type UserModelMessage, type InferUIMessageChunk, type UIMessage } from 'ai'
 import { CHECK_FAILED, firstProblem, refusedNote, type DoneCheck } from './checks.js'
 import { runTrace } from './trace.js'
 import { fallbackModel } from './fallback.js'
@@ -138,6 +138,13 @@ export interface AssistantConfig<DB = unknown> {
   screenTrusted?: boolean
   /** Chips above the input and the hint inside it; also called after each reply for follow-ups. */
   suggestions?: SuggestionsFn<DB>
+  /**
+   * Follow-ups written by the model: with its answer it may offer up to 3 short questions the person might ask next,
+   * shown as chips under the reply (before the app's own from `suggestions`). In a reply that read outside text (the
+   * screen summary counts, unless `screenTrusted`) a tap puts the words in the box to read and send instead of sending
+   * them, so a customer note or web page can't put words in the person's mouth. Default true.
+   */
+  followUps?: boolean
   /**
    * Data checks that become chips when the panel opens empty, e.g. "3 orders unpaid for 5+ days" (tapping asks
    * "Show orders unpaid for more than 5 days"). Each runs as the person, at most 3 s; one that fails is left out. See Nudge.
@@ -536,6 +543,10 @@ async function messageOf(chunks: Chunk[]): Promise<UIMessage | undefined> {
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+/** How the model offers follow-ups (followUps). */
+const FOLLOW_UPS_RULE = 'With your final answer, in the same turn, call suggest_follow_ups with up to 3 short questions (under 60 characters, in the ' +
+  'user\'s words and language) they are likely to ask next about this. Skip it when nothing useful fits, or when the reply is a question for them.'
 
 /** Before a message added to a reply being written (midReply 'join'). */
 const JOINED_NOTE = '(I added this while you were still answering. Answer it together with what I asked before, in one reply: both, not only this.)\n'
@@ -1102,7 +1113,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // every message (the time, the screen).
     // Screens this person's role may open: the others are never mentioned, and open_screen refuses them.
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
-    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
+    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
     // What this person and the business asked it to remember: the most relevant to this question.
@@ -1301,6 +1312,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             },
           })
         }
+        if (config.followUps !== false && !off.has('suggest_follow_ups')) {
+          tools.suggest_follow_ups = tool({
+            description: 'Offer up to 3 short follow-up questions the user might ask next, shown as buttons under your answer. Call it with your final answer.',
+            // No limit in the schema: a model that offers too many keeps its first 3 instead of losing them all.
+            inputSchema: z.object({ questions: z.array(z.string()).describe('Each under 60 characters, in the user\'s words, e.g. "Who else owes money?"') }),
+            execute: async ({ questions }) => {
+              followUps = [...new Set(questions.map((q) => q.replace(/\s+/g, ' ').trim()).filter((q) => q.length >= 3 && q.length <= 60))].slice(0, 3)
+              return 'Shown as buttons under your answer.'
+            },
+          })
+        }
         if (config.misses !== false && !off.has('cannot_help')) {
           tools.cannot_help = tool({
             description: 'Only after trying your other tools: call this when they truly cannot answer or do what the user asked (no tool covers it, the data is not there, or it is not allowed). It tells the team what people need. Then say so plainly to the user.',
@@ -1429,6 +1451,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           }
         }
         let streamError: unknown
+        let followUps: string[] = []   // the model's own follow-ups (suggest_follow_ups)
         let steeringNow: Steering | undefined
         let joinedPolling = false
         let shown = false   // a card, view or button reached the user in this reply
@@ -1478,7 +1501,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             system,
             messages,
             tools,
-            stopWhen: [({ steps: st }) => overLimit(base + st.length, feesBase + roundFees(st)), () => Boolean(outOf)],
+            stopWhen: [({ steps: st }) => overLimit(base + st.length, feesBase + roundFees(st)), () => Boolean(outOf), hasToolCall('suggest_follow_ups')],
             onStepFinish: counted,
             prepareStep,
             // First output is timed by fallbackModel (per model, so a stalled one hands over to the next); the SDK
@@ -1632,12 +1655,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             writer.write({ type: 'text-end', id })
           }
           if (links.size) writer.write({ type: 'data-sources', id: `sources-${runId}`, data: { links: [...links.values()] } })
-          if (config.suggestions) {
-            // Follow-ups ride along as a transient part: shown under this reply, never saved in the history. Before
-            // 'finish': a client that stops reading at the end of the reply would never see them after it.
-            const s = await Promise.resolve().then(() => config.suggestions!({ identity: identity!, page, after: text, db })).catch(() => null)
-            if (s && s.suggestions.length) writer.write({ type: 'data-suggestions', data: tidy(s), transient: true })
-          }
+          // Follow-ups ride along as a transient part: shown under this reply, never saved in the history. Before
+          // 'finish': a client that stops reading at the end of the reply would never see them after it. The model's
+          // come first. In a reply that read outside text they might be steered words, so a tap only puts them in
+          // the box to read and send (`fill`), never sends them as the person's own.
+          const s = config.suggestions ? await Promise.resolve().then(() => config.suggestions!({ identity: identity!, page, after: text, db })).catch(() => null) : null
+          const chips = [...followUps, ...(s?.suggestions ?? [])]
+          if (chips.length) writer.write({ type: 'data-suggestions', data: tidy({ ...(s ?? {}), suggestions: [...new Set(chips)], ...(seen.size && followUps.length ? { fill: followUps } : {}) }), transient: true })
           writer.write({ type: 'finish' })
           await finish(outOf ? 'stopped' : 'done', outOf ? new Error(`Spend: ${outOf}`) : undefined)
         } catch (e) {
@@ -2194,6 +2218,33 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return json(200, { thread: { id: thread.id, title: thread.title, createdAt: thread.createdAt }, messages, ...(running ? { running } : {}) })
   }
 
+  /**
+   * POST …/threads/:id/views/:viewId/refresh: a live view read again (its view's `refresh`), as the person. Returns the
+   * data as it is now; the conversation keeps it, so a reload shows the latest too.
+   */
+  async function refreshView(req: Request, threadId: string, viewId: string): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    const { storage } = config
+    const thread = await storage.getThread(identity.tenantId, identity.userId, threadId)
+    if (!thread) return json(404, { error: 'That conversation was not found.' })
+    const messages = await storage.listMessages(thread.id)
+    const message = messages.find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'data-view' && 'id' in p && p.id === viewId))
+    const part = message?.parts.find((p) => p.type === 'data-view' && 'id' in p && p.id === viewId) as { id: string; data: { view: string; data: unknown } } | undefined
+    const view = part ? config.views?.find((v) => v.name === part.data.view) : undefined
+    if (!message || !part || !view?.refresh) return json(404, { error: 'That view is not live.' })
+    const ctx: ToolContext<DB> = { identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)) }
+    let fresh: unknown
+    try { fresh = await view.refresh(part.data.data, ctx) } catch (e) { return json(422, { error: e instanceof Error ? e.message : String(e) }) }
+    const checked = view.data.safeParse(fresh)
+    if (!checked.success) return json(422, { error: 'The view could not be read again.' })
+    if (JSON.stringify(checked.data) !== JSON.stringify(part.data.data)) {
+      const updated: UIMessage = { ...message, parts: message.parts.map((p) => (p === (part as unknown) ? { ...part, data: { ...part.data, data: checked.data } } as typeof p : p)) }
+      await storage.saveMessages(thread.id, [updated])
+    }
+    return json(200, { data: checked.data })
+  }
+
   async function submitForm(req: Request, threadId: string, viewId: string): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -2653,6 +2704,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       pictures: p.pictures !== false && Boolean(config.attachments),
       ...(config.attachments && p.pictures !== false ? { attachTypes: [...(config.attachments.types ?? IMAGE_TYPES)] } : {}),
       voice: Boolean(config.voice),
+      ...((config.views ?? []).some((v) => v.refresh) ? { liveViews: Object.fromEntries((config.views ?? []).filter((v) => v.refresh).map((v) => [v.name, Math.max(5, v.refreshSeconds ?? 30)])) } : {}),
       ...(config.midReply === 'queue' ? { midReply: 'queue' } : {}),
       ...(memOpts && p.memory !== false ? { memory: true } : {}),
       ...(queue ? { longRuns: true } : {}),
@@ -2993,6 +3045,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const mv = /\/threads\/([0-9a-f-]{36})\/messages\/([^/]{1,100})\/version$/i.exec(path)
         if (req.method === 'POST' && mv) return chooseVersion(req, mv[1]!.toLowerCase(), decodeURIComponent(mv[2]!))
         if (req.method === 'PATCH' && t && !t[2]) return renameOrPin(req, t[1]!.toLowerCase())
+        const vr = /\/threads\/([0-9a-f-]{36})\/views\/([^/]{1,100})\/refresh$/i.exec(path)
+        if (req.method === 'POST' && vr) { const v = decoded(vr[2]!); return v === null ? json(400, { error: 'Bad address.' }) : refreshView(req, vr[1]!.toLowerCase(), v) }
         const f = /\/threads\/([0-9a-f-]{36})\/views\/([^/]{1,100})\/submit$/i.exec(path)
         if (req.method === 'POST' && f) { const v = decoded(f[2]!); return v === null ? json(400, { error: 'Bad address.' }) : submitForm(req, f[1]!.toLowerCase(), v) }
         if (t && ((req.method === 'GET' && !t[2]) || (req.method === 'POST' && t[2]))) return threads(req, t[1]!.toLowerCase(), Boolean(t[2]))
