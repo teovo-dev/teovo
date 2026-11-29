@@ -81,7 +81,8 @@ interface AssistantState {
   /** Confirm, skip or undo a card. Resolves to the card as it is now; rejects with the sentence to show. */
   decideCard: (card: Card, decision: CardDecision) => Promise<Partial<Card>>
   /** Thumbs up or down on a reply (its metadata.runId), or null to take it back. */
-  rate: (runId: string, value: 'up' | 'down' | null) => Promise<void>
+  /** Thumbs up or down on a reply (null takes it back), with an optional note saying why. */
+  rate: (runId: string, value: 'up' | 'down' | null, note?: string) => Promise<void>
   /** The tenant's notice, if any, and whether pictures may be sent. */
   policy: Policy
   /** True once this person has accepted the current notice (or there is none). */
@@ -370,8 +371,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   useEffect(() => { refreshAllowance() }, [refreshAllowance])
   afterReply.current = refreshAllowance
 
-  const rate = useCallback(async (runId: string, value: 'up' | 'down' | null) => {
-    const res = await request(`/runs/${encodeURIComponent(runId)}/rating`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value }) })
+  const rate = useCallback(async (runId: string, value: 'up' | 'down' | null, note?: string) => {
+    const res = await request(`/runs/${encodeURIComponent(runId)}/rating`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value, ...(note?.trim() ? { note: note.trim() } : {}) }) })
     if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? 'Could not save that.')
   }, [request])
 

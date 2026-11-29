@@ -111,6 +111,7 @@ cover it but nobody has tried it by hand. A feature counts as done only when thi
 | Model completion while typing, after a pause | later |  |  | new | to decide |
 | Daily summary or nudges the assistant sends on its own | later |  |  | not checked | to decide |
 | Model-written HTML in a locked-down frame with no network, talking only through declared actions | later |  |  | not checked | to decide |
+| Thumbs down asks what was wrong: four quick reasons (wrong numbers, didn't answer, too long, didn't do it) or the person's own words, saved with the rating (the run viewer and the dashboard show them); `rate(runId, value, note)` in the provider | v2 | Built (#88) | Yes: Little Oven: a thumbs down on "Who owes the most?" opened "What was wrong?"; "Should say how much Chand Bakers owes" showed in the dashboard's thumbs-down notes | new (assistant-ui) | kit |
 | Reading answers aloud: a Read aloud button under each reply, spoken by the browser's own voice (free, nothing sent anywhere) in the tenant's language (`formats.locale`), without markdown marks; press again to stop; one reply at a time. `readAloud={false}` hides it; it hides itself where the browser can't speak. Tables and cards aren't read, only the words | v2 | Built (#86) | Yes: Little Oven: "Who owes the most?" then Read aloud spoke "The customer who owes the most is Chand Bakers." in en-IN with an Indian English voice (Rishi); the button turned into Stop reading | not checked | kit |
 | Handing a conversation over to a real person | later |  |  | not checked | to decide |
 

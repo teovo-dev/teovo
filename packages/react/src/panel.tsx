@@ -477,13 +477,23 @@ function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessag
   const [rating, setRating] = useState<'up' | 'down' | null>(null)
   const [error, setError] = useState<string>()
   const runId = message.metadata?.runId
+  // After a thumbs down: a few reasons to tap, or their own words; sent with the rating, for the run viewer and dashboard.
+  const [asking, setAsking] = useState(false)
+  const [why, setWhy] = useState('')
+  const [thanked, setThanked] = useState(false)
   async function give(v: 'up' | 'down') {
     if (!runId) return
     const next = rating === v ? null : v
     const before = rating
     setRating(next)
     setError(undefined)
-    try { await rate(runId, next) } catch (e) { setRating(before); setError(e instanceof Error ? e.message : String(e)) }
+    setAsking(next === 'down')
+    setThanked(false)
+    try { await rate(runId, next) } catch (e) { setRating(before); setAsking(false); setError(e instanceof Error ? e.message : String(e)) }
+  }
+  async function tell(reason: string) {
+    if (!runId || !reason.trim()) return
+    try { await rate(runId, 'down', reason); setAsking(false); setWhy(''); setThanked(true) } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
   }
   return (
     <div className="tv-msg-actions">
@@ -504,10 +514,26 @@ function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessag
         </>
       ) : null}
       {last ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Try again" title="Try again" onClick={() => void chat.regenerate()}>{icons.again}</button> : null}
+      {thanked ? <span className="tv-why-thanks" role="status">Thanks, noted.</span> : null}
       {error ? <span className="tv-error" role="alert">{error}</span> : null}
+      {asking ? (
+        <form className="tv-why" aria-label="What was wrong?" onSubmit={(e) => { e.preventDefault(); void tell(why) }}>
+          <span className="tv-why-title">What was wrong?</span>
+          <div className="tv-why-reasons">
+            {WHY.map((r) => <button key={r} type="button" className="tv-chip" onClick={() => void tell(r)}>{r}</button>)}
+          </div>
+          <div className="tv-why-own">
+            <input value={why} onChange={(e) => setWhy(e.target.value.slice(0, 500))} placeholder="Or say what was wrong" aria-label="What was wrong" />
+            <button type="submit" className="tv-btn" aria-label="Send reason" disabled={!why.trim()}>Send</button>
+            <button type="button" className="tv-icon tv-icon-sm" aria-label="Close" title="Close" onClick={() => setAsking(false)}>{icons.cross}</button>
+          </div>
+        </form>
+      ) : null}
     </div>
   )
 }
+
+const WHY = ['Wrong numbers', 'Didn’t answer my question', 'Too long', 'Didn’t do what I asked']
 
 /** The reply now being read aloud (one at a time across the panel). */
 let speakingNow: string | undefined
