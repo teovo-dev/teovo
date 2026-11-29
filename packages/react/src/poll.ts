@@ -37,6 +37,8 @@ export function pollTransport<M extends UIMessage>(o: PollOptions<M>): ChatTrans
             const b = (await res.json()) as { attempt: number; events: { seq: number; chunks: UIMessageChunk[] }[]; done: boolean; reset?: boolean }
             // Picked up again by another server: the panel drops what it has and reads the reply afresh.
             if (b.reset) { c.enqueue({ type: 'data-resumed', data: {}, transient: true } as UIMessageChunk); break }
+            // Answered, so the server is there and the reply is still going (a long tool, a wait in the queue).
+            c.enqueue({ type: 'data-alive', data: {}, transient: true } as UIMessageChunk)
             if (attempt !== b.attempt) { attempt = b.attempt; after = -1 }
             for (const e of b.events) { for (const chunk of e.chunks) c.enqueue(chunk); after = e.seq }
             if (b.done) break

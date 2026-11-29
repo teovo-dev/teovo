@@ -342,6 +342,11 @@ export interface RunsConfig<DB = unknown> {
   maxWaitMs?: number
   /** How often a running reply renews its lease and checks for Stop from another server. Default 2 s. */
   heartbeatMs?: number
+  /**
+   * How often a reply streamed to the panel says it is still going while nothing else comes (a long tool, a wait in
+   * the queue), so the panel doesn't take the quiet for a lost connection. Default 10 s; keep it under 25 s.
+   */
+  aliveMs?: number
   /** Tries per reply (a restart mid-reply costs one) before it fails. Default 3. */
   maxAttempts?: number
   /** How often a server sending a reply that runs elsewhere checks the log for more. Default 500 ms. */
@@ -1963,6 +1968,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   interface Local { attempt: number; chunks: Chunk[]; subs: Set<(c: Chunk | null) => void>; ctrl: AbortController; lost: boolean }
   const locals = new Map<string, Local>()
   const resumed = { type: 'data-resumed', data: {}, transient: true } as unknown as Chunk
+  // Sent every ALIVE_MS while a reply is streamed from the log or this server: a long tool or a wait in the queue
+  // writes nothing, and the panel must not take the quiet for a dead connection.
+  const alive = { type: 'data-alive', data: {}, transient: true } as unknown as Chunk
+  const ALIVE_MS = config.runs?.aliveMs ?? 10_000
 
   function keepAlive(p: Promise<void>, ctx?: WaitUntil) {
     const safe = p.catch((e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' }))
@@ -2105,6 +2114,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         let seq = -1
         let sent = 0
         const send = (c: Chunk) => { out.enqueue(c); sent++ }
+        let open = true
+        const beat = setInterval(() => { if (open && !cancelled) { try { out.enqueue(alive) } catch { /* closed */ } } }, ALIVE_MS)
         try {
           while (!cancelled) {
             const local = locals.get(runId)
@@ -2140,9 +2151,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             }
             await sleep(pollMs)
           }
+          open = false
           if (!cancelled) out.close()
         } catch (e) {
+          open = false
           if (!cancelled) out.error(e)
+        } finally {
+          clearInterval(beat)
         }
       },
       cancel() { cancelled = true; unsub?.() },
