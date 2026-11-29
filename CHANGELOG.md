@@ -1,0 +1,61 @@
+# Changelog
+
+## 0.2.0
+
+### Upgrading from 0.1.x
+
+- **Run `npx teovo migrate`** (or `migrate(query, …)`): new tables and columns for the audit trail, search, pins,
+  tenant model keys, change levels, memory and reports, and the access rules that keep the browser out of Teovo's
+  tables. On Supabase, run `teovo generate` and apply the new files.
+- **Try again and edits now send `again: true`.** The panel does this itself. A client that calls `POST …/chat`
+  directly and resends a message on purpose must send it too; without it, the same message again is treated as a
+  duplicate and gets the reply it already has.
+- **Defaults that changed:**
+  - follow-up chips written by the model are on (`followUps: false` turns them off);
+  - `builtinViews` includes `tiles`;
+  - a reply may take 180 s in all (`replyLimits.seconds`);
+  - a message sent while a reply is being written joins it (`midReply: 'queue'` for one reply each);
+  - requests that change something must come from the app's own site (`allowedOrigins` when the page and the API are
+    on different origins).
+
+### New
+
+- **Changes and safety:**
+  - how far each kind of change goes without Confirm (`risk: 'low' | 'gated'`, `reach`, tenant `changeLevels`);
+  - rules on a change and second-person approval;
+  - undo by restoring a saved version;
+  - a hash-chained audit trail;
+  - outside text counted across the whole conversation;
+  - an attack suite and `teovo audit`;
+  - `noClaimedChanges` also catches a card claimed but never made.
+- **Replies:**
+  - limits per reply (steps, seconds, model fees) with a last-step warning;
+  - messages sent mid-reply join the reply;
+  - duplicate sends get the reply they already have;
+  - the panel reconnects when a connection drops;
+  - done-checks see shared documents;
+  - a reply-finished event (`on.reply`, `onReply`).
+- **Content in replies:**
+  - charts, tiles and tick lists (ticked rows become one card);
+  - live views that re-read themselves;
+  - follow-ups written by the model;
+  - reports with versions, Copy and CSV;
+  - PDF, Word and text files in the chat.
+- **Memory:** personal and business-wide, with lessons the assistant notices offered as suggestions.
+- **Long runs:**
+  - on the app's own job queue (`runs.enqueue`, `teovo.runQueued`, `teovo.sweep`);
+  - `SKIP LOCKED` claims by priority on Teovo's own queue.
+- **Panel:**
+  - read aloud;
+  - a reason with a thumbs-down;
+  - drafts and ↑ for the last question;
+  - message times, "Jump to latest", Continue and quoting;
+  - History search, rename and pin;
+  - Try again keeps earlier answers;
+  - nudges and habits.
+- **Admin:**
+  - a usage dashboard;
+  - a tenant's own model key;
+  - browser tools that read the open screen.
+
+Every item is listed, with how it was checked, in [docs/features.md](docs/features.md).
