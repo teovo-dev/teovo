@@ -18,3 +18,4 @@ export { Approvals, type ApprovalRequest, type ApprovalsProps } from './approval
 export { AssistantPanel, complete, pageText, type AssistantPanelProps, type CardState } from './panel.js'
 export type { Action, AllowanceItem, Card, CardDecision, Formats, Nudged, View, Page, Policy, Sources, Suggestions, ThreadSummary, Step, TeovoData, TeovoMessage } from './types.js'
 export { MemoryList, type MemoryItem, type MemoryListProps } from './memory.js'
+export { ReportView, reportMarkdown, type ReportData, type ReportSectionData, type ReportViewProps } from './report.js'

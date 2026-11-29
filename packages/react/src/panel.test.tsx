@@ -581,6 +581,22 @@ describe('AssistantPanel', () => {
     expect(s.bodies.filter((b) => b.message)).toHaveLength(1)   // nothing sent
   })
 
+  it('shows a report as a card that opens it in the panel, with its sections and a CSV per table', async () => {
+    const sections = [{ kind: 'text', title: 'Summary', markdown: 'Sales were **up**.' }, { kind: 'table', title: 'Top', table: { columns: [{ key: 'name', label: 'Product' }], rows: [{ name: 'Croissant' }] } }]
+    const s = server([call('make_report', { title: 'Weekly sales', sections }), say('Your report is ready.')], true, {}, { reports: true, views: builtinViews })
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantHeader /><AssistantPanel /></AssistantProvider>)
+    await ask('weekly sales report please')
+    const card = await screen.findByRole('button', { name: 'Open report: Weekly sales' })
+    expect(card.textContent).toContain('Report · 2 sections')
+    await userEvent.click(card)
+    expect(await screen.findByRole('heading', { name: 'Weekly sales' })).toBeTruthy()
+    expect(screen.getByText('Report')).toBeTruthy()   // the header
+    expect(screen.getByText('Croissant')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Download Top as CSV' })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Back to chat' }))
+    expect(await screen.findByText('Your report is ready.')).toBeTruthy()
+  })
+
   it('draws tiles with money in the tenant\'s format and the change up or down', async () => {
     const s = server([call('show_tiles', { title: 'This week', tiles: [{ label: 'Sales', value: 42820, format: 'money', change: 62 }, { label: 'Orders', value: 63, format: 'number', change: -4.5 }] }), say('A good week.')], true, {}, {
       views: builtinViews, formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' },

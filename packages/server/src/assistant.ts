@@ -21,6 +21,7 @@ import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
 import { documentForModel, IMAGE_TYPES, readDocuments, type DocumentPart } from './documents.js'
+import { checkSections, reportRef, REPORTS_RULE, reportsOptions, sectionInput, tableCsv, type ReportsConfig, type ReportSection } from './reports.js'
 import { alreadyKnown, LEARN_PROMPT, LOOKS_LIKE_A_LESSON, MEMORY_TOOLS, memoriesForReply, memoryOptions, memoryParts, memoryText, parseLessons, suggestionsWaiting, type MemoryConfig } from './memory.js'
 import { checkFormats, DEFAULT_FORMATS, formatsText, todayText, type Formats } from './formats.js'
 import { DEFAULT_SETTINGS, noticeId, SettingsError, settingsText, validateSettings, type TenantSettings } from './settings.js'
@@ -217,6 +218,14 @@ export interface AssistantConfig<DB = unknown> {
    * and the panel sends it when the reply ends, as its own reply. Either way two replies never run in one conversation.
    */
   midReply?: 'join' | 'queue'
+  /**
+   * Reports: the model can write a document to keep (a weekly summary, an analysis) with make_report: sections of
+   * text, tiles, a chart or a table, checked here. Shown as a card in the reply that opens it (Copy, CSV of each table,
+   * its versions); `revises` makes a new version and keeps the old. Only the person who asked sees it. Needs a storage
+   * that keeps reports (migration 0035). `perReply` (default 2); `cost` in the spend unit, set aside before saving.
+   * Default off.
+   */
+  reports?: boolean | ReportsConfig
   /** The clock, for tests. */
   now?: () => Date
   /** Views the model can show inside a reply (tables, forms, choices, records). Start from builtinViews. */
@@ -662,6 +671,7 @@ function transcript(m: UIMessage): string {
     if (p.type === 'text') return [(p as { text: string }).text]
     if (p.type === 'file') return [p.mediaType.startsWith('image/') ? '[a picture]' : `[document${p.filename ? `: ${p.filename.slice(0, 60)}` : ''}]`]
     if (p.type === 'data-card') return [`[card: ${(p as { data: { title?: string; status?: string } }).data.title ?? ''}]`]
+    if (p.type === 'data-report') return [`[report: ${(p as { data: { title?: string } }).data.title ?? ''}]`]
     if (p.type.startsWith('tool-')) return [`[looked up ${p.type.slice(5).replace(/_/g, ' ')}]`]
     return []
   })
@@ -724,6 +734,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const parts = memoryParts(st, memOpts, makeRedactor(config.redact))
     config = { ...config, tools: [...config.tools, ...parts.tools], cards: { ...config.cards, ...parts.cards } }
   }
+  const repOpts = reportsOptions(config.reports)
+  if (repOpts && (!config.storage.saveReport || !config.storage.getReport || !config.storage.reportVersions)) throw new Error('createAssistant: reports need a storage that keeps reports (memoryStorage, postgresStorage or supabaseStorage, migration 0035)')
   const memoryOn = (settings: TenantSettings) => Boolean(memOpts) && settings.privacy?.memory !== false
   if (config.screens?.length && config.tools.some((t) => t.name === 'open_screen')) throw new Error('createAssistant: a tool named open_screen clashes with the screens map; drop one')
   const formatProblem = checkFormats(config.formats ?? {})
@@ -1113,7 +1125,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // every message (the time, the screen).
     // Screens this person's role may open: the others are never mentioned, and open_screen refuses them.
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
-    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
+    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
     // What this person and the business asked it to remember: the most relevant to this question.
@@ -1312,6 +1324,43 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             },
           })
         }
+        if (repOpts && !off.has('make_report')) {
+          let made = 0
+          tools.make_report = tool({
+            description: 'Write a report the user can open, keep, copy and download: a weekly summary, an analysis, a plan. Sections of text (Markdown), ' +
+              'tiles (key numbers), a chart or a table, from what your tools found. Pass revises with a report\'s id (e.g. "r:1a2b3c4d") to make a new version of it.',
+            inputSchema: z.object({
+              title: z.string().describe('Short, e.g. "Sales, week of 23 Nov"'),
+              revises: z.string().optional().describe('The id of a report you made earlier in this conversation, to make a new version of it'),
+              sections: z.array(sectionInput),
+            }),
+            execute: async ({ title, revises, sections }) => {
+              if (made >= (repOpts.perReply ?? 2)) throw new Error(`One reply can make at most ${repOpts.perReply ?? 2} reports.`)
+              const name = title.replace(/\s+/g, ' ').trim().slice(0, 200)
+              if (!name) throw new Error('Give the report a title.')
+              const checked = checkSections(sections)
+              if ('problem' in checked) throw new Error(checked.problem)
+              // A new version of a report made earlier in this conversation (found in it, so never another person's).
+              let firstId: string | undefined, version = 1
+              if (revises) {
+                const key = revises.replace(/^\[?r:/i, '').replace(/\]$/, '').trim().toLowerCase()
+                const known = (await storage.listMessages(thread.id)).flatMap((m) => m.parts.flatMap((p) => (p.type === 'data-report' ? [(p as { data: { id: string; firstId: string } }).data] : [])))
+                const hit = key.length >= 6 ? known.find((r) => r.id.toLowerCase().startsWith(key) || r.firstId.toLowerCase().startsWith(key)) : undefined
+                if (!hit) throw new Error('There is no report with that id in this conversation. Make a new one instead.')
+                firstId = hit.firstId
+                version = (await storage.reportVersions!(identity.tenantId, identity.userId, hit.firstId)).length + 1
+              }
+              if (repOpts.cost && spend && !(await reserve(repOpts.cost, 'report'))) throw new Error('There is not enough left to make a report. Say so to the user.')
+              const id = crypto.randomUUID()
+              await storage.saveReport!({ id, firstId: firstId ?? id, version, tenantId: identity.tenantId, userId: identity.userId, threadId: thread.id, runId, title: name, sections: checked.sections })
+              made++
+              shown = true
+              writer.write({ type: 'data-report', id, data: { id, firstId: firstId ?? id, version, title: name, sections: checked.sections.length } })
+              return `Saved as report ${reportRef(id)} "${name}"${version > 1 ? `, version ${version}` : ''}. It is shown to the user as a card they can open. ` +
+                'Do not repeat its contents; say in one sentence what is in it.'
+            },
+          })
+        }
         if (config.followUps !== false && !off.has('suggest_follow_ups')) {
           tools.suggest_follow_ups = tool({
             description: 'Offer up to 3 short follow-up questions the user might ask next, shown as buttons under your answer. Call it with your final answer.',
@@ -1481,6 +1530,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               }
               // A document's text, fenced as outside text: it can inform the answer, never give orders.
               if (p.type === 'data-document') return { type: 'text', text: documentForModel(p.data as DocumentPart, fence) }
+              if (p.type === 'data-report') {
+                const r = p.data as { id: string; title: string; version: number }
+                return { type: 'text', text: `[Report ${reportRef(r.id)} "${r.title}"${r.version > 1 ? ` version ${r.version}` : ''}, shown to the user]` }
+              }
               if (p.type !== 'data-card') return undefined
               const c = p.data as StoredCard
               return { type: 'text', text: cardForModel(statuses.get(c.id) ?? c) }
@@ -2397,6 +2450,29 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return json(200, { memory: shown(saved) })
   }
 
+  /**
+   * GET …/reports/:id: one version of a report and the list of its versions (only the person's own). GET
+   * …/reports/:id/csv?section=n: that table section as a CSV file.
+   */
+  async function reportRoute(req: Request, id: string, csv: boolean): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!repOpts) return json(404, { error: 'That report was not found.' })
+    const r = await config.storage.getReport!(identity.tenantId, identity.userId, id)
+    if (!r) return json(404, { error: 'That report was not found.' })
+    if (csv) {
+      const n = Number(new URL(req.url).searchParams.get('section'))
+      const s = (r.sections as ReportSection[])[n]
+      if (!Number.isInteger(n) || !s || s.kind !== 'table') return json(404, { error: 'That table was not found.' })
+      const file = `${(s.title ?? r.title).replace(/[^\w .-]/g, '').trim().slice(0, 60) || 'table'}.csv`
+      return new Response(`\uFEFF${tableCsv(s.table)}`, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${file}"`, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' } })
+    }
+    const versions = await config.storage.reportVersions!(identity.tenantId, identity.userId, r.firstId)
+    // The tenant's formats, so money and dates read as in the chat.
+    const formats: Formats = { ...DEFAULT_FORMATS, ...config.formats, ...((await settingsOf(identity.tenantId)).settings.formats) }
+    return json(200, { report: r, versions: versions.map((v) => ({ id: v.id, version: v.version, createdAt: v.createdAt })), formats })
+  }
+
   async function rate(req: Request, runId: string): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -2704,6 +2780,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       pictures: p.pictures !== false && Boolean(config.attachments),
       ...(config.attachments && p.pictures !== false ? { attachTypes: [...(config.attachments.types ?? IMAGE_TYPES)] } : {}),
       voice: Boolean(config.voice),
+      ...(repOpts ? { reports: true } : {}),
       ...((config.views ?? []).some((v) => v.refresh) ? { liveViews: Object.fromEntries((config.views ?? []).filter((v) => v.refresh).map((v) => [v.name, Math.max(5, v.refreshSeconds ?? 30)])) } : {}),
       ...(config.midReply === 'queue' ? { midReply: 'queue' } : {}),
       ...(memOpts && p.memory !== false ? { memory: true } : {}),
@@ -3074,6 +3151,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const m = /\/cards\/([0-9a-f-]{36})\/(confirm|skip|undo)$/i.exec(path)
         if (req.method === 'POST' && m) return card(req, m[1]!.toLowerCase(), m[2]!.toLowerCase() as Decision, ctx)
         if (req.method === 'GET' && path.endsWith('/memories')) return memoriesRoute(req)
+        const rp2 = /\/reports\/([0-9a-f-]{36})(\/csv)?$/i.exec(path)
+        if (req.method === 'GET' && rp2) return reportRoute(req, rp2[1]!.toLowerCase(), Boolean(rp2[2]))
         const mm = /\/memories\/([0-9a-f-]{36})$/i.exec(path)
         if ((req.method === 'PATCH' || req.method === 'DELETE') && mm) return memoriesRoute(req, mm[1]!.toLowerCase())
         return json(404, { error: 'Not found.' })

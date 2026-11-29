@@ -1,4 +1,4 @@
-import { periodKey, type AuditEntry, type ClaimedRun, type RunState, type CardEvent, type CardPatch, type Memory, type Miss, type RunSummary, type StepRecord, type Storage, type StoredCard, type Thread, type Totals, type Unit } from '@teovo/server'
+import { periodKey, type AuditEntry, type ClaimedRun, type RunState, type CardEvent, type CardPatch, type Memory, type Miss, type Report, type RunSummary, type StepRecord, type Storage, type StoredCard, type Thread, type Totals, type Unit } from '@teovo/server'
 import type { UIMessage } from 'ai'
 import type { Query } from './migrate.js'
 
@@ -325,6 +325,7 @@ export function postgresStorage(query: Query): Storage {
       // Everything the person wrote or was offered, business memories they wrote included (it is their data).
       const hasMemories = (await query(`select to_regclass('tv_memories') is not null as ok`)).rows[0].ok as boolean
       if (hasMemories) await query(`delete from tv_memories where ${who}`, args)
+      if ((await query(`select to_regclass('tv_reports') is not null as ok`)).rows[0].ok) await query(`delete from tv_reports where ${who}`, args)
       return { threads: t.rows.length, files }
     },
     async listMemories(tenantId, userId) {
@@ -351,6 +352,20 @@ export function postgresStorage(query: Query): Storage {
       if (!UUID_RE.test(id)) return null
       const r = await query('delete from tv_memories where tenant_id = $1 and id = $2 returning *', [tenantId, id])
       return r.rows[0] ? memory(r.rows[0]) : null
+    },
+    async saveReport(r) {
+      await query(`insert into tv_reports (id, first_id, version, tenant_id, user_id, thread_id, run_id, title, sections) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [r.id, r.firstId, r.version, r.tenantId, r.userId, r.threadId, r.runId ?? null, r.title, JSON.stringify(r.sections)])
+    },
+    async getReport(tenantId, userId, id) {
+      if (!UUID_RE.test(id)) return null
+      const r = await query('select * from tv_reports where id = $1 and tenant_id = $2 and user_id = $3', [id, tenantId, userId])
+      return r.rows[0] ? report(r.rows[0]) : null
+    },
+    async reportVersions(tenantId, userId, firstId) {
+      if (!UUID_RE.test(firstId)) return []
+      const r = await query('select * from tv_reports where first_id = $1 and tenant_id = $2 and user_id = $3 order by version', [firstId, tenantId, userId])
+      return r.rows.map(report)
     },
     async usedMemories(tenantId, ids) {
       const ok = ids.filter((i) => UUID_RE.test(i))
@@ -451,5 +466,12 @@ function memory(r: any): Memory {
     id: r.id, tenantId: r.tenant_id, userId: r.user_id, business: r.business, text: r.text, status: r.status, createdBy: r.created_by,
     ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
     createdAt: isoOf(r.created_at)!, updatedAt: isoOf(r.updated_at)!, uses: Number(r.uses ?? 0), ...(r.last_used_at ? { lastUsedAt: isoOf(r.last_used_at)! } : {}),
+  }
+}
+
+function report(r: any): Report {
+  return {
+    id: r.id, firstId: r.first_id, version: Number(r.version), tenantId: r.tenant_id, userId: r.user_id, threadId: r.thread_id,
+    ...(r.run_id ? { runId: r.run_id } : {}), title: r.title, sections: r.sections, createdAt: isoOf(r.created_at)!,
   }
 }
