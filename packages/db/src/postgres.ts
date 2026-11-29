@@ -165,6 +165,12 @@ export function postgresStorage(query: Query): Storage {
         ...(row.models_off ? { modelsOff: row.models_off } : {}),
       }
     },
+    async tenantKey(tenantId) {
+      return (await query('select model_key from tv_tenant_settings where tenant_id = $1', [tenantId])).rows[0]?.model_key ?? null
+    },
+    async setTenantKey(tenantId, sealed) {
+      await query(`insert into tv_tenant_settings (tenant_id, model_key) values ($1, $2) on conflict (tenant_id) do update set model_key = excluded.model_key`, [tenantId, sealed])
+    },
     async saveTenantSettings(tenantId, s) {
       await query(
         `insert into tv_tenant_settings (tenant_id, enabled, instructions, glossary, tools_off, formats, privacy, models_off) values ($1, $2, $3, $4, $5, $6, $7, $8)

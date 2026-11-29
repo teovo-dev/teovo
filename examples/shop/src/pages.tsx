@@ -1,4 +1,4 @@
-import { RunViewer, UsageDashboard, useAssistant, useAssistantContext, useReader, VoiceButton } from '@teovo/react'
+import { ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useReader, VoiceButton } from '@teovo/react'
 import { useEffect, useState } from 'react'
 import { addDays, ago, longDate, money, shortDate, type Expense, type Order, type Product, type Shop, type Status } from './data.js'
 import { Avatar, Empty, Icon, Meter, PageHead, Pill, Stat, Tabs, payState } from './ui.js'
@@ -362,6 +362,11 @@ export function Admin({ user }: { user: string }) {
             <thead><tr><th>When</th><th className="hide-sm">Who</th><th>Asked</th><th>Why not</th></tr></thead>
             <tbody>{misses.map((m, i) => <tr key={i}><td className="muted">{when(m.at)}</td><td className="hide-sm">{m.userId}</td><td>{m.question}</td><td className="muted">{m.reason}</td></tr>)}</tbody>
           </table></div> : <Empty>None yet.</Empty>}
+        </section>
+        <section className="card">
+          <div className="card-head"><h2>Your own model key</h2></div>
+          <p className="muted">Paste your own Gemini key and Little Oven's assistant runs on it, billed to you.</p>
+          <ModelKeySettings locale="en-IN" />
         </section>
         <section className="card">
           <div className="card-head"><h2>How the assistant is used</h2></div>

@@ -481,3 +481,10 @@ ol.tv-dash-list { counter-reset: q; }
 .tv-dash-list li span { min-width: 0; overflow-wrap: anywhere; }
 .tv-dash-list li small { flex-basis: 100%; color: var(--tv-muted); }
 .tv-dash-list li b { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* A team's own model key (ModelKeySettings) */
+.tv-key-current { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.tv-key-current code { font-family: ui-monospace, monospace; }
+.tv-key-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.tv-key-form input, .tv-key-form select { flex: 1 1 220px; min-width: 0; padding: 7px 10px; border: 1px solid var(--tv-border); border-radius: 8px; background: var(--tv-bg); color: inherit; font: inherit; }
+.tv-key-form select { flex: 0 1 auto; }
