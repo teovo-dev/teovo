@@ -113,6 +113,8 @@ interface AssistantState {
    * too. Resolves false when it can't join (no reply running, or the server queues them): send it after the reply.
    */
   joinReply: (text: string, files?: { mediaType: string; filename?: string; url: string }[]) => Promise<boolean>
+  /** The connection dropped mid-reply and the panel is reading the conversation again from the server. */
+  reconnecting: boolean
   /** Lessons the assistant noticed, waiting for this person to keep or drop (with memory on). */
   memoryWaiting: number
   /** Read the waiting suggestions again (after a change under What I remember). */
@@ -146,6 +148,14 @@ async function dataUrl(blob: Blob): Promise<string> {
 }
 
 const Ctx = createContext<AssistantState | null>(null)
+
+/** A reply stream that has been quiet this long while a long-run reply is being written is read again. */
+const STALL_MS = 25_000
+
+/** An error the server gave with a sentence (a limit, a refusal): not a broken connection. */
+function refusal(e: Error): boolean {
+  try { return Boolean((JSON.parse(e.message) as { error?: string }).error) } catch { return false }
+}
 
 export function AssistantProvider(props: AssistantProviderProps) {
   const userKey = props.userKey || undefined
@@ -236,7 +246,11 @@ export function AssistantProvider(props: AssistantProviderProps) {
       if (readAgain.current) { readAgain.current = false; reread.current(); return }
       afterReply.current()
     },
-    onError: () => afterReply.current(),   // a refused message (a limit) changes what is left too
+    onError: (e) => {
+      afterReply.current()   // a refused message (a limit) changes what is left too
+      // A broken connection (not a refusal with a sentence): read the conversation again from the server.
+      if (!refusal(e)) recoverRef.current()
+    },
   })
 
   // The screen's own suggestions: fetched when the panel opens, when the screen changes (also mid-conversation: the
@@ -327,6 +341,56 @@ export function AssistantProvider(props: AssistantProviderProps) {
     // A remembered conversation that is gone (removed, or another person's on a shared browser): start fresh.
     if (id) openThread(id).catch(() => { if (thread.current === id) { thread.current = undefined; setThreadId(undefined) } remember(null) })
   }, [openThread, remember])
+
+  // A dropped connection mid-reply (the network, or the server that was writing it stopped): read the conversation as
+  // the server has it. A reply that finished shows whole; one still being written (long runs) is read again from its
+  // start, from whichever server carries it on. While the server can't be reached, it tries again, waiting longer.
+  const [reconnecting, setReconnecting] = useState(false)
+  const recovering = useRef(false)
+  const recoverRef = useRef<() => void>(() => {})
+  recoverRef.current = () => {
+    const id = thread.current
+    if (!id || recovering.current) return
+    recovering.current = true
+    setReconnecting(true)
+    void (async () => {
+      for (let wait = 1000; recovering.current && thread.current === id; wait = Math.min(wait * 2, 30_000)) {
+        await new Promise((r) => setTimeout(r, wait))
+        if (!recovering.current || thread.current !== id) break
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) continue
+        try {
+          await openThread(id)
+          chat.clearError()
+          break
+        } catch { /* not reachable yet: try again */ }
+      }
+      recovering.current = false
+      setReconnecting(false)
+    })()
+  }
+  // A stream that has gone quiet for long while a reply is being written: the connection may be dead without an
+  // error (a proxy holding it open after the server stopped). Long runs only: read it again from the server.
+  const lastActivity = useRef(Date.now())
+  useEffect(() => { lastActivity.current = Date.now() }, [chat.messages, chat.status])
+  useEffect(() => {
+    if (!policy.longRuns || (chat.status !== 'streaming' && chat.status !== 'submitted')) return
+    const t = setInterval(() => {
+      if (Date.now() - lastActivity.current > STALL_MS) { lastActivity.current = Date.now(); recoverRef.current() }
+    }, 2000)
+    return () => clearInterval(t)
+  }, [policy.longRuns, chat.status])
+  // Back online, or back on screen after a while (a phone that slept): a reply that broke or went quiet is read again.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const check = () => {
+      if (chat.status === 'error' && chat.error && !refusal(chat.error)) recoverRef.current()
+      else if ((chat.status === 'streaming' || chat.status === 'submitted') && policy.longRuns && Date.now() - lastActivity.current > 5000) recoverRef.current()
+    }
+    const visible = () => { if (document.visibilityState === 'visible') check() }
+    window.addEventListener('online', check)
+    document.addEventListener('visibilitychange', visible)
+    return () => { window.removeEventListener('online', check); document.removeEventListener('visibilitychange', visible) }
+  }, [chat.status, chat.error, policy.longRuns])
 
   reread.current = () => {
     chat.setMessages((list) => (list.at(-1)?.role === 'assistant' ? list.slice(0, -1) : list))
@@ -526,9 +590,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [request])
 
   const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
-    runAction, open, setOpen, view, setView, memoryWaiting, refreshMemory, joinReply, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
+    runAction, open, setOpen, view, setView, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
     [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
-      runAction, open, setOpen, view, memoryWaiting, refreshMemory, joinReply, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
+      runAction, open, setOpen, view, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
 
