@@ -13,6 +13,12 @@ export interface AttachmentRules {
   /** Files per message. Default 4. */
   maxFiles?: number
   /**
+   * The most, in bytes, of the files in one message that go to the model as they are (pictures and PDFs; Word and
+   * text files go as their text). Models cap a request (Gemini at 20 MB, base64 included), and a message over it
+   * would fail the whole reply. Default 12 MB.
+   */
+  maxTotalBytes?: number
+  /**
    * The most of each document's text the model reads, in characters; the rest is cut and the model is told. Default
    * 30,000. The text is kept with the message, so later questions in the conversation can still use it.
    */
@@ -46,13 +52,18 @@ export function checkMessage(message: UIMessage, rules: AttachmentRules | undefi
   const types = rules.types ?? DEFAULT_TYPES
   const maxBytes = rules.maxBytes ?? 5 * 1024 * 1024
   if (files.length > (rules.maxFiles ?? 4)) return `Attach at most ${rules.maxFiles ?? 4} files at a time.`
+  const maxTotal = rules.maxTotalBytes ?? 12 * 1024 * 1024
+  let total = 0
   for (const f of files) {
     const name = f.filename ? `“${f.filename}”` : 'That file'
     const m = /^data:([\w.+-]+\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]*)$/.exec(f.url ?? '')
     if (!m) return `${name} must be sent with the message, not as a link.`
     if (!types.includes(m[1]!) || (f.mediaType && f.mediaType !== m[1])) return `${name} isn’t a type this assistant reads (${[...new Set(types.map(typeName))].join(', ')}).`
-    const bytes = Math.floor((m[2]!.replace(/\s/g, '').length * 3) / 4)
+    const b64 = m[2]!.replace(/\s/g, '')
+    const bytes = Math.floor((b64.length * 3) / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0)   // the decoded size
     if (bytes > maxBytes) return `${name} is too big. The limit is ${Math.round(maxBytes / 1024 / 1024)} MB.`
+    if (m[1]!.startsWith('image/') || m[1] === 'application/pdf') total += bytes
   }
+  if (total > maxTotal) return `These files are too big together. Send at most ${Math.round(maxTotal / 1024 / 1024)} MB of pictures and PDFs in one message.`
   return null
 }

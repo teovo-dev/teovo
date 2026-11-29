@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pictures and PDFs in one message may be at most 12 MB together (`attachments.maxTotalBytes`). Four 5 MB pictures
+  passed every check and then failed the whole reply at Gemini's 20 MB request cap. Word and text files don't count.
 - A tool that runs longer than 25 s (or a long wait in the queue) no longer makes the panel say "Connection lost.
   Reconnecting…": the server streaming or polling a reply says it is still going every 10 s (`runs.aliveMs`).
 - A document added to a running reply reached the model as the file as well as its fenced text, so its words were
