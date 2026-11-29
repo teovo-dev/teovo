@@ -83,6 +83,24 @@ describe("replies on the app's own queue", () => {
     await reply
   })
 
+  it("a reply the app's queue never got (enqueue threw) still waits, and sweep hands it over again", async () => {
+    let down = true
+    const jobs: Job[] = []
+    const errors: unknown[] = []
+    const a = app([say('Riya owes ₹880.')], { requeueMs: 50, enqueue: (j) => { if (down) throw new Error('queue unreachable'); jobs.push(j) } }, undefined, { on: { error: (e) => { errors.push(e) } } })
+    const res = await a.teovo.fetch(new Request('https://a.test/chat', { method: 'POST', body: JSON.stringify({ message: { id: 'q1', role: 'user', parts: [{ type: 'text', text: 'who owes?' }] } }) }))
+    expect(res.status).toBe(200)   // the person is not shown a failure: the reply is waiting
+    expect(String(errors[0])).toContain('queue unreachable')
+    const id = [...a.storage.runs.keys()][0]!
+    expect(await a.teovo.sweep()).toBe(0)   // not waiting long yet
+    down = false
+    await new Promise((r) => setTimeout(r, 70))
+    expect(await a.teovo.sweep()).toBe(1)
+    expect(jobs).toEqual([{ runId: id, priority: 10, again: true }])
+    expect(await a.teovo.runQueued(id)).toEqual({ status: 'done' })
+    expect(await res.text()).toContain('Riya owes ₹880.')
+  })
+
   it('anyone streaming the reply hands it back when its worker dies, without waiting for a sweep', async () => {
     const a = app([say('ok')])
     const reply = chat(a.teovo, 'hi')
