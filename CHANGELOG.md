@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A tool that runs longer than 25 s (or a long wait in the queue) no longer makes the panel say "Connection lost.
+  Reconnecting…": the server streaming or polling a reply says it is still going every 10 s (`runs.aliveMs`).
 - A document added to a running reply reached the model as the file as well as its fenced text, so its words were
   not all fenced; now only the fenced text goes. A picture added to a running reply with a file store reached the
   model as a stored id; now it is loaded back as the picture.

@@ -247,11 +247,14 @@ export function AssistantProvider(props: AssistantProviderProps) {
   // Long runs: a reply picked up again by another server is read afresh, from its start.
   const readAgain = useRef(false)
   const reread = useRef<() => void>(() => {})
+  // When the reply last showed signs of life: a change to it, or the server saying it is still being written.
+  const lastActivity = useRef(Date.now())
   const chat = useChat<TeovoMessage>({
     transport,
     onData: (part) => {
       if (part.type === 'data-suggestions') { chipsFor.current++; setSuggestions(part.data as Suggestions) }
       if ((part as { type: string }).type === 'data-resumed') readAgain.current = true
+      if ((part as { type: string }).type === 'data-alive') lastActivity.current = Date.now()   // a long tool, a queue wait
       if ((part as { type: string }).type === 'data-browser-call') void answerBrowser.current((part as unknown as { data: { runId: string; callId: string; name: string; input: unknown } }).data)
     },
     onFinish: ({ message, isAbort, isError }) => {
@@ -383,7 +386,6 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }
   // A stream that has gone quiet for long while a reply is being written: the connection may be dead without an
   // error (a proxy holding it open after the server stopped). Long runs only: read it again from the server.
-  const lastActivity = useRef(Date.now())
   useEffect(() => { lastActivity.current = Date.now() }, [chat.messages, chat.status])
   useEffect(() => {
     if (!policy.longRuns || (chat.status !== 'streaming' && chat.status !== 'submitted')) return
