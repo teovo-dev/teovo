@@ -33,7 +33,7 @@ suite('@teovo/db on Postgres', () => {
     const { query, client } = await freshSchema()
     expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key'])
     expect(await missingTables(query, { proposals: true })).toEqual(['tv_proposals'])
-    expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines'])
+    expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source'])
     expect(await migrate(query, { features: { proposals: true } })).toEqual([])
     expect(await missingTables(query, { proposals: true })).toEqual([])
     client.release()
