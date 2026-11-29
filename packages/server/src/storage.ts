@@ -1,4 +1,5 @@
 import type { UIMessage } from 'ai'
+import type { DashboardRows } from './dashboard.js'
 import type { TenantSettings } from './settings.js'
 import type { Identity, Proposal } from './tools.js'
 import type { Page } from './screens.js'
@@ -108,6 +109,11 @@ export interface Storage {
   addCardEvent(e: CardEvent): Promise<void>
   /** A tenant's card events, newest first; `before` (an ISO time) pages back, `userId` narrows to one person. */
   listCardEvents(tenantId: string, opts: { limit: number; before?: string; userId?: string }): Promise<CardEvent[]>
+  /**
+   * A tenant's rows since `since` (an ISO time) for the admin dashboard, newest first, at most `limit` runs and
+   * `limit` × 10 usage rows. Optional: without it the dashboard answers 501.
+   */
+  dashboardRows?(tenantId: string, since: string, limit: number): Promise<DashboardRows>
   addMiss(m: Miss): Promise<void>
   listMisses(tenantId: string, opts: { limit: number; before?: string }): Promise<Miss[]>
 
@@ -243,6 +249,18 @@ export function memoryStorage() {
       // Newest first; events in the same millisecond keep the order they happened in (as Postgres does by id).
       return cardEvents.map((e, i) => ({ e, i })).filter(({ e }) => e.tenantId === tenantId && (!o.userId || e.userId === o.userId) && (!o.before || e.at! < o.before))
         .sort((a, b) => b.e.at!.localeCompare(a.e.at!) || b.i - a.i).slice(0, o.limit).map(({ e }) => ({ ...e }))
+    },
+    async dashboardRows(tenantId, since, limit) {
+      const runList = [...runs.values()].filter((r) => r.tenantId === tenantId && r.startedAt.toISOString() >= since)
+        .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())
+      const use = usageRows.filter((u) => u.tenantId === tenantId && u.at.toISOString() >= since).reverse()
+      return {
+        runs: runList.slice(0, limit).map((r) => ({ id: r.id, userId: r.userId, status: r.status, startedAt: r.startedAt.toISOString(), ...(r.question ? { question: r.question } : {}), ...(r.rating ? { rating: r.rating } : {}), ...(r.ratingNote ? { ratingNote: r.ratingNote } : {}) })),
+        usage: use.slice(0, limit * 10).map((u) => ({ model: u.model, unit: u.unit, amount: u.amount, at: u.at.toISOString() })),
+        cardEvents: cardEvents.filter((e) => e.tenantId === tenantId && e.at! >= since).map((e) => ({ event: e.event })),
+        misses: misses.filter((m) => m.tenantId === tenantId && m.at! >= since).reverse().slice(0, 50),
+        truncated: runList.length > limit || use.length > limit * 10,
+      }
     },
     async addMiss(m) { misses.push({ ...m, at: m.at ?? new Date().toISOString() }) },
     async listMisses(tenantId, o) {

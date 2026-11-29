@@ -233,7 +233,7 @@ function Chart(props: ViewProps<ChartData>) {
             const w = (band * 0.72) / d.series.length
             return d.series.map((s, k) => {
               const v = r[s.key]
-              if (typeof v !== 'number') return null
+              if (typeof v !== 'number' || v === 0) return null   // nothing to draw (the hover text would be on a hairline)
               const x0 = cx(i) - (band * 0.72) / 2 + k * w
               return (
                 <rect key={`${i}-${s.key}`} x={x0} width={Math.max(1, w - 1)} y={Math.min(y(v), y(0))} height={Math.max(1, Math.abs(y(v) - y(0)))} rx={2} className={`tv-chart-s${k + 1}`}>

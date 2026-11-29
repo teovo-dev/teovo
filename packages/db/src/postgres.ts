@@ -3,6 +3,8 @@ import type { UIMessage } from 'ai'
 import type { Query } from './migrate.js'
 
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : undefined)
+const missOf = (x: any): Miss => ({ tenantId: x.tenant_id, userId: x.user_id, ...(x.thread_id ? { threadId: x.thread_id } : {}), ...(x.run_id ? { runId: x.run_id } : {}), question: x.question, reason: x.reason, at: iso(x.at) })
+
 const card = (r: any): StoredCard => {
   const c: StoredCard = { id: r.id, threadId: r.thread_id, runId: r.run_id, kind: r.kind, title: r.title, payload: r.payload, status: r.status, createdAt: iso(r.created_at) }
   if (r.before) c.before = r.before
@@ -73,6 +75,21 @@ export function postgresStorage(query: Query): Storage {
          from tv_threads t where t.tenant_id = $1 and t.user_id = $2 and t.archived_at is null
          order by updated_at desc limit $3`, [tenantId, userId, limit])
       return r.rows.map((row) => ({ ...thread(row), updatedAt: new Date(row.updated_at).toISOString() }))
+    },
+    async dashboardRows(tenantId, since, limit) {
+      const [runs, usage, events, misses] = await Promise.all([
+        query(`select id, user_id, status, started_at, question, rating, rating_note from tv_runs where tenant_id = $1 and started_at >= $2 order by started_at desc limit $3`, [tenantId, since, limit + 1]),
+        query(`select model, unit, amount, created_at from tv_usage where tenant_id = $1 and created_at >= $2 order by created_at desc limit $3`, [tenantId, since, limit * 10 + 1]),
+        query(`select event from tv_card_events where tenant_id = $1 and at >= $2`, [tenantId, since]),
+        query(`select * from tv_misses where tenant_id = $1 and at >= $2 order by at desc limit 50`, [tenantId, since]),
+      ])
+      return {
+        runs: runs.rows.slice(0, limit).map((r) => ({ id: r.id, userId: r.user_id, status: r.status, startedAt: iso(r.started_at)!, ...(r.question ? { question: r.question } : {}), ...(r.rating ? { rating: Number(r.rating) as 1 | -1 } : {}), ...(r.rating_note ? { ratingNote: r.rating_note } : {}) })),
+        usage: usage.rows.slice(0, limit * 10).map((u) => ({ model: u.model, unit: u.unit, amount: Number(u.amount), at: iso(u.created_at)! })),
+        cardEvents: events.rows.map((e) => ({ event: e.event })),
+        misses: misses.rows.map(missOf),
+        truncated: runs.rows.length > limit || usage.rows.length > limit * 10,
+      }
     },
     async searchThreads(tenantId, userId, q, limit) {
       // Words only: text parts of the messages, not their JSON keys or tool data.
@@ -230,7 +247,7 @@ export function postgresStorage(query: Query): Storage {
     },
     async listMisses(tenantId, o) {
       const r = await query(`select * from tv_misses where tenant_id = $1 and ($2::timestamptz is null or at < $2) order by at desc, id desc limit $3`, [tenantId, o.before ?? null, o.limit])
-      return r.rows.map((x): Miss => ({ tenantId: x.tenant_id, userId: x.user_id, ...(x.thread_id ? { threadId: x.thread_id } : {}), ...(x.run_id ? { runId: x.run_id } : {}), question: x.question, reason: x.reason, at: iso(x.at) }))
+      return r.rows.map(missOf)
     },
     async wipe(tenantId, userId) {
       const who = userId === undefined ? 'tenant_id = $1' : 'tenant_id = $1 and user_id = $2'

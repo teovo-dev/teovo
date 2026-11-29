@@ -187,6 +187,35 @@ suite('@teovo/db on Postgres', () => {
     client.release()
   })
 
+  it('hands the dashboard a tenant\'s rows for the period, newest first, and says when it stopped at the limit', async () => {
+    const { query, client } = await freshSchema()
+    await migrate(query, { features: { proposals: true } })
+    const s = postgresStorage(query)
+    const t = await s.createThread('shop-1', 'u1')
+    const other = await s.createThread('shop-2', 'u9')
+    for (const [id, q] of [['00000000-0000-4000-8000-000000000001', 'who owes?'], ['00000000-0000-4000-8000-000000000002', 'what sold?']] as const) {
+      await s.startRun({ id, threadId: t.id, tenantId: 'shop-1', userId: 'u1', question: q })
+      await s.finishRun(id, { status: 'done', model: 'flash' })
+    }
+    await s.startRun({ id: '00000000-0000-4000-8000-000000000009', threadId: other.id, tenantId: 'shop-2', userId: 'u9', question: 'not theirs' })
+    await s.rateRun('shop-1', 'u1', '00000000-0000-4000-8000-000000000001', -1, 'wrong total')
+    await s.addUsage([{ tenantId: 'shop-1', userId: 'u1', provider: 'google', model: 'flash', unit: 'input_tokens', amount: 120 }])
+    await s.addCardEvent({ cardId: crypto.randomUUID(), threadId: t.id, tenantId: 'shop-1', userId: 'u1', kind: 'k', title: 'T', event: 'confirmed' })
+    await s.addMiss({ tenantId: 'shop-1', userId: 'u1', question: 'Book a van', reason: 'No tool' })
+    const since = new Date(Date.now() - 86_400_000).toISOString()
+    const rows = await s.dashboardRows!('shop-1', since, 1)
+    expect(rows.runs).toHaveLength(1)
+    expect(rows.truncated).toBe(true)
+    const all = await s.dashboardRows!('shop-1', since, 100)
+    expect(all.runs.map((r) => r.question).sort()).toEqual(['what sold?', 'who owes?'])
+    expect(all.runs.find((r) => r.question === 'who owes?')).toMatchObject({ userId: 'u1', status: 'done', rating: -1, ratingNote: 'wrong total' })
+    expect(all.usage).toEqual([expect.objectContaining({ model: 'flash', unit: 'input_tokens', amount: 120 })])
+    expect(all.cardEvents).toEqual([{ event: 'confirmed' }])
+    expect(all.misses.map((m) => m.question)).toEqual(['Book a van'])
+    expect(all.truncated).toBe(false)
+    client.release()
+  })
+
   it('stores pictures in tv_files per tenant, and prune removes old ones', async () => {
     const { query, client } = await freshSchema()
     expect(await missingTables(query, { files: true })).toContain('tv_files')
