@@ -106,27 +106,39 @@ export interface TrailCheck {
   ok: boolean
   /** How many entries were checked. */
   checked: number
+  /**
+   * The first entry kept. Above 1 when older entries were removed on purpose (prune --audit-days): the chain is
+   * checked from there, and the entries before it can't be checked any more.
+   */
+  startsAt?: number
   /** The first entry that doesn't fit, and why. */
   broken?: { seq: number; reason: string }
 }
 
-/** Check a tenant's whole chain: every hash, every link, no gaps, and content not erased matches its hash. */
+/**
+ * Check a tenant's chain: every hash, every link, no gaps, and content not erased matches its hash. When the oldest
+ * entries were pruned, it is checked from the first one kept (`startsAt` says which).
+ */
 export async function verifyTrail(store: TrailStore, tenantId: string, page = 500): Promise<TrailCheck> {
   let prev: AuditEntry | null = null
   let checked = 0
-  for (let from = 1; ; from += page) {
+  let startsAt: number | undefined
+  for (let from = 1; ; ) {
     const rows = await store.auditRange(tenantId, from, page)
     for (const e of rows) {
       checked++
-      const expectSeq = prev ? prev.seq + 1 : 1
+      startsAt ??= e.seq
+      const expectSeq = prev ? prev.seq + 1 : e.seq
       if (e.seq !== expectSeq) return { ok: false, checked, broken: { seq: e.seq, reason: `entry ${expectSeq} is missing` } }
-      if (e.prevHash !== (prev?.hash ?? null)) return { ok: false, checked, broken: { seq: e.seq, reason: 'it does not follow the entry before it' } }
+      // The first entry kept links to one pruned before it: only its own hash can be checked.
+      if (prev ? e.prevHash !== prev.hash : (e.seq === 1 && e.prevHash !== null)) return { ok: false, checked, broken: { seq: e.seq, reason: 'it does not follow the entry before it' } }
       const { hash, erasedAt: _e, ...rest } = e
       if ((await entryHash(rest)) !== hash) return { ok: false, checked, broken: { seq: e.seq, reason: 'it was changed after it was written' } }
       if (!e.erasedAt && (await contentHashOf(e)) !== e.contentHash) return { ok: false, checked, broken: { seq: e.seq, reason: 'its summary or details were changed' } }
       prev = e
     }
-    if (rows.length < page) return { ok: true, checked }
+    if (rows.length < page) return { ok: true, checked, ...(startsAt && startsAt > 1 ? { startsAt } : {}) }
+    from = rows[rows.length - 1]!.seq + 1
   }
 }
 

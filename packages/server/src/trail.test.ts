@@ -37,6 +37,15 @@ describe('the chain', () => {
     expect((await verifyTrail(t, 't')).ok).toBe(true)
   })
 
+  it('after the oldest entries are pruned, checks from the first one kept and says where that is', async () => {
+    const t = memoryTrail()
+    for (let i = 1; i <= 5; i++) await appendTrail(t, entry(i))
+    t.entries.splice(0, 2)
+    expect(await verifyTrail(t, 't')).toEqual({ ok: true, checked: 3, startsAt: 3 })
+    t.entries.splice(1, 1)   // a gap after that is still found
+    expect((await verifyTrail(t, 't')).broken).toEqual({ seq: 5, reason: 'entry 4 is missing' })
+  })
+
   it('two servers adding at once both land, one after the other', async () => {
     const t = memoryTrail()
     await Promise.all(Array.from({ length: 10 }, (_, i) => appendTrail(t, entry(i))))
