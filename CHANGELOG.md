@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Every API answer says `cache-control: private, no-store` (the chat stream said `no-cache`, which a proxy may still
+  store).
 - A worker that lets a reply go (shutting down, or its lease ran out) no longer shows the person "could not finish"
   before another worker carries the reply on, and no longer reports it to `on.error`.
 

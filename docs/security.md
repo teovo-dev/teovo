@@ -50,6 +50,9 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
 - **Files are private.** A picture or document is served only to the person who sent it, with `nosniff`, a private cache and
   `content-security-policy: sandbox`; only raster images (PNG, JPEG, GIF, WebP, AVIF, BMP) open in place, anything
   else (SVG, HTML, PDF, Word) downloads. A reply carried on by another server loads back only the person's own pictures.
+- **No shared caches.** Every other answer (the chat stream, polls, conversations, cards, admin lists, errors) says
+  `private, no-store`, so a CDN or proxy in front of the app (Firebase Hosting, a company proxy) keeps no copy to
+  show someone else. `no-store.test.ts`.
 - **The browser never writes Teovo's tables.** In every mode the browser's database roles (Supabase's `anon` and
   `authenticated`) hold no right on any `tv_` table, sequence or function, `tv_migrations` included. With `rls`,
   writes are for the server's roles only, and `readers` may at most read their own conversations and messages. See
