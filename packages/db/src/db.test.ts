@@ -31,7 +31,7 @@ suite('@teovo/db on Postgres', () => {
 
   it('creates core tables only, adds a feature later, and never repeats a migration', async () => {
     const { query, client } = await freshSchema()
-    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key'])
+    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins'])
     expect(await missingTables(query, { proposals: true })).toEqual(['tv_proposals'])
     expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source'])
     expect(await migrate(query, { features: { proposals: true } })).toEqual([])
@@ -213,6 +213,25 @@ suite('@teovo/db on Postgres', () => {
     expect(all.cardEvents).toEqual([{ event: 'confirmed' }])
     expect(all.misses.map((m) => m.question)).toEqual(['Book a van'])
     expect(all.truncated).toBe(false)
+    client.release()
+  })
+
+  it('pins and renames a person\'s conversations: pinned first in the list and in search', async () => {
+    const { query, client } = await freshSchema()
+    await migrate(query)
+    const s = postgresStorage(query)
+    const a = await s.createThread('shop-1', 'u1')
+    const b = await s.createThread('shop-1', 'u1')
+    await s.saveMessages(a.id, [{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'sales' }] }])
+    await query(`update tv_messages set created_at = now() - interval '1 hour'`)
+    await s.saveMessages(b.id, [{ id: 'm2', role: 'user', parts: [{ type: 'text', text: 'sales too' }] }])
+    expect((await s.listThreads('shop-1', 'u1', 10)).map((t) => t.id)).toEqual([b.id, a.id])
+    expect(await s.updateThread!('shop-1', 'u2', a.id, { pinned: true })).toBe(false)
+    expect(await s.updateThread!('shop-1', 'u1', a.id, { pinned: true, title: 'Sales notes' })).toBe(true)
+    expect((await s.listThreads('shop-1', 'u1', 10)).map((t) => [t.id, t.title, t.pinned ?? false])).toEqual([[a.id, 'Sales notes', true], [b.id, null, false]])
+    expect((await s.searchThreads!('shop-1', 'u1', 'sales', 10)).map((t) => t.id)).toEqual([a.id, b.id])
+    await s.updateThread!('shop-1', 'u1', a.id, { pinned: false })
+    expect((await s.listThreads('shop-1', 'u1', 10)).map((t) => t.id)).toEqual([b.id, a.id])
     client.release()
   })
 

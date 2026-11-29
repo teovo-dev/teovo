@@ -1786,6 +1786,24 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return json(200, { settings: (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS, tools })
   }
 
+  /** PATCH …/threads/:id { title?, pinned? }: the person renames or pins one of their conversations. */
+  async function renameOrPin(req: Request, id: string): Promise<Response> {
+    const identity = await config.identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!config.storage.updateThread) return json(501, { error: 'This storage can’t rename or pin conversations.' })
+    let body: { title?: unknown; pinned?: unknown }
+    try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    const patch: { title?: string; pinned?: boolean } = {}
+    if (body.title !== undefined) {
+      const title = typeof body.title === 'string' ? body.title.replace(/\s+/g, ' ').trim().slice(0, 80) : ''
+      if (!title) return json(400, { error: 'Give it a name.' })
+      patch.title = title
+    }
+    if (typeof body.pinned === 'boolean') patch.pinned = body.pinned
+    const ok = await config.storage.updateThread(identity.tenantId, identity.userId, id, patch)
+    return ok ? json(200, { ok: true, ...patch }) : json(404, { error: 'That conversation was not found.' })
+  }
+
   async function threads(req: Request, id?: string, archive = false): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -1798,7 +1816,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const list = !q ? await storage.listThreads(identity.tenantId, identity.userId, limit)
         : storage.searchThreads ? await storage.searchThreads(identity.tenantId, identity.userId, q, limit)
         : (await storage.listThreads(identity.tenantId, identity.userId, 100)).filter((t) => t.title?.toLowerCase().includes(q.toLowerCase())).slice(0, limit)
-      return json(200, { threads: list.map(({ id, title, createdAt, updatedAt }) => ({ id, title, createdAt, updatedAt: updatedAt ?? createdAt })) })
+      return json(200, { threads: list.map(({ id, title, createdAt, updatedAt, pinned }) => ({ id, title, createdAt, updatedAt: updatedAt ?? createdAt, ...(pinned ? { pinned: true } : {}) })) })
     }
     if (archive) {
       return (await storage.archiveThread(identity.tenantId, identity.userId, id)) ? json(200, { archived: true }) : json(404, { error: 'That conversation was not found.' })
@@ -2442,6 +2460,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if ((req.method === 'GET' || req.method === 'PUT') && path.endsWith('/settings')) return tenantSettings(req)
         if ((req.method === 'GET' || req.method === 'POST') && path.endsWith('/threads')) return threads(req)
         const t = /\/threads\/([0-9a-f-]{36})(\/archive)?$/i.exec(path)
+        if (req.method === 'PATCH' && t && !t[2]) return renameOrPin(req, t[1]!.toLowerCase())
         const f = /\/threads\/([0-9a-f-]{36})\/views\/([^/]{1,100})\/submit$/i.exec(path)
         if (req.method === 'POST' && f) { const v = decoded(f[2]!); return v === null ? json(400, { error: 'Bad address.' }) : submitForm(req, f[1]!.toLowerCase(), v) }
         if (t && ((req.method === 'GET' && !t[2]) || (req.method === 'POST' && t[2]))) return threads(req, t[1]!.toLowerCase(), Boolean(t[2]))

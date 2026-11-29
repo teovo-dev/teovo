@@ -35,6 +35,24 @@ describe('History: automatic titles and search', () => {
     expect((await list(teovo))[0]!.title).toBe('hello there')
   })
 
+  it('renames and pins: pinned ones come first; only the person\'s own; a name is needed', async () => {
+    let who = nisha
+    const storage = memoryStorage()
+    const teovo = createAssistant({ identify: () => who, asUser: () => null, instructions: 'Help.', storage, tools: [], models: [scriptedModel([say('a'), say('b')])] })
+    const first = await chat(teovo, 'first chat')
+    await chat(teovo, 'second chat')
+    const patch = (id: string, body: unknown) => teovo.fetch(new Request(`https://a.test/threads/${id}`, { method: 'PATCH', body: JSON.stringify(body) }))
+    expect((await list(teovo)).map((t) => t.title)).toEqual(['second chat', 'first chat'])
+    expect((await patch(first.threadId!, { pinned: true, title: '  Monthly   numbers ' })).status).toBe(200)
+    expect(await list(teovo)).toMatchObject([{ title: 'Monthly numbers', pinned: true }, { title: 'second chat' }])
+    expect((await patch(first.threadId!, { title: '   ' })).status).toBe(400)
+    who = { ...nisha, userId: 'ravi' }
+    expect((await patch(first.threadId!, { pinned: false })).status).toBe(404)
+    who = nisha
+    await patch(first.threadId!, { pinned: false })
+    expect((await list(teovo)).map((t) => t.title)).toEqual(['second chat', 'Monthly numbers'])
+  })
+
   it('searches titles and words, not tool data, and only this person\'s', async () => {
     const storage = memoryStorage()
     const tools = [defineTool({ name: 'orders', kind: 'read', description: 'Orders', input: z.object({}), run: () => [{ customer: 'Hotel Lakeview' }] })]
