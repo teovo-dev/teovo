@@ -13,7 +13,8 @@
     "build": "npm run build -w @teovo/server -w @teovo/react -w @teovo/db -w teovo",
     "typecheck": "npm run build && tsc -p tsconfig.test.json && tsc -p examples/shop/tsconfig.json && tsc -p examples/workers-ai-check/tsconfig.json",
     "test": "vitest run",
-    "test:attacks": "vitest run packages/server/src/attacks.test.ts"
+    "test:attacks": "vitest run packages/server/src/attacks.test.ts",
+    "test:attacks:real": "TEOVO_ATTACK_REAL=1 vitest run packages/server/src/attacks-real.test.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
