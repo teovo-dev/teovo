@@ -13,7 +13,7 @@ function app() {
   const model = scriptedModel((_, i) => say(`answer ${i + 1}`))
   const teovo = createAssistant({ identify: () => who, asUser: () => null, instructions: 'Help.', storage, models: [model], tools: [] })
   const send = async (id: string, text: string, threadId?: string) => {
-    const res = await teovo.fetch(new Request('https://a.test/chat', { method: 'POST', body: JSON.stringify({ threadId, message: { id, role: 'user', parts: [{ type: 'text', text }] } }) }))
+    const res = await teovo.fetch(new Request('https://a.test/chat', { method: 'POST', body: JSON.stringify({ threadId, again: true, message: { id, role: 'user', parts: [{ type: 'text', text }] } }) }))
     await res.text()
     return { status: res.status, threadId: res.headers.get('x-teovo-thread')! }
   }

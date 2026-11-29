@@ -590,6 +590,21 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 const FOLLOW_UPS_RULE = 'With your final answer, in the same turn, call suggest_follow_ups with up to 3 short questions (under 60 characters, in the ' +
   'user\'s words and language) they are likely to ask next about this. Skip it when nothing useful fits, or when the reply is a question for them.'
 
+/** A saved reply as the panel's stream: its words, views, cards, buttons and links, as when it was written. */
+function savedAsStream(m: UIMessage): Chunk[] {
+  const out: Chunk[] = [{ type: 'start', messageId: m.id, ...(m.metadata ? { messageMetadata: m.metadata } : {}) } as Chunk]
+  m.parts.forEach((p, i) => {
+    if (p.type === 'text') {
+      const id = `t${i}`
+      out.push({ type: 'text-start', id } as Chunk, { type: 'text-delta', id, delta: (p as { text: string }).text } as Chunk, { type: 'text-end', id } as Chunk)
+    } else if (p.type.startsWith('data-')) {
+      out.push({ type: p.type, ...('id' in p && p.id ? { id: p.id } : {}), data: (p as { data: unknown }).data } as Chunk)
+    }
+  })
+  out.push({ type: 'finish' } as Chunk)
+  return out
+}
+
 /** Before a message added to a reply being written (midReply 'join'). */
 const JOINED_NOTE = '(I added this while you were still answering. Answer it together with what I asked before, in one reply: both, not only this.)\n'
 const ENDED = new Set(['done', 'failed', 'stopped'])
@@ -749,6 +764,8 @@ const json = (status: number, body: unknown) =>
 /** The request body the panel sends: only the new message; the history stays on the server. */
 interface ChatBody {
   threadId?: string; message?: UIMessage; page?: unknown; consent?: string
+  /** A message sent again on purpose (Try again, an edit). Without it, the same message again is a duplicate. */
+  again?: boolean
   /** 'poll' (long runs only): answer at once with the run's id; the panel then reads the reply with GET …/runs/:id/poll. */
   transport?: 'poll'
   /** Browser tools the open screen has (useBrowserTool); only these are offered to the model. */
@@ -869,6 +886,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // Not marked as the app's: only teovo.start() writes those.
     if ((message.metadata as { from?: unknown } | undefined)?.from === 'app') return json(400, { error: 'Send one user message with some text.' })
 
+    // The same message again, not on purpose (a network retry, a double tap): it gets the reply it already has.
+    if (typeof body.threadId === 'string' && body.again !== true) {
+      const dup = await duplicateOf(identity, body.threadId, message)
+      if (dup) return dup
+    }
     // A reply is still being written in this conversation: this message joins it (or waits, with midReply 'queue').
     if (typeof body.threadId === 'string') {
       const joined = await joinReply(identity, message, body.threadId, body.consent)
@@ -889,6 +911,44 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // For hosts that hold back streamed responses: a plain answer now, the reply through short polls.
     if (body.transport === 'poll') return new Response(JSON.stringify({ threadId: rc.thread.id, runId }), { status: 202, headers: { ...headers, 'content-type': 'application/json' } })
     return createUIMessageStreamResponse({ stream: tail(runId), headers })
+  }
+
+  /**
+   * A message the conversation already has, sent again by accident (the same id and words, without `again`): no new
+   * reply and nothing charged again. It gets the reply that message has: still being written (long runs: read live;
+   * otherwise when it ends), or as saved. Null when it isn't a duplicate (new, edited, or never answered).
+   */
+  async function duplicateOf(identity: Identity, threadId: string, message: UIMessage): Promise<Response | null> {
+    const { storage } = config
+    const thread = await storage.getThread(identity.tenantId, identity.userId, threadId)
+    if (!thread) return null
+    const list = await storage.listMessages(thread.id)
+    const at = list.findIndex((m) => m.id === message.id)
+    if (at < 0 || list[at]!.role !== 'user' || wordsOf(list[at]!) !== wordsOf(message)) return null
+    const headers = { 'x-teovo-thread': thread.id, 'x-teovo-duplicate': '1' }
+    const since = new Date(Date.now() - { ...DEFAULT_TIMEOUTS, ...config.timeouts }.totalMs * 2)
+    const running = storage.threadRun ? await storage.threadRun(thread.id, since) : null
+    if (running && queue) return createUIMessageStreamResponse({ stream: tail(running), headers })
+    const replyAfter = async () => {
+      const now = await storage.listMessages(thread.id)
+      const i = now.findIndex((m) => m.id === message.id)
+      return i >= 0 ? now.slice(i + 1).find((m) => m.role === 'assistant') : undefined
+    }
+    if (running) {
+      // Written on another request: wait for it to end (as long as a reply may take), then send it as saved.
+      return createUIMessageStreamResponse({ headers, stream: new ReadableStream<Chunk>({
+        async start(out) {
+          const end = Date.now() + { ...DEFAULT_TIMEOUTS, ...config.timeouts }.totalMs * 2
+          while (Date.now() < end && (await storage.threadRun!(thread.id, since))) await sleep(500)
+          const r = await replyAfter()
+          for (const c of r ? savedAsStream(r) : []) out.enqueue(c)
+          out.close()
+        },
+      }) })
+    }
+    const r = await replyAfter()
+    if (!r) return null   // never answered (it failed): send it again for real
+    return createUIMessageStreamResponse({ headers, stream: new ReadableStream<Chunk>({ start(out) { for (const c of savedAsStream(r)) out.enqueue(c); out.close() } }) })
   }
 
   /**

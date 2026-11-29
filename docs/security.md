@@ -133,6 +133,7 @@ every time.
 | Another person can't confirm my card | Yes |
 | A page on another site using my cookie is refused before anything runs | Yes |
 | A double tap applies once | Yes |
+| A message sent twice by accident gets one reply and is charged once | Yes (`duplicates.test.ts`) |
 | A card for a record that changed since is refused | Yes |
 | Phone numbers never reach the model, even from a read tool that returns them | Yes |
 | One tenant can't open another's conversation | Yes |
