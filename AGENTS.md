@@ -29,6 +29,10 @@ model, with its threats and tests, is `docs/security.md`. Don't loosen one to ma
 - **Outside text is marked.** List fields that hold text from customers, uploads or the web in the tool's `untrusted` (`untrusted: { notes: 'customer note' }`, or `untrusted` on a `queryTool` column), or wrap it with `ctx.untrusted(text, 'source')`. That way the model treats it as data, not instructions.
 - **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi'] }` to keep it out of the model's input and the run log.
 - **Read tools don't write.** A `read` tool never changes data.
+- **Roles hold at Confirm, not just when a card is made.** Confirm and Undo check the role against what made the card
+  (its tool, or a form or tick list's `roles`), the applier's `roles`, and, when the applier names none, the propose
+  tool of the same name. They are refused if the assistant, the tenant or that tool was switched off since, or the
+  conversation was removed. Give forms and tick lists `roles` when only some people may use them.
 - **Links and other sites.** Replies link only to the app's own site unless you list hosts in `links: { hosts }`. If
   the page and the API are on different origins, list the page's origin in `allowedOrigins`, or every change is refused
   with 403. Don't set either to `'*'` to make a problem go away.
