@@ -159,7 +159,15 @@ export interface Storage {
 }
 
 /** What a queued run carries, so any server can run it: who asked, which message, from which screen, on which models. */
-export interface RunJob { identity: Identity; messageId: string; page?: Page; models: string[] }
+export interface RunJob {
+  identity: Identity; messageId: string; page?: Page; models: string[]
+  /** What was set aside for it before it was queued (spend), so it is settled with that, never held again. */
+  held?: number
+  /** It runs on the tenant's own key: nothing was held. */
+  ownKey?: boolean
+  /** When it was queued (ISO). A run that waits longer than runs.maxWaitMs is not started. */
+  queuedAt?: string
+}
 export interface ClaimedRun { id: string; threadId: string; tenantId: string; userId: string; attempts: number; job: RunJob; stopRequested: boolean }
 export interface RunState { id: string; threadId: string; tenantId: string; userId: string; status: RunStatus; attempts: number; job?: RunJob }
 /** A batch of a reply's stream, as the panel reads it; seq counts batches from 0 within one try. */
