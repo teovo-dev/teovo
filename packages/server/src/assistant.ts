@@ -279,6 +279,8 @@ export interface RunsConfig<DB = unknown> {
   asUser?: (identity: Identity) => Promise<DB> | DB
   /** A server holds a run this long between heartbeats before another may take it over. Default 30 s. */
   leaseMs?: number
+  /** The longest a reply may wait in the queue before it is given up instead of started. Default 30 minutes. */
+  maxWaitMs?: number
   /** How often a running reply renews its lease and checks for Stop from another server. Default 2 s. */
   heartbeatMs?: number
   /** Tries per reply (a restart mid-reply costs one) before it fails. Default 3. */
@@ -757,7 +759,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * comes back in an object: an async function returning the promise itself would wait for the whole reply.
    */
   async function launch(rc: Omit<ReplyCtx<DB>, 'signal' | 'end'>): Promise<{ done: Promise<void> } | null> {
-    await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId) })
+    await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId), held: rc.held, ...(rc.ownKey ? { ownKey: true } : {}), queuedAt: new Date().toISOString() })
     if (config.runs?.inline === false) return null
     const claimed = await queue!.claim(rc.runId, worker, leaseMs)
     const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior } = rc
@@ -845,6 +847,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       }
     }
 
+    try {
     if (!earlier.length && !thread.title) await storage.setThreadTitle(thread.id, titleFrom(message))
     // Pictures go to the file store; the saved message keeps a reference. The model still reads this message's
     // pictures in full, and earlier ones only as a note.
@@ -857,6 +860,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
     await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first.provider, model: first.modelId, unit: 'messages', amount: 1 }])
     return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}), ...(prior ? { prior } : {}) } }
+    } catch (e) {
+      // Saving failed after the price was set aside: give it back and close the run, so neither is left hanging.
+      await storage.finishRun(runId, { status: 'failed', error: 'Could not save the message' }).catch(() => {})
+      if (held && config.spend) await Promise.resolve().then(() => config.spend!.settle({ identity, runId, threadId: thread.id, status: 'failed', used: {}, held })).catch(() => {})
+      throw e
+    }
   }
 
   /** One reply, as the panel's stream: from the screen and instructions to the checked, saved answer. */
@@ -1514,6 +1523,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const plan = summaryPlan([...earlier, message], config.historyMessages ?? 30, thread.summary)
     const history = trimToolResults(picturesOnce(plan.window, message), config.historyToolChars ?? 1500)
     const { settings, switches } = await settingsOf(identity.tenantId)
+    // Switched off since it was queued: it doesn't run (RN-5). Waited too long: it doesn't run either (RN-6).
+    if (switches?.enabled === false || settings.enabled === false) return { error: 'The assistant was switched off' }
+    if (claim.job.queuedAt && Date.now() - Date.parse(claim.job.queuedAt) > (config.runs.maxWaitMs ?? 30 * 60_000)) return { error: 'It waited too long to run' }
     const off = new Set(switches?.modelsOff ?? [])
     const text = message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' ')
     const routed = config.route ? await Promise.resolve().then(() => config.route!({ identity, page, text, history: earlier.length })).catch(() => undefined) : undefined
@@ -1523,7 +1535,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!models.length) models = (own ?? config.models).filter((m) => !off.has(m.modelId))
     if (!models.length) return { error: 'Every model is switched off' }
     const db = await config.runs.asUser(identity)
-    return { identity, thread, runId: claim.id, message, saved: list[at]!, history, page, models, settings, db, older: plan, held: config.spend && !own ? await holdFor(identity, text, db) : 0, ...(own ? { ownKey: true } : {}) }
+    // Settled with what was set aside when it was asked, never a fresh hold (RN-3); on the key it started on.
+    const ownKey = claim.job.ownKey ?? Boolean(own)
+    return { identity, thread, runId: claim.id, message, saved: list[at]!, history, page, models, settings, db, older: plan, held: claim.job.held ?? 0, ...(ownKey ? { ownKey: true } : {}) }
   }
 
   /**
@@ -1604,7 +1618,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       if (await owns()) {
         const e = end ?? { status: 'failed' as const, error: 'The reply ended without finishing' }
         await config.storage.finishRun(claim.id, e).catch(report)
-        if (!replied && config.spend) await Promise.resolve().then(() => config.spend!.settle({ identity, runId: claim.id, threadId: claim.threadId, status: e.status, used: {}, held: 0 })).catch(report)
+        if (!replied && config.spend) await Promise.resolve().then(() => config.spend!.settle({ identity, runId: claim.id, threadId: claim.threadId, status: e.status, used: {}, held: claim.job.held ?? 0 })).catch(report)
       }
       locals.delete(claim.id)
       for (const s of local.subs) s(null)
@@ -1694,7 +1708,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // Stopped while still queued (never taken by a server, so ended at once): no server will settle its spend hold.
     const after = config.spend ? await queue.state(runId) : null
     if (after?.status === 'stopped' && after.attempts === 0 && after.job) {
-      await Promise.resolve().then(() => config.spend!.settle({ identity: after.job!.identity, runId, threadId: after.threadId, status: 'stopped', used: {}, held: 0 }))
+      await Promise.resolve().then(() => config.spend!.settle({ identity: after.job!.identity, runId, threadId: after.threadId, status: 'stopped', used: {}, held: after.job!.held ?? 0 }))
         .catch((e) => config.on?.error?.(e, { identity, threadId: after.threadId }))
     }
     return json(200, { stopping: true })
