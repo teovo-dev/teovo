@@ -140,6 +140,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Tick several rows, get one card (mark these paid) | `picks: { kind: { description, key, handle: (ids, ctx) => proposal, label? } }` with `views` | Nothing: the table gets tick boxes |
 | A team brings its own model key and pays for its AI | `tenantKeys: { secret: env.TEOVO_KEY_SECRET, providers: { google: { label, models: (key) => [...] } } }`; run `npx teovo migrate` (0018) | `<ModelKeySettings />` on the app's settings screen |
 | Tools that read what is open on screen (an editor, a search, unsaved edits) | `tools: [browserTool({ name, description, input })]` | `useBrowserTool(name, (input) => …)` in that screen |
+| Chips from data checks ("3 unpaid for 5+ days") and from each person's repeated questions | `nudges: [{ name, check: (ctx) => ({ label, ask }) \| null }]`, `habits: true` | Nothing: shown first, ranked by taps |
 | Dates and money | `formats: { locale, currency, timeZone }` | Applied automatically |
 | Cheap model for simple questions | `route: (ctx) => models \| undefined` | Nothing needed |
 | Alerts when the backup model takes over or replies fail | `alerts: { send: postAlert(webhookUrl) }` (or your own `send`) | Nothing needed |

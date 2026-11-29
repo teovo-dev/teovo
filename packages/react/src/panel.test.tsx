@@ -631,6 +631,26 @@ describe('AssistantPanel', () => {
     expect(JSON.stringify(s.model.doStreamCalls[1]!.prompt)).toContain('The document is still loading.')
   })
 
+  it('nudges come first, and the one this person taps most moves to the front', async () => {
+    localStorage.removeItem('teovo-nudge-taps')
+    const s = server([say('3 orders.'), say('2 products.')], true, {}, {
+      suggestions: () => ({ suggestions: ['What sold best?'] }),
+      nudges: [
+        { name: 'unpaid', check: () => ({ label: '3 unpaid for 5+ days', ask: 'Show orders unpaid for more than 5 days' }) },
+        { name: 'stock', check: () => ({ label: '2 products out of stock', ask: 'Which products are out of stock?' }) },
+      ],
+    })
+    const view = mount({ fetch: s.fetch })
+    const chips = async () => Array.from((await screen.findByRole('group', { name: 'Suggestions' })).querySelectorAll('button')).map((b) => b.textContent)
+    await waitFor(async () => expect(await chips()).toEqual(['3 unpaid for 5+ days', '2 products out of stock', 'What sold best?']))
+    await userEvent.click(screen.getByRole('button', { name: '2 products out of stock' }))
+    expect(s.bodies.at(-1).message.parts[0].text).toBe('Which products are out of stock?')
+    await screen.findByText('3 orders.')
+    view.unmount()
+    mount({ fetch: s.fetch })
+    await waitFor(async () => expect((await chips())[0]).toBe('2 products out of stock'))
+  })
+
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
     const { chartView } = await import('@teovo/server')
     expect(chartView.data.safeParse({ type: 'line', x: { key: 'd' }, series: [{ key: 'v', label: 'V' }], rows: [{ d: 'Mon', v: '₹4,200' }] }).success).toBe(false)

@@ -7,7 +7,7 @@ export { helpTool, rankByWords, splitHelp, words, type HelpDoc, type HelpSection
 export { checkQuery, queryTool, QueryError, runRows, toSql, type CheckedQuery, type DataQuery, type QueryColumn, type QueryColumnType, type QueryStatement, type QueryTable, type QueryToolOptions } from './query.js'
 export { runTrace, type OtlpTrace } from './trace.js'
 export { CHECK_FAILED, defineCheck, noClaimedChanges, type DoneCheck, type ReplyToCheck } from './checks.js'
-export { findScreen, readPage, screenPath, tidy, type Page, type ScreenFn, type ScreenInfo, type Suggestions, type SuggestionsFn } from './screens.js'
+export { findScreen, readPage, screenPath, tidy, type Nudge, type Nudged, type Page, type ScreenFn, type ScreenInfo, type Suggestions, type SuggestionsFn } from './screens.js'
 export { browserTool, defineTool, toolsFor, type BrowserToolSpec, type Action, type CardField, type CardItem, type RecordLink, type Identity, type Proposal, type TeovoTool, type ToolContext, type ToolKind } from './tools.js'
 export { memoryStorage, periodKey, type Budget, type CardEvent, type CardEventKind, type CardPatch, type Miss, type CardStatus, type Period, type ClaimedRun, type RunDetail, type RunEvents, type RunFilter, type RunJob, type RunQueue, type RunRecord, type RunState, type RunStatus, type RunSummary, type StepRecord, type Storage, type StoredCard, type Thread, type ThreadSummary, type Totals, type Unit, type UsageRow } from './storage.js'
 export { builtinViews, chartView, checkForm, choicesView, defineView, formView, recordView, tableView, VIEWS_RULE, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'

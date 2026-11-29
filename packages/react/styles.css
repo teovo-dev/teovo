@@ -200,6 +200,8 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-chips { display: flex; gap: 8px; padding: 0 16px 10px; overflow-x: auto; scrollbar-width: none; }
 .tv-chips::-webkit-scrollbar { display: none; }
 .tv-chip { flex: none; border: 1px solid var(--tv-border); border-radius: 999px; padding: 6px 12px; background: var(--tv-bg); font-size: 0.875em; white-space: nowrap; transition: background 0.15s, border-color 0.15s; }
+.tv-chip-nudge { border-color: color-mix(in srgb, var(--tv-accent) 45%, var(--tv-border)); background: color-mix(in srgb, var(--tv-accent) 7%, var(--tv-bg)); }
+.tv-chip-nudge[data-from='check']::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--tv-accent); margin-right: 6px; vertical-align: 1px; }
 .tv-chip:hover { background: var(--tv-subtle); border-color: color-mix(in srgb, var(--tv-accent) 40%, var(--tv-border)); }
 
 /* ---------- Steps: what the assistant did ---------- */
