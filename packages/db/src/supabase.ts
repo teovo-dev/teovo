@@ -14,6 +14,8 @@ export interface SupabaseLike {
 
 const UUID = /^[0-9a-f-]{36}$/i
 const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : undefined)
+const missOf = (x: any): Miss => ({ tenantId: x.tenant_id, userId: x.user_id, ...(x.thread_id ? { threadId: x.thread_id } : {}), ...(x.run_id ? { runId: x.run_id } : {}), question: x.question, reason: x.reason, at: iso(x.at) })
+
 const card = (r: any): StoredCard => {
   const c: StoredCard = { id: r.id, threadId: r.thread_id, runId: r.run_id, kind: r.kind, title: r.title, payload: r.payload, status: r.status, createdAt: iso(r.created_at) }
   if (r.before) c.before = r.before
@@ -271,11 +273,26 @@ export function supabaseStorage(db: SupabaseLike): Storage {
     async addMiss(m) {
       await ok(db.from('tv_misses').insert({ tenant_id: m.tenantId, user_id: m.userId, thread_id: m.threadId ?? null, run_id: m.runId ?? null, question: m.question, reason: m.reason }))
     },
+    async dashboardRows(tenantId, since, limit) {
+      const [runs, usage, events, misses] = await Promise.all([
+        ok(db.from('tv_runs').select('id, user_id, status, started_at, question, rating, rating_note').eq('tenant_id', tenantId).gte('started_at', since).order('started_at', { ascending: false }).limit(limit + 1)),
+        ok(db.from('tv_usage').select('model, unit, amount, created_at').eq('tenant_id', tenantId).gte('created_at', since).order('created_at', { ascending: false }).limit(limit * 10 + 1)),
+        ok(db.from('tv_card_events').select('event').eq('tenant_id', tenantId).gte('at', since).limit(limit * 10)),
+        ok(db.from('tv_misses').select('*').eq('tenant_id', tenantId).gte('at', since).order('at', { ascending: false }).limit(50)),
+      ])
+      return {
+        runs: runs.slice(0, limit).map((r: any) => ({ id: r.id, userId: r.user_id, status: r.status, startedAt: iso(r.started_at)!, ...(r.question ? { question: r.question } : {}), ...(r.rating ? { rating: Number(r.rating) as 1 | -1 } : {}), ...(r.rating_note ? { ratingNote: r.rating_note } : {}) })),
+        usage: usage.slice(0, limit * 10).map((u: any) => ({ model: u.model, unit: u.unit, amount: Number(u.amount), at: iso(u.created_at)! })),
+        cardEvents: events.map((e: any) => ({ event: e.event })),
+        misses: misses.map(missOf),
+        truncated: runs.length > limit || usage.length > limit * 10,
+      }
+    },
     async listMisses(tenantId, o) {
       let q = db.from('tv_misses').select('*').eq('tenant_id', tenantId)
       if (o.before) q = q.lt('at', o.before)
       const rows = await ok(q.order('at', { ascending: false }).order('id', { ascending: false }).limit(o.limit))
-      return rows.map((x: any): Miss => ({ tenantId: x.tenant_id, userId: x.user_id, ...(x.thread_id ? { threadId: x.thread_id } : {}), ...(x.run_id ? { runId: x.run_id } : {}), question: x.question, reason: x.reason, at: iso(x.at) }))
+      return rows.map(missOf)
     },
     async wipe(tenantId, userId) {
       const scope = (q: any) => (userId === undefined ? q.eq('tenant_id', tenantId) : q.eq('tenant_id', tenantId).eq('user_id', userId))

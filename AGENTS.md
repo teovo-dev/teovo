@@ -125,6 +125,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Changes the app applies in the browser | `cards: { kind: { inApp: true } }` | `onCard` on the provider |
 | Forms in chat | `forms: { submitKind: … }` | Works with the built-in views |
 | Limits | `limits: { user: { messages: 200 } }` | The panel shows how many messages are left |
+| Usage dashboard (replies, people, tokens, top questions, misses, ratings, cards) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only) | `<UsageDashboard />` on the app's admin screen |
 | Run viewer (every reply, its tools and a trace to download) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only) | `<RunViewer />` on the app's admin screen |
 | Long runs (a reply goes on when the panel closes, Stop works from any server, a reply whose server stopped is carried on by another) | `runs: { asUser }`; then `teovo.startWorker()` in Node, or `teovo.work()` from a cron on Workers (and `teovo.fetch(req, ctx)`); `inline: false` to leave replies to workers | Nothing: Stop and reload just work |
 | Hosts that hold back streams (Firebase Hosting, some proxies) | Long runs (`runs`) | `<AssistantProvider transport="poll">` |

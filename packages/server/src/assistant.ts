@@ -12,6 +12,7 @@ import { makeUntrusted, UNTRUSTED_RULE } from './untrusted.js'
 
 import { makeRedactor, type RedactOptions } from './redact.js'
 import { alertWatch, type AlertRules } from './alerts.js'
+import { dashboard } from './dashboard.js'
 import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
@@ -1652,6 +1653,22 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   const isAdmin = (i: Identity) => (config.settingsRoles ?? ['owner', 'admin']).includes(i.role)
 
+  /** GET …/dashboard?days=30 (1–90): usage, top questions, misses, ratings and cards for the tenant. Admins only. */
+  async function dashboardRoute(req: Request): Promise<Response> {
+    const identity = await config.identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!isAdmin(identity)) return json(403, { error: 'Only an admin can see this.' })
+    if (!config.storage.dashboardRows) return json(501, { error: 'This storage keeps no history for a dashboard.' })
+    const days = Math.min(90, Math.max(1, Math.floor(Number(new URL(req.url).searchParams.get('days')) || 30)))
+    const now = new Date()
+    // Whole days in the tenant's time zone: from the start of the first day shown.
+    const since = new Date(now.getTime() - days * 86_400_000).toISOString()
+    const { settings } = await settingsOf(identity.tenantId)
+    const timeZone = settings.formats?.timeZone ?? config.formats?.timeZone ?? 'UTC'
+    const rows = await config.storage.dashboardRows(identity.tenantId, since, 20_000)
+    return json(200, { dashboard: dashboard(rows, { days, timeZone, now }) })
+  }
+
   /** GET …/audit and GET …/misses: the tenant's trail of changes and the questions the assistant couldn't answer. Admins only. */
   async function adminList(req: Request, what: 'audit' | 'misses'): Promise<Response> {
     const identity = await config.identify(req)
@@ -2010,6 +2027,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if (req.method === 'GET' && path.endsWith('/completions')) return completionsRoute(req)
         if (req.method === 'GET' && path.endsWith('/audit')) return adminList(req, 'audit')
         if (req.method === 'GET' && path.endsWith('/misses')) return adminList(req, 'misses')
+        if (req.method === 'GET' && path.endsWith('/dashboard')) return dashboardRoute(req)
         if (req.method === 'POST' && path.endsWith('/wipe')) return wipeRoute(req)
         const m = /\/cards\/([0-9a-f-]{36})\/(confirm|skip|undo)$/i.exec(path)
         if (req.method === 'POST' && m) return card(req, m[1]!.toLowerCase(), m[2] as Decision)

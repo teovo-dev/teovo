@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AssistantHeader, AssistantPanel, AssistantProvider, AssistantSheet, complete, ThreadList, useAssistant, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
+import { AssistantHeader, AssistantPanel, AssistantProvider, AssistantSheet, complete, ThreadList, UsageDashboard, useAssistant, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
 const streamOf = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
@@ -535,7 +535,7 @@ describe('AssistantPanel', () => {
     mount({ fetch: s.fetch })
     await ask('sales this week?')
     const chart = await screen.findByRole('img', { name: 'Sales this week: Sales, Orders by Day, 3 points' })
-    expect(chart.querySelectorAll('rect')).toHaveLength(6)
+    expect(chart.querySelectorAll('rect')).toHaveLength(4)   // the two zeros draw nothing
     expect(Array.from(chart.querySelectorAll('title')).map((t) => t.textContent)).toContain('25 Nov · Sales: ₹6,100.00')
     expect(screen.getByText('Orders')).toBeTruthy()   // legend
     await userEvent.click(screen.getByRole('button', { name: 'Show as table' }))
@@ -563,6 +563,25 @@ describe('AssistantPanel', () => {
     expect(got).toEqual([7, 9])
     expect(screen.getByText('Sent')).toBeTruthy()
     expect((screen.getByRole('checkbox', { name: 'Tick Riya' }) as HTMLInputElement).disabled).toBe(true)
+  })
+
+  it('the usage dashboard shows the period\'s replies, questions and misses, and switches period', async () => {
+    const s = server([say('Riya owes ₹880.'), say('Riya owes ₹880.')])
+    mount({ fetch: s.fetch })
+    await ask('who owes money?')
+    await screen.findByText('Riya owes ₹880.')
+    await ask('Who owes money')
+    await waitFor(() => expect(screen.getAllByText('Riya owes ₹880.')).toHaveLength(2))
+    cleanup()
+    const seen: string[] = []
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => { seen.push(String(input)); return s.fetch(input, init) }) as typeof globalThis.fetch
+    render(<AssistantProvider endpoint="/api/assistant" fetch={fetch}><UsageDashboard /></AssistantProvider>)
+    await screen.findByText('Asked most')
+    expect(screen.getByText('Who owes money')).toBeTruthy()
+    expect(screen.getByText('2×')).toBeTruthy()
+    expect(screen.getByRole('img', { name: /Replies per day/ })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Last 30 days' }))
+    await waitFor(() => expect(seen.some((u) => u.endsWith('/dashboard?days=30'))).toBe(true))
   })
 
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {
