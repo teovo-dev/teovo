@@ -9,7 +9,7 @@ export { UsageDashboard, type DashboardData, type UsageDashboardProps } from './
 export { RunViewer, type RunDetail, type RunStep, type RunSummary, type RunViewerProps } from './runs.js'
 export { defaultViews, formatValue, type CellFormat, type ViewComponent, type ViewPart, type ViewProps } from './views.js'
 export { readFile, shrinkPicture, SHRINK_BYTES, SHRINK_SIDE, useRecorder, useVoice, type PendingFile } from './input.js'
-export { Markdown } from './markdown.js'
+export { Markdown, linkCheck, type LinkRules } from './markdown.js'
 export { AssistantSheet, SHEET_WIDTH, themeStyle, type AssistantSheetProps, type Theme } from './sheet.js'
 export { AllowanceMeter, type AllowanceMeterProps } from './allowance.js'
 export { AssistantPanel, complete, pageText, type AssistantPanelProps, type CardState } from './panel.js'

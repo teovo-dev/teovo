@@ -1,11 +1,12 @@
 <h1 align="center">Teovo</h1>
 
-<p align="center"><b>An AI assistant that works inside your app, as the user who is signed in.</b></p>
+<p align="center"><b>The most secure AI assistant for your app.</b><br>It works inside your app, as the user who is signed in, and changes nothing until they say yes.</p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="examples/shop">Example app</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/security.md">Security model</a> ·
   <a href="docs/features.md">Features</a> ·
   <a href="AGENTS.md">Guide for coding agents</a>
 </p>
@@ -18,9 +19,11 @@
 
 ---
 
-Most chat kits give you a chat box and leave the hard parts to you. Teovo gives you those parts. It knows which
-screen the user is on. It reads your data through the user's own permissions. It never changes anything until the
-user confirms a card, and every confirmed change can be undone.
+An assistant inside your app can read your customers' data and change your records. Most chat kits give you a chat
+box and leave keeping that safe to you. Teovo is built around it. It reads your data through the user's own
+permissions. It treats customer notes, uploads and web pages as data, never as orders. It never changes anything until
+the user confirms a card, and every confirmed change can be undone. Each of these is enforced by the server, not just
+asked of the model, and each has a test: see the [security model](docs/security.md).
 
 You get three packages and one CLI: a server handler, a React chat panel, Postgres tables, and `teovo` to set up the
 tables.
@@ -135,6 +138,20 @@ Every option has a doc comment in [`AssistantConfig`](packages/server/src/assist
   a usage dashboard, a run viewer, thumbs up or down, and a log of questions it couldn't answer.
 - **One place for all AI calls.** Readers turn a message, a photo of a bill or a voice note into a checked form
   draft, using the same models, limits and untrusted-text rules as the chat.
+
+## Security model
+
+| Promise | How |
+|---|---|
+| **It can only do what the user could do.** | Tools go through `ctx.db`, a client acting as the signed-in user, so your row-level rules and roles still apply. Tools a role may not use are never offered. |
+| **Nothing changes without a yes.** | Every change is a card. It applies once, after Confirm, and is refused if the record changed in the meantime. Every change can be undone. |
+| **Outside text is data, not orders.** | Customer notes, pictures and web pages are fenced with a random marker. A card made after reading them is labelled with the source and never applies itself. |
+| **Tenants and people stay apart.** | Every `tv_` table follows your own tenancy with row-level rules. Someone else's thread, card, file or run is a 404. |
+| **Personal details stay out of the model.** | `redact` hides phone numbers, emails, UPI ids and fields you name, from the model and the run log. |
+| **Everything is on the record.** | Every model call, tool call and card decision is logged, with who and when, and can be wiped on request. |
+
+The threats Teovo expects, what stops each one, the gaps still open and the tests behind every promise are in
+[docs/security.md](docs/security.md). To report a problem privately, see [SECURITY.md](SECURITY.md).
 
 ## How a change happens
 

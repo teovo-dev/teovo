@@ -6,6 +6,9 @@ Status numbers are pull requests in this repository. Rows with no status are pla
 right (or, where it says so, in Scoops on its local test shop) (last walk-through: 27 Nov 2026, Gemini 2.5 Flash and flash-lite, desktop and phone width). "Tests only" means automated tests
 cover it but nobody has tried it by hand. A feature counts as done only when this column says Yes.
 
+Security promises, the threats behind them and their tests are in [security.md](security.md); rows starting with
+"Security:" close the gaps listed there.
+
 | Feature | Release | Status | Checked in the app | Proven in | Built on |
 | --- | --- | --- | --- | --- | --- |
 | Tool loop with step cap, retries and timeouts | v1 | Built (#3) | Yes | all five apps | Vercel AI SDK |
@@ -100,6 +103,12 @@ cover it but nobody has tried it by hand. A feature counts as done only when thi
 | Planned model switch inside one run, such as analyst to designer: `roles: { writer: { description, models, instructions?, tools?, takesOver? } }`. The model can call `hand_over({ to, note })`, or the app's own `takesOver` plan switches before a step; the rest of the reply runs on that role's models (with fallback), instructions and tools. The run log records each hand-over; usage is counted per model that answered | v2 | Built (#66) | Yes: Little Oven with DEMO_ROLES=1: "write me a short report on this week…" gathered sales, customers and stock on Flash-Lite, the shop's plan handed over, and Flash wrote the report; usage split by model. Left to itself, Flash-Lite wrote the report without handing over (twice), so `takesOver` is the reliable way | parityai, scobly | kit |
 | Runs started with no user present, such as scheduled or heartbeat runs: `teovo.start({ identity, text, label })` runs a reply in that person's conversations with their tools, limits and spend; the app's message is saved marked as the app's (the model is told, and the panel labels it, with no Edit); cards wait there to be confirmed. Returns the reply's words and cards; with long runs it can return at once (`wait: false`) | v2 | Built (#65) | Yes: Little Oven with Gemini 2.5 Flash: a "Morning check" started by POST /api/shop/morning-check wrote to the owner ("Good morning! Here are the three most important things…") from orders, stock and money due; it showed in her chats labelled, and she carried on to a payment card | scobly, parityai | kit |
 | Long-poll transport for hosts that hold back streams: `<AssistantProvider transport="poll">` sends the message with a plain request (202 with the run's id) and reads the reply with short `GET …/runs/:id/poll` requests that answer as soon as there is more (up to 20 s). Needs long runs; reload, Stop and a reply picked up by another server work the same | v2 | Built (#63) | Yes: Little Oven with Gemini 2.5 Flash at ?transport=poll: a payment card and a stock table arrived through 202 + polls, no stream; a reload mid-reply carried on | scobly | kit |
+| Security: outside text remembered for the whole conversation, so a card in a later reply is still labelled and never applies itself | v2 | Built | Tests only | new | kit |
+| Security: links in replies only to the app's own site and hosts it allows (`links: { hosts }`), with the real host shown, and no outside links after outside text | v2 | Built | Tests only | new | kit |
+| Security: changes sent from other sites' pages refused with 403 before `identify` (`allowedOrigins`; default: the API's own origin) | v2 | Built | Tests only | new | kit |
+| Security: attack suite of recorded injection conversations replayed in CI, pass rate published in docs/security.md | v2 |  |  | new | kit |
+| Security: `untrusted` fields on read tools, and `npx teovo audit` to check an app's setup | v2 |  |  | new | kit |
+| Security: tenant key rotation, and a limit and alert on failed sign-ins | v2 |  |  | new | kit |
 | Fallback rules by plan or country | later |  |  | bricks | kit |
 | Export logged runs as a fine-tuning or eval dataset | later |  |  | bricks | kit |
 | Code execution in a sandbox | later |  |  | bricks, scobly, eepoz | to decide |

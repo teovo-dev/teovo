@@ -34,7 +34,7 @@ describe('Markdown', () => {
   })
 
   it('never inserts HTML and only links to http(s) or mailto, in a new tab', () => {
-    const { container } = render(<Markdown text={'<script>alert(1)</script> <b>x</b> [ok](https://example.com/a) [bad](javascript:alert(1))'} />)
+    const { container } = render(<Markdown text={'<script>alert(1)</script> <b>x</b> [ok](https://example.com/a) [bad](javascript:alert(1))'} links={{ hosts: '*' }} />)
     expect(container.querySelector('script, b')).toBeNull()
     expect(container.textContent).toContain('<script>alert(1)</script>')
     const links = container.querySelectorAll('a')
@@ -43,6 +43,31 @@ describe('Markdown', () => {
     expect(links[0]!.getAttribute('rel')).toBe('noopener noreferrer')
     expect(links[0]!.getAttribute('target')).toBe('_blank')
     expect(container.textContent).toContain('bad (javascript:alert(1))')
+  })
+})
+
+describe('Markdown links', () => {
+  const hrefs = (el: HTMLElement) => Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))
+
+  it("draws links only to this app or to allowed hosts, and shows any other address as text", () => {
+    const text = `[mine](https://${location.host}/orders/1) [docs](https://docs.shop.test/a) [sub](https://help.shop.test/b) [leak](https://evil.test/?phone=98765) [lookalike](https://evilshop.test/x)`
+    const { container } = render(<Markdown text={text} links={{ hosts: ['docs.shop.test', '*.shop.test'] }} />)
+    expect(hrefs(container)).toEqual([`https://${location.host}/orders/1`, 'https://docs.shop.test/a', 'https://help.shop.test/b'])
+    expect(container.textContent).toContain('leak (https://evil.test/?phone=98765)')
+    expect(container.textContent).toContain('lookalike (https://evilshop.test/x)')
+  })
+
+  it('links nowhere else by default, and shows the real host beside an allowed link', () => {
+    const none = render(<Markdown text="[pay here](https://pay.test/x)" />).container
+    expect(hrefs(none)).toEqual([])
+    const shown = render(<Markdown text="[your receipt](https://pay.test/x)" links={{ hosts: ['pay.test'] }} />).container
+    expect(shown.textContent).toBe('your receipt (pay.test)')
+  })
+
+  it('in a reply that read outside text, links only to this app (no mailto either)', () => {
+    const text = `[mine](https://${location.host}/a) [docs](https://docs.shop.test/a) [mail](mailto:x@evil.test?body=secret)`
+    const { container } = render(<Markdown text={text} links={{ hosts: '*', outside: true }} />)
+    expect(hrefs(container)).toEqual([`https://${location.host}/a`])
   })
 })
 
