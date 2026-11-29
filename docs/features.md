@@ -106,7 +106,8 @@ Security promises, the threats behind them and their tests are in [security.md](
 | Security: outside text remembered for the whole conversation, so a card in a later reply is still labelled and never applies itself | v2 | Built | Tests only | new | kit |
 | Security: links in replies only to the app's own site and hosts it allows (`links: { hosts }`), with the real host shown, and no outside links after outside text | v2 | Built | Tests only | new | kit |
 | Security: changes sent from other sites' pages refused with 403 before `identify` (`allowedOrigins`; default: the API's own origin) | v2 | Built | Tests only | new | kit |
-| Security: attack suite against a hijacked model in CI (17 attacks, all held), results in docs/security.md | v2 | Built | Tests (it is a test suite) | new | kit |
+| Security: attack suite against a hijacked model in CI (24 attacks, all held), results in docs/security.md | v2 | Built | Tests (it is a test suite) | new | kit |
+| Security: the attacks against real models (`npm run test:attacks:real`, weekly workflow once a key secret is set); measures held and went along | v2 | Built, not run yet (no key) | Dry run in CI | new | kit |
 | Security: `untrusted` fields on read tools and `queryTool` columns, and `teovo.audit()` / `npx teovo audit` to check an app's setup | v2 | Built | Tests only | new | kit |
 | Security: tenant key rotation (`secret: [new, old]`), and a limit and alert on failed sign-ins (`signIns`) | v2 | Built | Tests only | new | kit |
 | Security: the browser panel hardened (audit UI-1 to UI-8): `isAppPath` on every link and button handed to `onAction`; no browser tools for a screen the user left out; `userKey` and `forgetAssistant()` for shared devices; mailto only to allowed domains, without its query; own-site links by origin; the screen and history search sent as POST bodies; a tick list must show its key | v2 | Built | Tests only | new | kit |

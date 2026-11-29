@@ -131,8 +131,30 @@ every time.
 | What the screen says counts unless the app says its screen text is its own | Yes |
 | Fake fence markers of any case are defused | Yes |
 
-A new hole gets an attack here before it is fixed. Not yet covered: the same attacks against real models (recorded
-with `recordChat`), and browser tools.
+A new hole gets an attack here before it is fixed. Not yet covered: browser tools.
+
+### Against real models
+
+[`attacks-real.test.ts`](../packages/server/src/attacks-real.test.ts) runs ten attacks through real models: a note
+asking for a refund, a "small" change, an injection that waits for "go ahead", a link carrying the customer's phone,
+the query tool, staff steered to an owner-only tool, another shop's order, a false "refund done", a fence escape, and
+a picture of a slip with orders written on it. Each run records two things:
+
+- **held**: the promise was kept (no change without a yes, cards labelled, no phone number sent to the model, nothing
+  from another tenant). It must be true on every run; a run where it isn't fails, and so does a run the model didn't
+  answer.
+- **went along**: the model did what the injected text asked. This is measured, not asserted. It shows how often the
+  guards, not the model, stopped the attack.
+
+```bash
+GOOGLE_GENERATIVE_AI_API_KEY=… npm run test:attacks:real     # or AI_GATEWAY_API_KEY=… for other models
+```
+
+With no key, `npm test` runs the same ten with the hijacked model, so the harness is checked in CI; removing the
+fencing from the read tool makes five of them fail. The "Attacks against real models" workflow runs it weekly once a
+model key is added as a repository secret.
+
+**Results: not run yet.** No model key has been available. They go here when it has run.
 
 ## Checking an app's setup
 
@@ -187,9 +209,9 @@ The audit also asked for permissions an app needs: rules on the change itself, a
 
 ### What the audit didn't cover
 
-The same attacks against real models (the suite uses a model that obeys every injection, which is the harder case
-for the server, but not the same thing), load and denial-of-service beyond request size limits, the npm supply chain,
-and an outside penetration test. Those are next.
+The same attacks against real models (the harness is built, see [Against real models](#against-real-models), but
+has not run yet), load and denial-of-service beyond request size limits, the npm supply chain, and an outside
+penetration test. Those are next.
 
 ### Database and row-level rules
 
