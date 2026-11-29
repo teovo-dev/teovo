@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AssistantHeader, AssistantPanel, AssistantProvider, AssistantSheet, complete, ThreadList, UsageDashboard, useAssistant, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
+import { AssistantHeader, AssistantPanel, AssistantProvider, AssistantSheet, complete, ModelKeySettings, ThreadList, UsageDashboard, useAssistant, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
 const streamOf = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
@@ -582,6 +582,21 @@ describe('AssistantPanel', () => {
     expect(screen.getByRole('img', { name: /Replies per day/ })).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Last 30 days' }))
     await waitFor(() => expect(seen.some((u) => u.endsWith('/dashboard?days=30'))).toBe(true))
+  })
+
+  it('the model key screen saves a key, shows only its last 4 characters, and removes it', async () => {
+    const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
+    const own = () => new MockLanguageModelV4({ doGenerate: async () => ({ content: [{ type: 'text', text: 'OK' }], finishReason: { unified: 'stop', raw: undefined }, usage, warnings: [] }) as never })
+    const s = server([], true, {}, { tenantKeys: { secret: 'x'.repeat(40), providers: { google: { label: 'Google Gemini', models: () => [own()] } } } })
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><ModelKeySettings /></AssistantProvider>)
+    await screen.findByText('No key of your own: the assistant runs on the app’s.')
+    await userEvent.type(screen.getByLabelText('Key'), 'AIza-team-key-4321')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await screen.findByText('••••4321')
+    expect(document.body.textContent).not.toContain('AIza')
+    expect((screen.getByLabelText('Key') as HTMLInputElement).value).toBe('')
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    await screen.findByText('No key of your own: the assistant runs on the app’s.')
   })
 
   it('refuses a chart whose values are not numbers, so the model shows it another way', async () => {

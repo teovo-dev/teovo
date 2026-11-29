@@ -144,6 +144,15 @@ export function supabaseStorage(db: SupabaseLike): Storage {
         ...(row.models_off ? { modelsOff: row.models_off } : {}),
       }
     },
+    async tenantKey(tenantId) {
+      const rows = await ok(db.from('tv_tenant_settings').select('model_key').eq('tenant_id', tenantId).limit(1))
+      return rows[0]?.model_key ?? null
+    },
+    async setTenantKey(tenantId, sealed) {
+      // Update first, so a tenant's other settings stay as they are; insert only when it has no row yet.
+      const rows = await ok(db.from('tv_tenant_settings').update({ model_key: sealed }).eq('tenant_id', tenantId).select('tenant_id'))
+      if (!rows.length && sealed) await ok(db.from('tv_tenant_settings').insert({ tenant_id: tenantId, model_key: sealed }))
+    },
     async saveTenantSettings(tenantId, s) {
       await ok(db.from('tv_tenant_settings').upsert({
         tenant_id: tenantId, enabled: s.enabled, instructions: s.instructions ?? null, glossary: s.glossary ?? null, tools_off: s.toolsOff ?? null, formats: s.formats ?? null,

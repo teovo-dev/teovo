@@ -83,6 +83,10 @@ export interface Storage {
   /** A tenant's own settings, or null when it never saved any. */
   tenantSettings(tenantId: string): Promise<TenantSettings | null>
   saveTenantSettings(tenantId: string, settings: TenantSettings): Promise<void>
+  /** A tenant's own model key, encrypted (createAssistant tenantKeys); null when it has none. Optional. */
+  tenantKey?(tenantId: string): Promise<string | null>
+  /** Store (or with null, remove) a tenant's encrypted model key. Leaves its other settings as they are. */
+  setTenantKey?(tenantId: string, sealed: string | null): Promise<void>
 
   // Run log and usage ledger.
   startRun(run: RunRecord): Promise<void>
@@ -226,6 +230,7 @@ export function memoryStorage() {
   const usageRows: (UsageRow & { at: Date })[] = []
   const budgetRows: (Budget & { tenantId: string })[] = []
   const settings = new Map<string, TenantSettings>()
+  const tenantKeys = new Map<string, string>()
   const cardEvents: CardEvent[] = []
   const misses: Miss[] = []
   const events = new Map<string, RunEvents[]>()   // `${runId}:${attempt}`
@@ -283,6 +288,8 @@ export function memoryStorage() {
     },
     async tenantSettings(tenantId) { const s = settings.get(tenantId); return s ? structuredClone(s) : null },
     async saveTenantSettings(tenantId, s) { settings.set(tenantId, structuredClone(s)) },
+    async tenantKey(tenantId) { return tenantKeys.get(tenantId) ?? null },
+    async setTenantKey(tenantId, sealed) { if (sealed) tenantKeys.set(tenantId, sealed); else tenantKeys.delete(tenantId) },
     async getThread(tenantId, userId, id) {
       const t = threads.get(id)
       return t && t.tenantId === tenantId && t.userId === userId && !t.archived ? strip(t) : null

@@ -13,6 +13,7 @@ import { makeUntrusted, UNTRUSTED_RULE } from './untrusted.js'
 import { makeRedactor, type RedactOptions } from './redact.js'
 import { alertWatch, type AlertRules } from './alerts.js'
 import { dashboard } from './dashboard.js'
+import { checkKey, keyInfo, openKey, sealKey, type TenantKeys } from './keys.js'
 import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
@@ -171,6 +172,12 @@ export interface AssistantConfig<DB = unknown> {
    * server over the last 15 minutes. Default: off.
    */
   alerts?: AlertRules
+  /**
+   * Let a tenant bring its own model key (an admin pastes it in settings: PUT …/settings/model-key). Its replies,
+   * readers and voice then run on that key's models, billed to the tenant, and the app's `spend` hold is skipped.
+   * Keys are encrypted with `secret`; the browser only ever sees the last 4 characters. Default: off.
+   */
+  tenantKeys?: TenantKeys
   on?: {
     error?: (error: unknown, ctx: { identity: Identity; threadId: string }) => void
     modelSwitch?: (from: string, error: unknown) => void
@@ -266,6 +273,8 @@ interface ReplyCtx<DB> {
   models: readonly LanguageModelV4[]; settings: TenantSettings; db: DB; attempt: number; signal: AbortSignal
   /** What is set aside for this reply (spend). */
   held: number
+  /** The tenant's own key answers this reply: the app's spend rules are skipped. */
+  ownKey?: boolean
   /** The conversation's older messages: the summary the model gets, and those not summarized yet (summary). */
   older?: { text?: string; pending: UIMessage[] }
   end: (e: { status: 'done' | 'failed' | 'stopped'; model?: string; error?: string }) => Promise<void>
@@ -503,6 +512,24 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   const redact = makeRedactor(config.redact)
+  if (config.tenantKeys) {
+    if (config.tenantKeys.secret.length < 32) throw new Error('createAssistant: tenantKeys.secret must be at least 32 characters')
+    if (!config.storage.tenantKey || !config.storage.setTenantKey) throw new Error('createAssistant: tenantKeys needs a storage that keeps keys (memoryStorage, postgresStorage or supabaseStorage)')
+  }
+  // A tenant's own models, from its stored key; read at most every 30 s per tenant.
+  const keyCache = new Map<string, { at: number; models: LanguageModelV4[] | null }>()
+  async function ownModels(tenantId: string): Promise<LanguageModelV4[] | null> {
+    const keys = config.tenantKeys
+    if (!keys) return null
+    const hit = keyCache.get(tenantId)
+    if (hit && Date.now() - hit.at < 30_000) return hit.models
+    const sealed = await config.storage.tenantKey!(tenantId)
+    const k = sealed ? await openKey(keys.secret, tenantId, sealed) : null
+    const provider = k ? keys.providers[k.provider] : undefined
+    const models = k && provider ? provider.models(k.apiKey) : null
+    keyCache.set(tenantId, { at: Date.now(), models: models?.length ? models : null })
+    return models?.length ? models : null
+  }
   const watch = config.alerts ? alertWatch(config.alerts, config.name ?? 'Teovo', Date.now, (e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' })) : undefined
 
   async function chat(req: Request, ctx?: WaitUntil): Promise<Response> {
@@ -593,7 +620,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const text = message.parts.filter((x) => x.type === 'text').map((x) => (x as { text: string }).text).join(' ')
     const routed = config.route ? await Promise.resolve().then(() => config.route!({ identity, page, text, history: earlier.length })).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return undefined }) : undefined
     const offModels = new Set(switches?.modelsOff ?? [])
-    const models = (routed?.length ? routed : config.models).filter((m) => !offModels.has(m.modelId))
+    // The tenant's own key wins over the app's models (and its routing): the tenant pays for these replies.
+    const own = await ownModels(identity.tenantId)
+    const models = (own ?? (routed?.length ? routed : config.models)).filter((m) => !offModels.has(m.modelId))
     if (!models.length) return no(503, { error: 'The assistant is paused for everyone at the moment. Try again later.' })
     const first = models[0]!
     await storage.startRun({ id: runId, threadId: thread.id, tenantId: identity.tenantId, userId: identity.userId, model: first.modelId, promptVersion: config.promptVersion, ...(queue ? { status: 'queued' as const } : {}), question: (text.replace(/\s+/g, ' ').trim() || (message.parts.some((x) => x.type === 'file') ? 'Picture' : '')).slice(0, 300) })
@@ -612,7 +641,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // The price set aside before anything is saved or paid for, so a refusal leaves nothing behind.
     const db = await p.db()
     let held = 0
-    if (config.spend) {
+    if (config.spend && !own) {
       held = await holdFor(identity, text, db)
       const ok = await reserveFor({ identity, runId, threadId: thread.id, amount: held, first: true })
       if (ok !== true) {
@@ -631,7 +660,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     await storage.saveMessages(thread.id, [saved])
 
     await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first.provider, model: first.modelId, unit: 'messages', amount: 1 }])
-    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan } }
+    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(own ? { ownKey: true } : {}) } }
   }
 
   /** One reply, as the panel's stream: from the screen and instructions to the checked, saved answer. */
@@ -644,7 +673,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // Step numbers go on across tries, so a resumed run's steps follow the ones before.
     let seq = (rc.attempt - 1) * 1000
     // Spend: what this reply has used and what is set aside for it; `outOf` ends it after the step that ran out.
-    const spend = config.spend
+    const spend = rc.ownKey ? undefined : config.spend
     let held = rc.held
     const used: Totals = { messages: 1 }
     let outOf: string | undefined
@@ -1224,12 +1253,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const off = new Set(switches?.modelsOff ?? [])
     const text = message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' ')
     const routed = config.route ? await Promise.resolve().then(() => config.route!({ identity, page, text, history: earlier.length })).catch(() => undefined) : undefined
-    const known = [...(routed ?? []), ...config.models]
+    const own = await ownModels(identity.tenantId)
+    const known = [...(own ?? []), ...(routed ?? []), ...config.models]
     let models = ids.map((id) => known.find((m) => m.modelId === id)).filter((m): m is LanguageModelV4 => Boolean(m) && !off.has(m!.modelId))
-    if (!models.length) models = config.models.filter((m) => !off.has(m.modelId))
+    if (!models.length) models = (own ?? config.models).filter((m) => !off.has(m.modelId))
     if (!models.length) return { error: 'Every model is switched off' }
     const db = await config.runs.asUser(identity)
-    return { identity, thread, runId: claim.id, message, saved: list[at]!, history, page, models, settings, db, older: plan, held: config.spend ? await holdFor(identity, text, db) : 0 }
+    return { identity, thread, runId: claim.id, message, saved: list[at]!, history, page, models, settings, db, older: plan, held: config.spend && !own ? await holdFor(identity, text, db) : 0, ...(own ? { ownKey: true } : {}) }
   }
 
   /**
@@ -1653,6 +1683,45 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   const isAdmin = (i: Identity) => (config.settingsRoles ?? ['owner', 'admin']).includes(i.role)
 
+  /**
+   * GET/PUT/DELETE …/settings/model-key: the tenant's own model key (admins). GET answers which provider and the last 4
+   * characters, never the key; PUT { provider, apiKey } checks it with a tiny call and stores it encrypted.
+   */
+  async function modelKeyRoute(req: Request): Promise<Response> {
+    const identity = await config.identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!isAdmin(identity)) return json(403, { error: 'Only an admin can change the model key.' })
+    const keys = config.tenantKeys
+    if (!keys) return json(404, { error: 'This app doesn’t take a team’s own model key.' })
+    const providers = Object.entries(keys.providers).map(([id, p]) => ({ id, label: p.label ?? id }))
+    const { tenantId } = identity
+    if (req.method === 'DELETE') {
+      await config.storage.setTenantKey!(tenantId, null)
+      keyCache.delete(tenantId)
+      return json(200, { key: null, providers })
+    }
+    if (req.method === 'PUT') {
+      let body: { provider?: unknown; apiKey?: unknown }
+      try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+      const provider = typeof body.provider === 'string' && Object.hasOwn(keys.providers, body.provider) ? body.provider : undefined
+      const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : ''
+      if (!provider) return json(400, { error: `Choose a provider: ${providers.map((p) => p.label).join(', ')}.` })
+      if (apiKey.length < 8 || apiKey.length > 500 || /\s/.test(apiKey)) return json(400, { error: 'That doesn’t look like a key. Paste it whole, without spaces.' })
+      const models = keys.providers[provider]!.models(apiKey)
+      if (!models.length) return json(400, { error: 'This provider has no models set up in the app.' })
+      if (keys.check !== false) {
+        try { await checkKey(models) } catch (e) { return json(422, { error: e instanceof Error ? e.message : String(e) }) }
+      }
+      const k = { provider, apiKey, setAt: new Date().toISOString() }
+      await config.storage.setTenantKey!(tenantId, await sealKey(keys.secret, tenantId, k))
+      keyCache.delete(tenantId)
+      return json(200, { key: keyInfo(keys, k), providers })
+    }
+    const sealed = await config.storage.tenantKey!(tenantId)
+    const k = sealed ? await openKey(keys.secret, tenantId, sealed) : null
+    return json(200, { key: k ? keyInfo(keys, k) : null, providers, ...(sealed && !k ? { problem: 'The stored key can’t be read any more (the app’s secret changed). Paste it again.' } : {}) })
+  }
+
   /** GET …/dashboard?days=30 (1–90): usage, top questions, misses, ratings and cards for the tenant. Admins only. */
   async function dashboardRoute(req: Request): Promise<Response> {
     const identity = await config.identify(req)
@@ -1691,7 +1760,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const hit = await checkLimits(config.storage, identity, config.limits, 120_000)
     if (hit) { config.on?.limit?.(hit, identity); throw new ReaderError(429, limitMessage(hit)) }
     const off = new Set(switches?.modelsOff ?? [])
-    const models = config.models.filter((m) => !off.has(m.modelId))
+    const models = ((await ownModels(identity.tenantId)) ?? config.models).filter((m) => !off.has(m.modelId))
     if (!models.length) throw new ReaderError(503, 'The assistant is paused for everyone at the moment. Try again later.')
     return { models }
   }
@@ -2008,6 +2077,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if (req.method === 'GET' && path.endsWith('/suggestions')) return suggestions(req)
         const fm = /\/files\/([0-9a-f-]{36})$/i.exec(path)
         if (req.method === 'GET' && fm) return file(req, fm[1]!.toLowerCase())
+        if (['GET', 'PUT', 'DELETE'].includes(req.method) && path.endsWith('/settings/model-key')) return modelKeyRoute(req)
         if ((req.method === 'GET' || req.method === 'PUT') && path.endsWith('/settings')) return tenantSettings(req)
         if (req.method === 'GET' && path.endsWith('/threads')) return threads(req)
         const t = /\/threads\/([0-9a-f-]{36})(\/archive)?$/i.exec(path)

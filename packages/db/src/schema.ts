@@ -357,6 +357,12 @@ do $$ begin
 end $$;`,
 }
 
+/** A tenant's own model key, encrypted by the server before it is stored (createAssistant tenantKeys). */
+const tenantModelKey: Migration = {
+  id: '0018_tenant_model_key',
+  sql: `alter table tv_tenant_settings add column if not exists model_key text;`,
+}
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -380,7 +386,7 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   list.push(longRuns)
   if (options.rls === 'server-only') list.push({ ...serverOnlyMigration(['tv_run_events']), id: '0115_server_only_run_events' })
   else if (options.rls) list.push({ ...rlsMigration(['tv_run_events'], options.rls), id: '0115_rls_run_events' })
-  list.push(threadSummary, threadSearch)
+  list.push(threadSummary, threadSearch, tenantModelKey)
   return list
 }
 

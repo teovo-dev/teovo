@@ -76,6 +76,13 @@ const teovo = createAssistant({
   // here; set ALERT_WEBHOOK to a Slack or Google Chat webhook to post it there.
   // Each conversation is named after its first reply ("Unpaid orders this week"), for History and its search.
   titles: true,
+  // A business may bring its own Gemini key (Assistant admin → Your own model key): its replies run on it and are
+  // billed to it. Keys are stored encrypted with TEOVO_KEY_SECRET. For the demo the team's models are Flash-Lite, so
+  // the run viewer shows which key answered.
+  tenantKeys: {
+    secret: process.env.TEOVO_KEY_SECRET ?? 'little-oven-demo-only-secret-change-me-0123456789',
+    providers: { google: { label: 'Google Gemini', models: (apiKey) => [createGoogleGenerativeAI({ apiKey })('gemini-2.5-flash-lite')] } },
+  },
   alerts: {
     send: process.env.ALERT_WEBHOOK ? postAlert(process.env.ALERT_WEBHOOK) : (a) => console.log(`[alert] ${a.text}`),
     ...(process.env.DEMO_MAIN_DOWN ? { minReplies: 2 } : {}),
