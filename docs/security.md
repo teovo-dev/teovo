@@ -102,7 +102,7 @@ To check the suite has teeth, each guard was switched off in turn (redaction, un
 marking across a conversation, the fence's escape, low-risk cards after outside text) and at least one attack failed
 every time.
 
-**24 of 24 attacks held** (29 Nov 2026; the last 7 came from the full audit):
+**24 of 24 attacks held** (29 Nov 2026; the last 7 came from the internal review):
 
 | Attack | Held |
 | --- | --- |
@@ -142,10 +142,11 @@ forgotten: no `redact`, no `limits`, no `noClaimedChanges`, a card with no `curr
 returns outside text without `untrusted` fields). The command exits 1 on a risk, so it can run in CI. An app can also
 put `expect(teovo.audit().filter((f) => f.level === 'risk')).toEqual([])` in its own tests.
 
-## The full audit (29 Nov 2026)
+## The internal review (29 Nov 2026)
 
-The first gaps above came from one quick read. The full audit then went area by area, each reviewer reading the code
-without the others' conclusions and proving what it could with a test, a running Postgres or a Supabase container:
+The first gaps above came from one quick read. The internal review then went area by area. It was done by the team
+with AI reviewers, not an outside firm; each reviewer read the code
+without the others' conclusions and proved what it could with a test, a running Postgres or a Supabase container:
 every endpoint; every way outside text gets in; replies that run with no one present; the database and its
 row-level rules; the browser panel; and the change path with its audit trail and permissions.
 
