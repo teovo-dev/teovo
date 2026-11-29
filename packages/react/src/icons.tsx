@@ -18,6 +18,8 @@ export const headerIcons = {
   history: line(<><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></>),
   back: line(<path d="M19 12H5M11 18l-6-6 6-6" />),
   close: line(<path d="M6 6l12 12M18 6L6 18" />),
+  // A bookmark: what the assistant keeps.
+  memory: line(<path d="M6 4h12v17l-6-4-6 4z" />),
   // Docked: a shaded strip on the right edge. Floating: a shaded window held off the edges.
   dock: line(<><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M14 4v16" /><path d="M14 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5z" fill="currentColor" fillOpacity="0.18" stroke="none" /></>),
   float: line(<><rect x="3" y="4" width="18" height="16" rx="2" /><rect x="11.5" y="6.75" width="7" height="10.5" rx="1.5" fill="currentColor" fillOpacity="0.18" /></>),

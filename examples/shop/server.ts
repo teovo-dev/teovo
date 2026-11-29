@@ -165,6 +165,8 @@ const teovo = createAssistant({
   // For trying the stalled-reply timeout by hand: DEMO_FIRST_CHUNK_MS=300 npm run server. Default: Teovo's (30 s).
   ...(process.env.DEMO_FIRST_CHUNK_MS ? { timeouts: { firstChunkMs: Number(process.env.DEMO_FIRST_CHUNK_MS) } } : {}),
   attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES] },
+  // Long-term memory: personal and bakery-wide; lessons it notices (a correction, a thumbs-down note) start as suggestions.
+  memory: true,
   // Pictures go to tv_files, not into the conversation; kept 30 days (call teovo.removeOldFiles() daily).
   files: { store: postgresFiles(query), keepDays: 30 },
   redact: { fields: ['phone'], patterns: ['phone', 'email', 'upi'] },

@@ -6,7 +6,7 @@ import { fallbackModel } from './fallback.js'
 import { approveCard, CardError, cardForModel, changeLevel, decide, publicCard, type CardApplier, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
-import type { ClaimedRun, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
+import type { ClaimedRun, Memory, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
 import { fenceFields, toolsFor, type Action, type Identity, type RecordLink, type Proposal, type TeovoTool, type ToolContext } from './tools.js'
 import { makeUntrusted, untrustedIn, UNTRUSTED_RULE } from './untrusted.js'
 import { auditConfig, type AuditFinding } from './audit.js'
@@ -21,6 +21,7 @@ import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
 import { documentForModel, IMAGE_TYPES, readDocuments, type DocumentPart } from './documents.js'
+import { alreadyKnown, LEARN_PROMPT, LOOKS_LIKE_A_LESSON, MEMORY_TOOLS, memoriesForReply, memoryOptions, memoryParts, memoryText, parseLessons, suggestionsWaiting, type MemoryConfig } from './memory.js'
 import { checkFormats, DEFAULT_FORMATS, formatsText, todayText, type Formats } from './formats.js'
 import { DEFAULT_SETTINGS, noticeId, SettingsError, settingsText, validateSettings, type TenantSettings } from './settings.js'
 import { findScreen, readPage, screenPath, screensText, screenText, tidy, type Nudge, type Nudged, type Page, type ScreenFn, type ScreenInfo, type Suggestions, type SuggestionsFn } from './screens.js'
@@ -177,6 +178,15 @@ export interface AssistantConfig<DB = unknown> {
    * attachments: the message keeps only a reference, served to its owner by GET …/files/:id.
    */
   files?: FileRules
+  /**
+   * Long-term memory: what the assistant remembers for a person, or for everyone in the tenant, from one conversation
+   * to the next. Adds the remember and forget tools (each makes a card: saved at once with Undo, but Confirm after
+   * outside text), gives each reply the memories most relevant to it, and offers lessons it notices (a correction, a
+   * thumbs-down note, an undone change) as suggestions their person keeps or drops. People see and edit theirs under
+   * What I remember; admins edit business ones. Needs a storage that keeps memories (migration 0034). A tenant turns it
+   * off with `privacy.memory: false`. Default off.
+   */
+  memory?: boolean | MemoryConfig
   /** The clock, for tests. */
   now?: () => Date
   /** Views the model can show inside a reply (tables, forms, choices, records). Start from builtinViews. */
@@ -444,7 +454,7 @@ function decoded(s: string): string | null {
 }
 
 /** The admin powers `powers` can give to different roles. */
-export type AdminPower = 'settings' | 'modelKey' | 'runs' | 'audit' | 'dashboard' | 'wipe'
+export type AdminPower = 'settings' | 'modelKey' | 'runs' | 'audit' | 'dashboard' | 'wipe' | 'memory'
 
 export class IdentifyError extends Error {
   constructor(readonly status: number, message: string) { super(message); this.name = 'IdentifyError' }
@@ -645,6 +655,17 @@ interface ChatBody {
 
 export function createAssistant<DB>(config: AssistantConfig<DB>) {
   if (!config.models.length) throw new Error('createAssistant: at least one model is required')
+  // Memory: its tools and cards join the app's, so every rule for cards holds for memories too.
+  const memOpts = memoryOptions(config.memory)
+  if (memOpts) {
+    const st = config.storage
+    if (!st.listMemories || !st.listBusinessMemories || !st.saveMemory || !st.updateMemory || !st.deleteMemory) throw new Error('createAssistant: memory needs a storage that keeps memories (memoryStorage, postgresStorage or supabaseStorage, migration 0034)')
+    const clash = MEMORY_TOOLS.find((n) => config.tools.some((t) => t.name === n))
+    if (clash) throw new Error(`createAssistant: a tool named ${clash} clashes with memory; rename it or leave memory off`)
+    const parts = memoryParts(st, memOpts, makeRedactor(config.redact))
+    config = { ...config, tools: [...config.tools, ...parts.tools], cards: { ...config.cards, ...parts.cards } }
+  }
+  const memoryOn = (settings: TenantSettings) => Boolean(memOpts) && settings.privacy?.memory !== false
   if (config.screens?.length && config.tools.some((t) => t.name === 'open_screen')) throw new Error('createAssistant: a tool named open_screen clashes with the screens map; drop one')
   const formatProblem = checkFormats(config.formats ?? {})
   if (formatProblem) throw new Error(`createAssistant: ${formatProblem}`)
@@ -960,7 +981,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
-    const system = `${shared}${tenantPart}${olderText}${todayText(formats, config.now?.() ?? new Date())}${screenText(page, shownSummary, fence)}`
+    // What this person and the business asked it to remember: the most relevant to this question.
+    const remembered = memoryOn(settings)
+      ? memoriesForReply(await storage.listMemories!(identity.tenantId, identity.userId).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return [] }), text, memOpts!,
+        { formats: (iso) => new Intl.DateTimeFormat(formats.locale, { timeZone: formats.timeZone, day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(iso)) })
+      : null
+    if (remembered?.ids.length) await storage.usedMemories?.(identity.tenantId, remembered.ids).catch(() => {})
+    const system = `${shared}${tenantPart}${remembered?.text ?? ''}${olderText}${todayText(formats, config.now?.() ?? new Date())}${screenText(page, shownSummary, fence)}`
 
     /** Fold the messages that fell out of view into the thread's summary, for the next message (summary). */
     /** A browser tool: ask the panel (a transient part), and wait for its answer (POST …/runs/:runId/browser/:callId). */
@@ -1032,7 +1059,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         let outsideSent = seen.size > 0
         const markOutside = () => { if (seen.size && !outsideSent) { outsideSent = true; writer.write({ type: 'message-metadata', messageMetadata: { outside: true } } as never) } }
         const tools: ToolSet = {}
-        const off = new Set(settings.toolsOff ?? [])
+        const off = new Set([...(settings.toolsOff ?? []), ...(memoryOn(settings) ? [] : MEMORY_TOOLS)])
         for (const t of toolsFor(config.tools, identity).filter((x) => !off.has(x.name) && (!x.browser || rc.browserTools?.includes(x.name)))) {
           tools[t.name] = tool({
             description: t.description,
@@ -1468,6 +1495,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           // The first reply of a conversation: name it.
           if (config.titles && !signal.aborted && (await storage.listMessages(thread.id)).filter((m) => m.role === 'user').length === 1) {
             await nameThread(reply).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
+          }
+          // A correction or a lasting rule in the question: notice a lesson worth remembering, as a suggestion.
+          if (!signal.aborted && LOOKS_LIKE_A_LESSON.test(text) && memoryOn(settings)) {
+            await learn(identity, thread.id, 'The person may have corrected the assistant or given it a lasting rule.').catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
           }
         }
       },
@@ -2022,6 +2053,79 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   /** Thumbs up or down on one reply: POST …/runs/:runId/rating { value: 'up' | 'down' | null, note? }. */
+  /**
+   * Notice up to two lessons at the end of a conversation and keep them as suggestions for this person (never active:
+   * they keep or drop each one). `why` says what prompted it: a correction, a thumbs-down note, an undone change.
+   */
+  async function learn(identity: Identity, threadId: string, why: string): Promise<void> {
+    const opts = memOpts!
+    if (opts.learn === false) return
+    const st = config.storage
+    const known = await st.listMemories!(identity.tenantId, identity.userId)
+    if (suggestionsWaiting(known, identity)) return
+    const messages = (await st.listMessages(threadId)).slice(-10)
+    if (!messages.length) return
+    const m = (typeof opts.learn === 'object' ? opts.learn.model : undefined) ?? config.models[0]!
+    const r = await generateText({ model: m, maxRetries: 1, system: LEARN_PROMPT, prompt: `${why}\n\nThe conversation:\n${messages.map(transcript).join('\n')}` })
+    const outside = untrustedIn(messages)
+    for (const l of parseLessons(r.text, redact)) {
+      if (alreadyKnown(l.text, known)) continue
+      await st.saveMemory!({
+        id: crypto.randomUUID(), tenantId: identity.tenantId, userId: identity.userId, business: l.forEveryone && opts.business !== false, text: l.text,
+        status: 'suggested', createdBy: identity.userId, createdRole: identity.role, threadId, ...(outside.length ? { outside } : {}),
+      })
+    }
+    const base = { tenantId: identity.tenantId, userId: identity.userId, provider: m.provider, model: m.modelId }
+    const rows: UsageRow[] = []
+    if (r.usage.inputTokens) rows.push({ ...base, unit: 'input_tokens', amount: r.usage.inputTokens })
+    if (r.usage.outputTokens) rows.push({ ...base, unit: 'output_tokens', amount: r.usage.outputTokens })
+    if (rows.length) { await st.addUsage(rows); config.on?.usage?.(rows) }
+  }
+
+  /**
+   * GET …/memories: this person's memories and suggestions, and the business ones (`canEditBusiness` for admins).
+   * PATCH …/memories/:id { text?, keep? }: change one's words, or keep a suggestion. DELETE …/memories/:id: remove it
+   * (or drop a suggestion). A person edits their own; business ones are edited by admins. Each change is in the audit trail.
+   */
+  async function memoriesRoute(req: Request, id?: string): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    const st = config.storage
+    const settings = (await st.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS
+    if (!memOpts || !memoryOn(settings)) return json(404, { error: 'Memory is off.' })
+    const admin = isAdmin(identity, 'memory')
+    const list = await st.listMemories!(identity.tenantId, identity.userId)
+    const shown = (m: Memory) => ({ id: m.id, text: m.text, business: m.business, status: m.status, createdBy: m.createdBy, ...(m.createdRole ? { createdRole: m.createdRole } : {}),
+      createdAt: m.createdAt, ...(m.outside ? { outside: m.outside } : {}), ...(m.threadId && m.userId === identity.userId ? { threadId: m.threadId } : {}), uses: m.uses ?? 0, ...(m.lastUsedAt ? { lastUsedAt: m.lastUsedAt } : {}) })
+    if (!id) return json(200, { memories: list.map(shown), canEditBusiness: admin, business: memOpts.business !== false })
+    const m = list.find((x) => x.id === id)
+    if (!m) return json(404, { error: 'That memory was not found.' })
+    // Business memories in use are the admins'; a person's own, and suggestions offered to them, are theirs.
+    const mine = m.userId === identity.userId && (!m.business || m.status === 'suggested')
+    if (!mine && !(m.business && admin)) return json(403, { error: 'Only an admin can change what everyone shares. Ask an admin.' })
+    const trail = (action: 'memory.kept' | 'memory.dropped' | 'memory.changed' | 'memory.deleted', summary: string, details: Record<string, unknown>) =>
+      record({ tenantId: identity.tenantId, actor: actorOf(identity), action, target: { type: 'memory', id: m.id }, summary, details: { business: m.business, ...details } }, req)
+    if (req.method === 'DELETE') {
+      await st.deleteMemory!(identity.tenantId, m.id)
+      await trail(m.status === 'suggested' ? 'memory.dropped' : 'memory.deleted', `${m.status === 'suggested' ? 'Dropped a suggestion' : 'Forgot'}: ${m.text}`, { text: m.text, by: m.createdBy })
+      return json(200, { ok: true })
+    }
+    let body: { text?: unknown; keep?: unknown }
+    try { body = (await readJson(req)) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    const text = body.text === undefined ? undefined : memoryText(body.text, redact)
+    if (body.text !== undefined && !text) return json(400, { error: 'Write it in one short sentence (3 to 300 characters).' })
+    const keep = body.keep === true && m.status === 'suggested'
+    if (keep) {
+      const count = m.business ? (await st.listBusinessMemories!(identity.tenantId)).length : list.filter((x) => !x.business && x.status === 'active').length
+      const max = m.business ? memOpts.maxBusiness ?? 200 : memOpts.maxPerPerson ?? 100
+      if (count >= max) return json(409, { error: `${m.business ? 'The business has' : 'You have'} ${max} things remembered already. Remove some first.` })
+    }
+    const saved = await st.updateMemory!(identity.tenantId, m.id, { ...(text ? { text } : {}), ...(keep ? { status: 'active' as const } : {}) })
+    if (!saved) return json(404, { error: 'That memory was not found.' })
+    await trail(keep ? 'memory.kept' : 'memory.changed', `${keep ? 'Kept' : 'Changed'}: ${saved.text}`, { before: m.text, after: saved.text, by: m.createdBy })
+    return json(200, { memory: shown(saved) })
+  }
+
   async function rate(req: Request, runId: string): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -2033,6 +2137,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const ok = await config.storage.rateRun(identity.tenantId, identity.userId, runId, value, note)
     if (!ok) return json(404, { error: 'That reply was not found.' })
     config.on?.rating?.({ runId, value, note }, identity)
+    // A thumbs-down that says what was wrong: a lesson may be in it.
+    if (value === -1 && note && memOpts && config.storage.getRun) {
+      const run = await config.storage.getRun(identity.tenantId, runId).catch(() => null)
+      const settings = (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS
+      if (run?.threadId && memoryOn(settings)) await learn(identity, run.threadId, `The person marked the last answer as wrong and said: "${note}"`).catch((e) => config.on?.error?.(e, { identity, threadId: run.threadId }))
+    }
     return json(200, { ok: true })
   }
 
@@ -2323,6 +2433,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       pictures: p.pictures !== false && Boolean(config.attachments),
       ...(config.attachments && p.pictures !== false ? { attachTypes: [...(config.attachments.types ?? IMAGE_TYPES)] } : {}),
       voice: Boolean(config.voice),
+      ...(memOpts && p.memory !== false ? { memory: true } : {}),
       ...(queue ? { longRuns: true } : {}),
       readers: (config.readers ?? []).filter((r) => !r.roles || r.roles.includes(identity.role)).map((r) => r.name),
       ...(config.name?.trim() ? { name: config.name.trim() } : {}),
@@ -2433,7 +2544,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     }
   }
 
-  async function card(req: Request, id: string, decision: Decision): Promise<Response> {
+  async function card(req: Request, id: string, decision: Decision, ctx?: WaitUntil): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     try {
@@ -2449,6 +2560,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       if (done.status === 'waiting_for_approval') await logEvent(done, null, identity, { req, action: 'card.approval_requested' })
       else await logEvent(done, ({ confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const)[decision], identity, { req })
       config.on?.decision?.(done, decision, identity)
+      // An undone change says something about how this person wants things done (not memory's own cards).
+      if (decision === 'undo' && memOpts && !done.kind.startsWith('teovo_')) {
+        const settings = (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS
+        if (memoryOn(settings)) {
+          const learning = learn(identity, done.threadId, `The person undid a change the assistant made: "${done.title}".`).catch((e) => config.on?.error?.(e, { identity, threadId: done.threadId }))
+          keepAlive(learning, ctx)
+        }
+      }
       return json(200, { card: publicCard(done) })
     } catch (e) {
       if (e instanceof CardError) {
@@ -2642,7 +2761,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if (req.method === 'POST' && ap) return approvalRoute(req, ap[1]!.toLowerCase(), ap[2]!.toLowerCase() as 'approve' | 'reject')
         if (req.method === 'GET' && path.endsWith('/approvals')) return approvalsRoute(req)
         const m = /\/cards\/([0-9a-f-]{36})\/(confirm|skip|undo)$/i.exec(path)
-        if (req.method === 'POST' && m) return card(req, m[1]!.toLowerCase(), m[2]!.toLowerCase() as Decision)
+        if (req.method === 'POST' && m) return card(req, m[1]!.toLowerCase(), m[2]!.toLowerCase() as Decision, ctx)
+        if (req.method === 'GET' && path.endsWith('/memories')) return memoriesRoute(req)
+        const mm = /\/memories\/([0-9a-f-]{36})$/i.exec(path)
+        if ((req.method === 'PATCH' || req.method === 'DELETE') && mm) return memoriesRoute(req, mm[1]!.toLowerCase())
         return json(404, { error: 'Not found.' })
       }
       // identify may refuse with its own status and sentence (IdentifyError), from any route.

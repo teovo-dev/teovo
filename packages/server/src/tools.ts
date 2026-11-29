@@ -63,7 +63,7 @@ export interface ToolContext<DB = unknown> {
    * In a card's apply: how it came to be applied. `outside`: sources of outside text read before the card was made
    * (hold the work for review when any are there); `atOnce`: applied by its level (risk), not by a person's Confirm.
    */
-  change?: { outside: readonly string[]; atOnce: boolean }
+  change?: { outside: readonly string[]; atOnce: boolean; threadId?: string }
   /** Wrap text that came from outside the app (customer notes, screenshots, web pages). See untrusted.ts. */
   untrusted: (text: string, source: string) => string
   /**

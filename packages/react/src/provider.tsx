@@ -105,9 +105,13 @@ interface AssistantState {
   /** Whether the chat is open (AssistantSheet follows this unless the app controls it). */
   open: boolean
   setOpen: (open: boolean) => void
-  /** What the panel shows: the conversation, or the list of earlier ones. */
-  view: 'chat' | 'history'
-  setView: (view: 'chat' | 'history') => void
+  /** What the panel shows: the conversation, the list of earlier ones, or what the assistant remembers. */
+  view: 'chat' | 'history' | 'memory'
+  setView: (view: 'chat' | 'history' | 'memory') => void
+  /** Lessons the assistant noticed, waiting for this person to keep or drop (with memory on). */
+  memoryWaiting: number
+  /** Read the waiting suggestions again (after a change under What I remember). */
+  refreshMemory: () => void
   /** Open the chat and send this, with pictures if given, e.g. from a button on a screen or a shared screenshot. */
   ask: (text?: string, opts?: { files?: (File | Blob)[] }) => Promise<void>
   /** Stop telling the assistant about the screen the user is on, until they move to another one. */
@@ -151,7 +155,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const thread = useRef(startThread)
   const [open, setOpenState] = useState(() => { const v = store.get('session', 'teovo:open'); return v === null ? props.defaultOpen === true : v === '1' })
   const setOpen = useCallback((v: boolean) => { setOpenState(v); store.set('session', 'teovo:open', v ? '1' : '0') }, [])
-  const [view, setView] = useState<'chat' | 'history'>('chat')
+  const [view, setView] = useState<'chat' | 'history' | 'memory'>('chat')
+  const [memoryWaiting, setMemoryWaiting] = useState(0)
   const covering = useRef(false)
   const setCovering = useCallback((v: boolean) => { covering.current = v }, [])
   const [leftOut, setLeftOut] = useState<string | null>(null)
@@ -402,12 +407,23 @@ export function AssistantProvider(props: AssistantProviderProps) {
     request('/allowance').then(async (res) => { if (res.ok) setAllowance(((await res.json()) as { allowance?: AllowanceItem[] }).allowance ?? []) }).catch(() => {})
   }, [request])
   useEffect(() => { refreshAllowance() }, [refreshAllowance])
-  afterReply.current = refreshAllowance
+  // Lessons the assistant noticed (after a correction, a thumbs-down note, an undone change), waiting for this person.
+  const refreshMemory = useCallback(() => {
+    if (!policy.memory) return
+    request('/memories').then(async (res) => {
+      if (!res.ok) return
+      const b = (await res.json()) as { memories: { status: string }[] }
+      setMemoryWaiting(b.memories.filter((m) => m.status === 'suggested').length)
+    }).catch(() => {})
+  }, [request, policy.memory])
+  useEffect(() => { refreshMemory() }, [refreshMemory])
+  afterReply.current = () => { refreshAllowance(); refreshMemory() }
 
   const rate = useCallback(async (runId: string, value: 'up' | 'down' | null, note?: string) => {
     const res = await request(`/runs/${encodeURIComponent(runId)}/rating`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ value, ...(note?.trim() ? { note: note.trim() } : {}) }) })
     if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? 'Could not save that.')
-  }, [request])
+    if (value === 'down' && note?.trim()) refreshMemory()
+  }, [request, refreshMemory])
 
   const decideCard = useCallback(async (card: Card, decision: CardDecision): Promise<Partial<Card>> => {
     const p = latest.current
@@ -482,9 +498,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [request])
 
   const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
-    runAction, open, setOpen, view, setView, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
+    runAction, open, setOpen, view, setView, memoryWaiting, refreshMemory, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
     [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
-      runAction, open, setOpen, view, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
+      runAction, open, setOpen, view, memoryWaiting, refreshMemory, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
 

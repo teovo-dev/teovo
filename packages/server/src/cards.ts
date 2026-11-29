@@ -187,7 +187,7 @@ export async function decide<DB>(opts: {
     }
     // What apply knows about how it came to be applied: any outside text read before the card, and whether a person
     // confirmed it or its level applied it at once.
-    const ctx = { ...(await opts.ctx()), change: { outside: [...(card.untrustedSources ?? [])], atOnce: Boolean(opts.atOnce) } }
+    const ctx = { ...(await opts.ctx()), change: { outside: [...(card.untrustedSources ?? [])], atOnce: Boolean(opts.atOnce), threadId: card.threadId } }
     // A rule on the change itself, and a second person when it says so (or always, for four-eyes changes).
     const verdict = applier.allow ? await applier.allow(card.payload, ctx) : true
     if (verdict !== true && !applier.approval) throw new CardError(403, typeof verdict === 'string' && verdict ? verdict : 'This change isn’t allowed.')

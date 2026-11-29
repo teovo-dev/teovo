@@ -31,7 +31,7 @@ suite('@teovo/db on Postgres', () => {
 
   it('creates core tables only, adds a feature later, and never repeats a migration', async () => {
     const { query, client } = await freshSchema()
-    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
+    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
     expect(await missingTables(query, { proposals: true })).toEqual(['tv_proposals'])
     // A new table: the access migration runs again for it (its id carries a hash of the tables).
     expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
@@ -250,6 +250,33 @@ suite('@teovo/db on Postgres', () => {
     expect((await s.searchThreads!('shop-1', 'u1', 'sales', 10)).map((t) => t.id)).toEqual([a.id, b.id])
     await s.updateThread!('shop-1', 'u1', a.id, { pinned: false })
     expect((await s.listThreads('shop-1', 'u1', 10)).map((t) => t.id)).toEqual([b.id, a.id])
+    client.release()
+  })
+
+  it('keeps memories: a person\'s own, the tenant\'s business ones, suggestions; counts use; wipe takes them', async () => {
+    const { query, client } = await freshSchema()
+    await migrate(query)
+    const s = postgresStorage(query)
+    const base = { tenantId: 'site', business: false, status: 'active' as const, createdBy: 'asha' }
+    const ids = [1, 2, 3, 4].map(() => crypto.randomUUID())
+    await s.saveMemory!({ ...base, id: ids[0]!, userId: 'asha', text: 'Short answers' })
+    await s.saveMemory!({ ...base, id: ids[1]!, userId: 'asha', text: 'We close on Sundays', business: true, createdRole: 'owner', outside: ['customer note'] })
+    await s.saveMemory!({ ...base, id: ids[2]!, userId: 'ravi', text: 'Ravi likes tables', status: 'suggested' })
+    await s.saveMemory!({ ...base, id: ids[3]!, userId: 'zoe', tenantId: 'other', text: 'Other tenant', business: true })
+    expect((await s.listMemories!('site', 'ravi')).map((m) => m.text).sort()).toEqual(['Ravi likes tables', 'We close on Sundays'])
+    expect((await s.listMemories!('site', 'asha')).map((m) => m.text).sort()).toEqual(['Short answers', 'We close on Sundays'])
+    expect(await s.listBusinessMemories!('site')).toEqual([expect.objectContaining({ text: 'We close on Sundays', createdRole: 'owner', outside: ['customer note'], uses: 0 })])
+    expect(await s.updateMemory!('other', ids[2]!, { status: 'active' })).toBeNull()   // another tenant's id
+    expect(await s.updateMemory!('site', ids[2]!, { status: 'active', text: 'Ravi likes short tables' })).toMatchObject({ status: 'active', text: 'Ravi likes short tables' })
+    await s.usedMemories!('site', [ids[1]!, 'not-an-id'])
+    expect((await s.listBusinessMemories!('site'))[0]).toMatchObject({ uses: 1, lastUsedAt: expect.any(String) })
+    expect(await s.deleteMemory!('site', ids[0]!)).toMatchObject({ text: 'Short answers' })
+    expect(await s.deleteMemory!('site', ids[0]!)).toBeNull()
+    await s.wipe('site', 'ravi')
+    expect((await s.listMemories!('site', 'ravi')).map((m) => m.text)).toEqual(['We close on Sundays'])
+    await s.wipe('site')
+    expect(await s.listBusinessMemories!('site')).toEqual([])
+    expect(await s.listBusinessMemories!('other')).toHaveLength(1)
     client.release()
   })
 

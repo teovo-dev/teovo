@@ -562,6 +562,8 @@ end $$;`)
       tv_runs: `${own} and exists (select 1 from tv_threads t where t.id = thread_id and t.tenant_id = tv_runs.tenant_id and t.user_id = tv_runs.user_id)`,
       tv_files: own, tv_card_events: own, tv_misses: own, tv_usage: own,
       tv_usage_daily: `tenant_id = ${tenant}`, tv_budgets: `tenant_id = ${tenant}`, tv_tenant_settings: `tenant_id = ${tenant}`, tv_audit: `tenant_id = ${tenant}`,
+      // A person's own memories, and the tenant's business ones (anyone in it may read and write those).
+      tv_memories: `tenant_id = ${tenant} and (user_id = ${user} or business)`,
     }
     parts.push(tables.filter((t) => rule[t]).map((t) =>
       `create policy ${t}_server on ${t} for all to ${to} using ((${rule[t]}) and ${notApi}) with check ((${rule[t]}) and ${notApi});`).join('\n'))
@@ -612,6 +614,29 @@ const changeLevels: Migration = {
   sql: `alter table tv_tenant_settings add column if not exists change_levels jsonb;`,
 }
 
+/** Memory: what the assistant remembers for a person or a whole tenant, and lessons it suggests. */
+const memories: Migration = {
+  id: '0034_memories',
+  sql: `create table if not exists tv_memories (
+  id            uuid primary key,
+  tenant_id     text not null,
+  user_id       text not null,
+  business      boolean not null default false,
+  text          text not null check (length(text) <= 1000),
+  status        text not null check (status in ('active', 'suggested')),
+  created_by    text not null,
+  created_role  text,
+  outside       jsonb,
+  thread_id     uuid,
+  uses          int not null default 0,
+  last_used_at  timestamptz,
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now()
+);
+create index if not exists tv_memories_person on tv_memories (tenant_id, user_id);
+create index if not exists tv_memories_business on tv_memories (tenant_id) where business;`,
+}
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -639,16 +664,16 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   if (options.features?.proposals) list.push(cardSource)
   list.push(threadPins)
   if (options.features?.files) list.push(filesOutliveThreads)
-  list.push(usageGuard, auditTrail, changeLevels)
+  list.push(usageGuard, auditTrail, changeLevels, memories)
   // Last: who may do what, over every table above (its id changes when the tables or the rules do).
-  const every = [...tables, ...later, 'tv_run_events', 'tv_audit']
+  const every = [...tables, ...later, 'tv_run_events', 'tv_audit', 'tv_memories']
   list.push(accessMigration(every, options.rls))
   return list
 }
 
 /** Tables each feature needs, for the start-up check. */
 export const FEATURE_TABLES: Record<string, string[]> = {
-  core: ['tv_threads', 'tv_messages', 'tv_runs', 'tv_run_steps', 'tv_run_events', 'tv_usage', 'tv_usage_daily', 'tv_budgets', 'tv_tenant_settings', 'tv_card_events', 'tv_misses', 'tv_audit', 'tv_migrations'],
+  core: ['tv_threads', 'tv_messages', 'tv_runs', 'tv_run_steps', 'tv_run_events', 'tv_usage', 'tv_usage_daily', 'tv_budgets', 'tv_tenant_settings', 'tv_card_events', 'tv_misses', 'tv_audit', 'tv_memories', 'tv_migrations'],
   proposals: ['tv_proposals'],
   files: ['tv_files'],
 }

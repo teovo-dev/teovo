@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { MemoryList } from './memory.js'
 import { acceptFor, readFile, useRecorder, useVoice, type PendingFile } from './input.js'
 import { Markdown } from './markdown.js'
 import { SPARKLE } from './icons.js'
@@ -73,7 +74,7 @@ export type CardState = {
 
 /** A ready-made chat panel. Unstyled apart from `tv-` class names; import '@teovo/react/styles.css' for defaults. */
 export function AssistantPanel(props: AssistantPanelProps) {
-  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
+  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, memoryWaiting, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
   const [text, setText] = useState('')
   const busy = chat.status === 'submitted' || chat.status === 'streaming'
   // Unsent words are kept per conversation (in this tab), so switching chats or reloading doesn't lose them.
@@ -219,6 +220,13 @@ export function AssistantPanel(props: AssistantPanelProps) {
     if (picker.current) picker.current.value = ''
   }
 
+  if (view === 'memory') {
+    return (
+      <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="What I remember" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
+        <MemoryList locale={policy.locale} />
+      </section>
+    )
+  }
   if (view === 'history' && props.history !== false) {
     return (
       <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="Earlier chats" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
@@ -283,6 +291,12 @@ export function AssistantPanel(props: AssistantPanelProps) {
             </li>
           ))}
         </ul>
+      ) : null}
+      {memoryWaiting && !busy ? (
+        <div className="tv-memory-nudge" role="status">
+          <span>I noticed {memoryWaiting === 1 ? 'something' : `${memoryWaiting} things`} worth remembering.</span>
+          <button type="button" className="tv-btn" onClick={() => setView('memory')}>Review</button>
+        </div>
       ) : null}
       {fileError || voice.error ? <div className="tv-error" role="alert">{fileError ?? voice.error}</div> : null}
       {policy.notice && !noticeAccepted ? (

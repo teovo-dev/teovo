@@ -1,4 +1,4 @@
-import { periodKey, type CardEvent, type CardPatch, type Miss, type Storage, type StoredCard, type StoredFile, type Thread, type Totals, type Unit } from '@teovo/server'
+import { periodKey, type CardEvent, type CardPatch, type Memory, type Miss, type Storage, type StoredCard, type StoredFile, type Thread, type Totals, type Unit } from '@teovo/server'
 import { auditOf, auditRow, claimed, runState, runSummary, stepRecord } from './postgres.js'
 import type { UIMessage } from 'ai'
 
@@ -373,7 +373,44 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       if (pics.error && !/tv_files|schema cache|does not exist/i.test(pics.error.message)) throw new Error(`Teovo storage: ${pics.error.message}`)
       const gone = await ok(scope(db.from('tv_threads').delete()).select('id'))
       for (const t of ['tv_runs', 'tv_usage', 'tv_card_events', 'tv_misses']) await ok(scope(db.from(t).delete()))
+      // Everything the person wrote or was offered, business memories they wrote included. Missing table: no memory yet.
+      const mem = await scope(db.from('tv_memories').delete())
+      if (mem.error && !/tv_memories|schema cache|does not exist/i.test(mem.error.message)) throw new Error(`Teovo storage: ${mem.error.message}`)
       return { threads: (gone as unknown[]).length, files: pics.error ? 0 : (pics.data as unknown[]).length }
+    },
+    async listMemories(tenantId, userId) {
+      const rows = await ok(db.from('tv_memories').select('*').eq('tenant_id', tenantId).or(`user_id.eq.${JSON.stringify(userId)},and(business.eq.true,status.eq.active)`).order('created_at', { ascending: false }).limit(500))
+      return rows.map(memoryRow)
+    },
+    async listBusinessMemories(tenantId) {
+      const rows = await ok(db.from('tv_memories').select('*').eq('tenant_id', tenantId).eq('business', true).eq('status', 'active').order('created_at', { ascending: false }).limit(500))
+      return rows.map(memoryRow)
+    },
+    async saveMemory(m) {
+      await ok(db.from('tv_memories').upsert({
+        id: m.id, tenant_id: m.tenantId, user_id: m.userId, business: m.business, text: m.text, status: m.status, created_by: m.createdBy,
+        created_role: m.createdRole ?? null, outside: m.outside ?? null, thread_id: m.threadId ?? null, ...(m.createdAt ? { created_at: m.createdAt } : {}), updated_at: new Date().toISOString(),
+      }, { onConflict: 'id' }))
+    },
+    async updateMemory(tenantId, id, patch) {
+      if (!UUID.test(id)) return null
+      const set: Record<string, unknown> = { updated_at: new Date().toISOString() }
+      if (patch.text !== undefined) set.text = patch.text
+      if (patch.status) set.status = patch.status
+      const rows = await ok(db.from('tv_memories').update(set).eq('tenant_id', tenantId).eq('id', id).select('*'))
+      return rows[0] ? memoryRow(rows[0]) : null
+    },
+    async deleteMemory(tenantId, id) {
+      if (!UUID.test(id)) return null
+      const rows = await ok(db.from('tv_memories').delete().eq('tenant_id', tenantId).eq('id', id).select('*'))
+      return rows[0] ? memoryRow(rows[0]) : null
+    },
+    async usedMemories(tenantId, ids) {
+      // Counted one by one (PostgREST can't add to a column): a few per reply at most.
+      for (const id of ids.filter((i) => UUID.test(i)).slice(0, 20)) {
+        const rows = await ok(db.from('tv_memories').select('uses').eq('tenant_id', tenantId).eq('id', id).limit(1))
+        if (rows[0]) await ok(db.from('tv_memories').update({ uses: Number(rows[0].uses ?? 0) + 1, last_used_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('id', id))
+      }
     },
     async budgets(tenantId, userId) {
       const rows = await ok(db.from('tv_budgets').select('user_id, unit, period, limit').eq('tenant_id', tenantId).in('user_id', [userId, '']))
@@ -408,5 +445,14 @@ export function supabaseFileIndex(db: SupabaseLike) {
     async forget(ids: string[]): Promise<void> {
       if (ids.length) await ok(db.from('tv_files').delete().in('id', ids))
     },
+  }
+}
+
+function memoryRow(r: any): Memory {
+  return {
+    id: r.id, tenantId: r.tenant_id, userId: r.user_id, business: r.business, text: r.text, status: r.status, createdBy: r.created_by,
+    ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
+    createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString(), uses: Number(r.uses ?? 0),
+    ...(r.last_used_at ? { lastUsedAt: new Date(r.last_used_at).toISOString() } : {}),
   }
 }
