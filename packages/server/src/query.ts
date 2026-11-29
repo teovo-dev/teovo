@@ -11,6 +11,11 @@ export interface QueryColumn {
   type: QueryColumnType
   /** Told to the model, e.g. 'Rupees still owed on the order'. */
   description?: string
+  /**
+   * The column holds text from outside the app (a customer's note, a review): its values are fenced as untrusted,
+   * under this name (or the column's own when true). See TeovoTool.untrusted.
+   */
+  untrusted?: boolean | string
 }
 
 export interface QueryTable<DB = any> {
@@ -316,6 +321,8 @@ export function queryTool<DB = any>(options: QueryToolOptions<DB>): TeovoTool<'r
     roles: options.roles,
     description: `${options.description ?? 'Look up, filter, count and total the data when no other tool answers the question. One table per query; run several for several tables.'}\nTables:\n${describeTables(tables as Record<string, QueryTable>)}`,
     input: input as z.ZodType<DataQuery>,
+    untrusted: Object.fromEntries(Object.values(tables).flatMap((t) => Object.entries(t.columns)
+      .flatMap(([c, d]) => typeof d === 'object' && d.untrusted ? [[c, typeof d.untrusted === 'string' ? d.untrusted : c]] : []))),
     run: async (q, ctx) => {
       let checked: CheckedQuery
       try { checked = checkQuery(q, tables, ctx, maxRows) } catch (e) {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pg from 'pg'
@@ -120,5 +120,23 @@ db('teovo migrate, status and prune on Postgres', () => {
     expect((await q('select id from tv_threads order by created_at')).rows.map((r) => r.id).sort()).toEqual([revived, fresh2].sort())
     expect((await q('select count(*)::int n from tv_messages')).rows[0].n).toBe(1)
     expect((await q('select count(*)::int n from tv_usage_daily')).rows[0].n).toBe(1)   // totals stay
+  })
+})
+
+describe('teovo audit', () => {
+  it('prints what the assistant found and exits 1 on a risk', async () => {
+    const p = project()
+    const file = join(p.cwd, 'assistant.js')
+    writeFileSync(file, '')
+    const findings = [{ level: 'check', rule: 'no-redact', message: 'redact is not set.' }, { level: 'risk', rule: 'links-anywhere', message: 'links anywhere.' }]
+    p.io.load = async () => ({ teovo: { audit: () => findings }, other: 42 })
+    const r = await p.run('audit', 'assistant.js')
+    expect(r.code).toBe(1)
+    expect(r.text).toContain('RISK   links-anywhere: links anywhere.')
+    expect(r.text.indexOf('links-anywhere')).toBeLessThan(r.text.indexOf('no-redact'))
+    p.io.load = async () => ({ default: { audit: () => [] } })
+    expect(await p.run('audit', 'assistant.js')).toEqual({ code: 0, text: 'default: nothing to fix.' })
+    p.io.load = async () => ({ nothing: 1 })
+    expect((await p.run('audit', 'assistant.js')).text).toContain('exports no assistant')
   })
 })

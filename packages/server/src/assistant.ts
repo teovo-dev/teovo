@@ -7,13 +7,15 @@ import { CardError, cardForModel, decide, publicCard, type CardHandler, type Car
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
 import type { ClaimedRun, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
-import { toolsFor, type Action, type Identity, type RecordLink, type Proposal, type TeovoTool, type ToolContext } from './tools.js'
+import { fenceFields, toolsFor, type Action, type Identity, type RecordLink, type Proposal, type TeovoTool, type ToolContext } from './tools.js'
 import { makeUntrusted, untrustedIn, UNTRUSTED_RULE } from './untrusted.js'
+import { auditConfig, type AuditFinding } from './audit.js'
+import { signInGuard, type SignInRules } from './signins.js'
 
 import { makeRedactor, type RedactOptions } from './redact.js'
 import { alertWatch, type AlertRules } from './alerts.js'
 import { dashboard } from './dashboard.js'
-import { checkKey, keyInfo, openKey, sealKey, type TenantKeys } from './keys.js'
+import { checkKey, keyInfo, openAny, sealKey, secretsOf, type TenantKeys } from './keys.js'
 import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
@@ -35,6 +37,13 @@ export interface AssistantConfig<DB = unknown> {
    * check off (only when `identify` never reads cookies).
    */
   allowedOrigins?: readonly string[] | '*'
+  /**
+   * A brake on guessing: after `limit` failed sign-ins (identify returned null) from one address within `windowMs`,
+   * that address gets 429 without identify being asked, until the window passes, and `alerts` hear about it once.
+   * Default: 20 in 10 minutes, keyed by the address in cf-connecting-ip, x-real-ip or x-forwarded-for (nothing is
+   * counted without one). `false` turns it off.
+   */
+  signIns?: SignInRules | false
   /** A database client acting as this person; every tool receives it as ctx.db. Required. */
   asUser: (identity: Identity, req: Request) => Promise<DB> | DB
   tools: readonly TeovoTool<any, any, DB>[]
@@ -540,7 +549,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   const redact = makeRedactor(config.redact)
   if (config.tenantKeys) {
-    if (config.tenantKeys.secret.length < 32) throw new Error('createAssistant: tenantKeys.secret must be at least 32 characters')
+    secretsOf(config.tenantKeys)   // throws when a secret is too short
     if (!config.storage.tenantKey || !config.storage.setTenantKey) throw new Error('createAssistant: tenantKeys needs a storage that keeps keys (memoryStorage, postgresStorage or supabaseStorage)')
   }
   // A tenant's own models, from its stored key; read at most every 30 s per tenant.
@@ -550,12 +559,30 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!keys) return null
     const hit = keyCache.get(tenantId)
     if (hit && Date.now() - hit.at < 30_000) return hit.models
-    const sealed = await config.storage.tenantKey!(tenantId)
-    const k = sealed ? await openKey(keys.secret, tenantId, sealed) : null
+    const k = await storedKey(tenantId)
     const provider = k ? keys.providers[k.provider] : undefined
     const models = k && provider ? provider.models(k.apiKey) : null
     keyCache.set(tenantId, { at: Date.now(), models: models?.length ? models : null })
     return models?.length ? models : null
+  }
+  const signIns = config.signIns === false ? undefined : signInGuard(config.signIns ?? {}, (failures, windowMs) => {
+    const text = `${config.name ?? 'Teovo'}: ${failures} failed sign-ins from one address in ${Math.round(windowMs / 60_000)} min; it is refused for now.`
+    void Promise.resolve().then(() => config.alerts?.send({ kind: 'sign-ins', state: 'started', text, replies: failures, count: failures }))
+      .catch((e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' }))
+  })
+  /** The app's identify, counting failures for the sign-in brake. */
+  async function identify(req: Request): Promise<Identity | null> {
+    const who = await config.identify(req)
+    if (!who) signIns?.failed(req)
+    return who
+  }
+  /** A tenant's stored key, opened; one sealed with an older secret is sealed again with the newest (rotation). */
+  async function storedKey(tenantId: string) {
+    const sealed = await config.storage.tenantKey!(tenantId)
+    if (!sealed) return null
+    const opened = await openAny(secretsOf(config.tenantKeys!), tenantId, sealed)
+    if (opened?.resealed) await config.storage.setTenantKey!(tenantId, opened.resealed).catch((e) => config.on?.error?.(e, { identity: { tenantId, userId: '', role: '' }, threadId: '' }))
+    return opened?.key ?? null
   }
   const watch = config.alerts ? alertWatch(config.alerts, config.name ?? 'Teovo', Date.now, (e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' })) : undefined
 
@@ -565,7 +592,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** POST …/runs/:runId/browser/:callId { output } or { error }: the panel's answer to a browser tool. */
   async function browserAnswer(req: Request, runId: string, callId: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const w = browserWaits.get(`${runId}:${callId}`)
     if (!w || w.tenantId !== identity.tenantId || w.userId !== identity.userId) return json(404, { error: 'Nothing is waiting for that answer.' })
@@ -577,7 +604,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   async function chat(req: Request, ctx?: WaitUntil): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
 
     let body: ChatBody
@@ -869,7 +896,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               try {
                 const raw = t.browser ? await askBrowser(t, input, toolCallId, writer) : await t.run(input, ctx)
                 // What a read tool found is what the model sees, so it is what gets hidden. Cards keep their payload.
-                const out = t.kind === 'read' ? redact(raw) : raw
+                const out = t.kind === 'read' ? redact(fenceFields(raw, t.untrusted, ctx.untrusted)) : raw
                 if (t.kind === 'read' && t.links) {
                   // Links to the records the answer used; computed from the result before anything was hidden from it.
                   const found = await Promise.resolve().then(() => t.links!(raw, input)).catch(() => [] as RecordLink[])
@@ -1485,7 +1512,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * server. The person who asked can, and so can an admin (by run).
    */
   async function stopRoute(req: Request, id: string, by: 'run' | 'thread' = 'run'): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!queue) return json(501, { error: 'Replies here stop when their request is closed.' })
     let runId = id
@@ -1512,7 +1539,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * reply has ended and everything was sent, and `reset` when another server picked it up again (read it afresh).
    */
   async function pollRoute(req: Request, runId: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!queue) return json(501, { error: 'Polling for replies needs long runs.' })
     const q = new URL(req.url).searchParams
@@ -1534,7 +1561,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** GET …/threads/:id/stream: the reply this conversation is waiting for, from its start; 204 when there is none. */
   async function streamRoute(req: Request, threadId: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const thread = await config.storage.getThread(identity.tenantId, identity.userId, threadId)
     if (!thread) return json(404, { error: 'That conversation was not found.' })
@@ -1546,7 +1573,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   const rules: CardRules = { ttlMs: 24 * 3600_000, undoMs: 10 * 60_000, ...config.cardRules }
 
   async function suggestions(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!config.suggestions || ((await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS).enabled === false) return json(200, { suggestions: [] })
     const q = new URL(req.url).searchParams
@@ -1560,7 +1587,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   async function tenantSettings(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!(config.settingsRoles ?? ['owner', 'admin']).includes(identity.role)) return json(403, { error: 'Only an admin can change assistant settings.' })
     const tools = config.tools.map((t) => ({ name: t.name, description: t.description, kind: t.kind }))
@@ -1580,7 +1607,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   async function threads(req: Request, id?: string, archive = false): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const { storage } = config
     if (!id) {
@@ -1610,7 +1637,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   async function submitForm(req: Request, threadId: string, viewId: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const { storage } = config
     const thread = await storage.getThread(identity.tenantId, identity.userId, threadId)
@@ -1682,7 +1709,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** Thumbs up or down on one reply: POST …/runs/:runId/rating { value: 'up' | 'down' | null, note? }. */
   async function rate(req: Request, runId: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     let body: { value?: unknown; note?: unknown }
     try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
@@ -1696,7 +1723,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   async function file(req: Request, id: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!config.files) return json(404, { error: 'That picture was not found.' })
     const f = await config.files.store.get(identity.tenantId, id)
@@ -1718,7 +1745,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * and GET …/runs/:id/trace (an OpenTelemetry trace to download). Admins only: runs hold everyone's questions.
    */
   async function runsRoute(req: Request, id?: string, trace = false): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!isAdmin(identity)) return json(403, { error: 'Only an admin can see this.' })
     const { storage } = config
@@ -1758,7 +1785,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * characters, never the key; PUT { provider, apiKey } checks it with a tiny call and stores it encrypted.
    */
   async function modelKeyRoute(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!isAdmin(identity)) return json(403, { error: 'Only an admin can change the model key.' })
     const keys = config.tenantKeys
@@ -1783,18 +1810,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         try { await checkKey(models) } catch (e) { return json(422, { error: e instanceof Error ? e.message : String(e) }) }
       }
       const k = { provider, apiKey, setAt: new Date().toISOString() }
-      await config.storage.setTenantKey!(tenantId, await sealKey(keys.secret, tenantId, k))
+      await config.storage.setTenantKey!(tenantId, await sealKey(secretsOf(keys)[0]!, tenantId, k))
       keyCache.delete(tenantId)
       return json(200, { key: keyInfo(keys, k), providers })
     }
     const sealed = await config.storage.tenantKey!(tenantId)
-    const k = sealed ? await openKey(keys.secret, tenantId, sealed) : null
+    const k = sealed ? await storedKey(tenantId) : null
     return json(200, { key: k ? keyInfo(keys, k) : null, providers, ...(sealed && !k ? { problem: 'The stored key can’t be read any more (the app’s secret changed). Paste it again.' } : {}) })
   }
 
   /** GET …/dashboard?days=30 (1–90): usage, top questions, misses, ratings and cards for the tenant. Admins only. */
   async function dashboardRoute(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!isAdmin(identity)) return json(403, { error: 'Only an admin can see this.' })
     if (!config.storage.dashboardRows) return json(501, { error: 'This storage keeps no history for a dashboard.' })
@@ -1810,7 +1837,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** GET …/audit and GET …/misses: the tenant's trail of changes and the questions the assistant couldn't answer. Admins only. */
   async function adminList(req: Request, what: 'audit' | 'misses'): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!isAdmin(identity)) return json(403, { error: 'Only an admin can see this.' })
     const q = new URL(req.url).searchParams
@@ -1887,7 +1914,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** POST …/read/:name with JSON { text?, image?: { data, mediaType }, audio?: { data, mediaType } }. */
   async function readRoute(req: Request, name: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (Number(req.headers.get('content-length') ?? 0) > 25 * 1024 * 1024) return json(413, { error: 'That is too large.' })
     const body = (await req.json().catch(() => null)) as ReaderInput | null
@@ -1907,7 +1934,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** POST …/transcribe with the recording as the body (Content-Type audio/…): { text }. */
   async function transcribeRoute(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const audio = new Uint8Array(await req.arrayBuffer())
     const mediaType = (req.headers.get('content-type') ?? 'audio/webm').split(';')[0]!.trim()
@@ -1921,7 +1948,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   async function policy(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const p = (await config.storage.tenantSettings(identity.tenantId))?.privacy ?? {}
     return json(200, {
@@ -1938,7 +1965,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** GET …/completions: the app's words for completing as people type. */
   async function completionsRoute(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!config.completions) return json(200, { words: [] })
     try {
@@ -1953,7 +1980,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** GET …/allowance: every limit that applies to this person, with how much is used. */
   async function allowanceRoute(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     return json(200, { allowance: await allowance(config.storage, identity, config.limits) })
   }
@@ -1967,7 +1994,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** POST …/wipe { scope: 'me' } for one's own data; { scope: 'user', userId } or { scope: 'tenant' } for admins. */
   async function wipeRoute(req: Request): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     let body: { scope?: unknown; userId?: unknown }
     try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
@@ -1989,7 +2016,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   async function card(req: Request, id: string, decision: Decision): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     try {
       // An app-applied card reports whether its change can be taken back; nothing else is read from the body.
@@ -2134,9 +2161,16 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const cards = (await storage.listCards(rc.thread.id)).filter((c) => c.runId === rc.runId).map((c) => ({ id: c.id, kind: c.kind, title: c.title }))
       return { threadId: rc.thread.id, runId: rc.runId, status, ...(answer ? { text } : {}), cards }
     },
+    /**
+     * Check this setup against Teovo's security model: guards turned off ('risk') and things probably forgotten
+     * ('check'). Reads the config only. Put `expect(teovo.audit().filter((f) => f.level === 'risk')).toEqual([])` in a
+     * test, or run `npx teovo audit <module>`.
+     */
+    audit: (): AuditFinding[] => auditConfig(config),
     /** Mount under any path, e.g. app.all('/api/assistant/*', teovo.fetch). Handles POST …/chat (a message sent again replaces it and what came after), POST …/runs/:id/rating, GET …/threads, GET …/threads/:id, POST …/threads/:id/archive, GET …/suggestions, GET/PUT …/settings and POST …/cards/:id/(confirm|skip|undo). */
     async fetch(req: Request, ctx?: WaitUntil): Promise<Response> {
       if (!sameSite(req, config.allowedOrigins)) return json(403, { error: 'This request came from another site.' })
+      if (signIns?.blocked(req)) return json(429, { error: 'Too many failed sign-ins. Try again in a few minutes.' })
       const route = async (): Promise<Response> => {
         const path = new URL(req.url).pathname
         if (req.method === 'POST' && path.endsWith('/chat')) return chat(req, ctx)

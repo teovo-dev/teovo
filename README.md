@@ -150,8 +150,9 @@ Every option has a doc comment in [`AssistantConfig`](packages/server/src/assist
 | **Personal details stay out of the model.** | `redact` hides phone numbers, emails, UPI ids and fields you name, from the model and the run log. |
 | **Everything is on the record.** | Every model call, tool call and card decision is logged, with who and when, and can be wiped on request. |
 
-The threats Teovo expects, what stops each one, the gaps still open and the tests behind every promise are in
-[docs/security.md](docs/security.md). To report a problem privately, see [SECURITY.md](SECURITY.md).
+Each promise is attacked in CI by [an attack suite](packages/server/src/attacks.test.ts) whose model is hijacked: it
+does whatever the injected text asks. All 17 attacks hold. Run `npx teovo audit` to check your own setup. The threats,
+what stops each one and the test behind every promise are in [docs/security.md](docs/security.md). To report a problem privately, see [SECURITY.md](SECURITY.md).
 
 ## How a change happens
 

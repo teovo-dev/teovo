@@ -85,3 +85,31 @@ describe('a tenant\'s own model key', () => {
     expect(() => createAssistant({ identify: () => null, asUser: () => null, instructions: '', storage: memoryStorage(), tools: [], models: [scriptedModel([])], tenantKeys: { secret: 'short', providers: {} } })).toThrow('at least 32 characters')
   })
 })
+
+describe('rotating the secret', () => {
+  it('opens keys sealed with the old secret, and seals them again with the new one', async () => {
+    const NEW = 'a-brand-new-secret-for-the-tests-9876543210'
+    const storage = memoryStorage()
+    await storage.setTenantKey!('shop', await sealKey(SECRET, 'shop', { provider: 'google', apiKey: 'AIza-old-sealed-1234', setAt: 'then' }))
+    const seen: string[] = []
+    const make = (secret: string | string[]) => createAssistant({
+      identify: () => ({ tenantId: 'shop', userId: 'nisha', role: 'owner' }), asUser: () => null, instructions: 'Help.', storage, tools: [],
+      models: [scriptedModel([say('app')])],
+      tenantKeys: { secret, providers: { google: { models: (k) => { seen.push(k); return [scriptedModel([say('own')])] } } } },
+    })
+    const r = await chat(make([NEW, SECRET]), 'hi')
+    expect(r.text).toBe('own')
+    expect(seen).toEqual(['AIza-old-sealed-1234'])
+    const stored = (await storage.tenantKey!('shop'))!
+    expect(await openKey(NEW, 'shop', stored)).toMatchObject({ apiKey: 'AIza-old-sealed-1234' })
+    expect(await openKey(SECRET, 'shop', stored)).toBeNull()
+    expect((await chat(make(NEW), 'hi again')).text).toBe('own')   // the old secret can go now
+  })
+
+  it('refuses a short secret in the list', () => {
+    expect(() => createAssistant({
+      identify: () => null, asUser: () => null, instructions: 'Help.', storage: memoryStorage(), tools: [], models: [scriptedModel([])],
+      tenantKeys: { secret: [SECRET, 'short'], providers: {} },
+    })).toThrow(/at least 32/)
+  })
+})
