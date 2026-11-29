@@ -116,6 +116,11 @@ export interface Suggestions {
    * (`habits`). The panel shows them first, ranked by how often this person taps each one.
    */
   nudges?: Nudged[]
+  /**
+   * Set by Teovo: of `suggestions`, the ones a tap puts in the message box to read and send, instead of sending at
+   * once. The model's own follow-ups in a reply that read outside text: words it wrote then might be steered.
+   */
+  fill?: string[]
 }
 
 /** A chip from a data check or a habit: `label` is shown, `ask` is sent when it is tapped. */
@@ -145,7 +150,8 @@ export function tidy(s: Suggestions): Suggestions {
   const suggestions = [...new Set(s.suggestions.map(clean).filter(Boolean))].slice(0, MAX_CHIPS)
   const placeholder = s.placeholder ? clean(s.placeholder) : undefined
   const examples = [...new Set((s.examples ?? []).map(clean).filter(Boolean))].slice(0, 6)
-  return { suggestions, ...(placeholder ? { placeholder } : {}), ...(examples.length ? { examples } : {}), ...(s.nudges?.length ? { nudges: s.nudges.slice(0, 6) } : {}) }
+  const fill = (s.fill ?? []).map(clean).filter((f) => suggestions.includes(f))
+  return { suggestions, ...(placeholder ? { placeholder } : {}), ...(examples.length ? { examples } : {}), ...(s.nudges?.length ? { nudges: s.nudges.slice(0, 6) } : {}), ...(fill.length ? { fill } : {}) }
 }
 
 /** A page from the request body or query string, with anything malformed dropped. */

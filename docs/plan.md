@@ -48,7 +48,7 @@ Settled on 27 Nov 2026 unless noted.
 | Wire format | The Vercel AI SDK UI message stream with `data-*` parts. Confirmed by a trial: [0001](decisions/0001-wire-format.md) |
 | Where a confirmed card is applied | **Changed while building:** on the server by default (`POST /cards/:id/confirm` calls the app's `apply`, as the user), which gives one place for the double-tap guard, the changed-record check and stored undo. An app can still apply in the browser through the panel's `onCard`. The original plan said browser for v1, server from v2 |
 | Panel foundation | **Changed while building:** the panel uses the AI SDK's `useChat` directly. assistant-ui is still planned for attachments, markdown, edit and regenerate, but isn't a dependency yet |
-| Follow-up suggestions | Planned: in the same reply. **Built:** the app's `suggestions` callback runs after the reply (no extra model call unless the app makes one). The in-reply version is still open |
+| Follow-up suggestions | **Built:** both. The model offers up to 3 in the same reply (`suggest_follow_ups`, called with its answer, so no extra step; `followUps`, on by default), and the app's `suggestions` callback adds its own after. After outside text a tap only fills the box (#115) |
 | Second app | scobly; parityai tests done-checks and version-restore undo |
 | Log retention | Run steps 30 days; conversations and change history until deleted (`npx teovo prune --days N`) |
 | Order of work | All Teovo pull requests are finished before scoops moves onto Teovo |

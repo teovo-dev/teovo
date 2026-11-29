@@ -117,6 +117,32 @@ function Table({ part, formats, submit }: ViewProps<TableData>) {
   )
 }
 
+type Tile = { label: string; value: number | string; format?: 'number' | 'money' | 'percent' | 'text'; change?: number; note?: string }
+function Tiles({ part, formats }: ViewProps<{ title?: string; tiles: Tile[] }>) {
+  const value = (t: Tile) => (t.format === 'percent' && typeof t.value === 'number'
+    ? `${new Intl.NumberFormat(formats?.locale, { maximumFractionDigits: 1 }).format(t.value)}%`
+    : formatValue(t.value, t.format === 'money' || t.format === 'number' ? t.format : 'text', formats))
+  const pct = (n: number) => new Intl.NumberFormat(formats?.locale, { maximumFractionDigits: 1 }).format(Math.abs(n))
+  return (
+    <div className="tv-view tv-tiles" role="group" aria-label={part.data.title ?? 'Key numbers'}>
+      {part.data.title ? <div className="tv-view-title">{part.data.title}</div> : null}
+      <div className="tv-tiles-grid">
+        {part.data.tiles.map((t) => (
+          <div key={t.label} className="tv-tile">
+            <div className="tv-tile-label">{t.label}</div>
+            <div className="tv-tile-value">{value(t)}</div>
+            {t.change !== undefined ? (
+              <div className="tv-tile-change" data-dir={t.change > 0 ? 'up' : t.change < 0 ? 'down' : 'flat'}>
+                {t.change > 0 ? '▲' : t.change < 0 ? '▼' : '='} {pct(t.change)}%{t.note ? <span className="tv-tile-note"> {t.note}</span> : null}
+              </div>
+            ) : t.note ? <div className="tv-tile-note">{t.note}</div> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function Record({ part, formats }: ViewProps<{ title: string; fields: { label: string; value: Cell; format?: CellFormat }[] }>) {
   return (
     <div className="tv-view tv-record" role="group" aria-label={part.data.title}>
@@ -260,7 +286,7 @@ function Chart(props: ViewProps<ChartData>) {
 }
 
 /** The panel's own drawing of the built-in views. Pass `views` to AssistantPanel to replace or add to them. */
-export const defaultViews: Record<string, ViewComponent> = { choices: Choices, table: Table, record: Record, form: Form, chart: Chart }
+export const defaultViews: Record<string, ViewComponent> = { choices: Choices, table: Table, record: Record, form: Form, chart: Chart, tiles: Tiles }
 
 /** True when no user message came after this one. */
 export const isCurrent = (messages: TeovoMessage[], id: string) => {

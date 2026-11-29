@@ -285,7 +285,9 @@ export function AssistantPanel(props: AssistantPanelProps) {
               onClick={() => { tapped(n.id); ask(n.ask) }}>{n.label}</button>
           ))}
           {suggestions.suggestions.filter((s) => !nudges.some((n) => n.ask.toLowerCase() === s.toLowerCase() || n.label.toLowerCase() === s.toLowerCase()))
-            .slice(0, Math.max(0, 4 - nudges.length)).map((s) => <button key={s} type="button" className="tv-chip" onClick={() => ask(s)}>{s}</button>)}
+            .slice(0, Math.max(0, 4 - nudges.length)).map((s) => suggestions.fill?.includes(s)
+              ? <button key={s} type="button" className="tv-chip tv-chip-fill" title="Puts it in the box to read and send" onClick={() => { setText(s); box.current?.focus() }}>{s}</button>
+              : <button key={s} type="button" className="tv-chip" onClick={() => ask(s)}>{s}</button>)}
         </div>
       ) : null}
       {files.length ? (
@@ -386,7 +388,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
 }
 
 function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { message: TeovoMessage; ask: (t: string) => void; stopped?: boolean; last: boolean; busy: boolean; onZoom: (z: { src: string; alt: string }) => void } & AssistantPanelProps) {
-  const { runAction, submitForm, chat, policy } = useAssistant()
+  const { runAction, submitForm, chat, policy, threadId } = useAssistant()
   const [editing, setEditing] = useState<string | null>(null)
   const ownText = message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n')
   if (editing !== null) {
@@ -434,8 +436,10 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
           const Draw = props.views?.[v.view] ?? defaultViews[v.view]
           if (!Draw) return null
           const id = p.id ?? String(i)
-          return <Draw key={id} part={{ ...v, id }} current={isCurrent(chat.messages, message.id)} ask={ask} formats={message.metadata?.formats}
+          const draw = (data: unknown) => <Draw part={{ ...v, data, id }} current={isCurrent(chat.messages, message.id)} ask={ask} formats={message.metadata?.formats}
             submit={(values) => submitForm(message.id, id, values)} />
+          const every = policy.liveViews?.[v.view]
+          return every && threadId && p.id ? <LiveView key={id} threadId={threadId} viewId={id} data={v.data} seconds={every} draw={draw} /> : <Fragment key={id}>{draw(v.data)}</Fragment>
         }
         if (p.type === 'data-sources') {
           // Only paths inside the app: the server checks them too, but the panel doesn't rely on it.
@@ -743,6 +747,29 @@ const AFTER = { confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const
  * A picture kept in the server's file store. Fetched with the provider's headers (so header-based sign-in works,
  * which a plain <img src> can't do) and shown from a local blob URL.
  */
+/**
+ * A live view (its server view has `refresh`): read again every few seconds while the tab is on screen, and when it
+ * comes back, so a status shown earlier stays current. A failed read keeps what is shown.
+ */
+function LiveView({ threadId, viewId, data, seconds, draw }: { threadId: string; viewId: string; data: unknown; seconds: number; draw: (data: unknown) => ReactNode }) {
+  const { request } = useAssistant()
+  const [now, setNow] = useState(data)
+  useEffect(() => { setNow(data) }, [data])
+  useEffect(() => {
+    let live = true
+    const read = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      request(`/threads/${threadId}/views/${encodeURIComponent(viewId)}/refresh`, { method: 'POST' })
+        .then(async (res) => { if (res.ok && live) setNow(((await res.json()) as { data: unknown }).data) }).catch(() => {})
+    }
+    const t = setInterval(read, seconds * 1000)
+    const back = () => { if (document.visibilityState === 'visible') read() }
+    document.addEventListener('visibilitychange', back)
+    return () => { live = false; clearInterval(t); document.removeEventListener('visibilitychange', back) }
+  }, [threadId, viewId, seconds, request])
+  return <>{draw(now)}</>
+}
+
 /** A document in the conversation: its name, and a download of the kept file (only its sender can fetch it). */
 function StoredDocument({ url, name }: { url: string; name: string }) {
   const { request } = useAssistant()
