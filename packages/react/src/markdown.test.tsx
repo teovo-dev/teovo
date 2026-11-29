@@ -50,9 +50,9 @@ describe('Markdown links', () => {
   const hrefs = (el: HTMLElement) => Array.from(el.querySelectorAll('a')).map((a) => a.getAttribute('href'))
 
   it("draws links only to this app or to allowed hosts, and shows any other address as text", () => {
-    const text = `[mine](https://${location.host}/orders/1) [docs](https://docs.shop.test/a) [sub](https://help.shop.test/b) [leak](https://evil.test/?phone=98765) [lookalike](https://evilshop.test/x)`
+    const text = `[mine](${location.origin}/orders/1) [docs](https://docs.shop.test/a) [sub](https://help.shop.test/b) [leak](https://evil.test/?phone=98765) [lookalike](https://evilshop.test/x)`
     const { container } = render(<Markdown text={text} links={{ hosts: ['docs.shop.test', '*.shop.test'] }} />)
-    expect(hrefs(container)).toEqual([`https://${location.host}/orders/1`, 'https://docs.shop.test/a', 'https://help.shop.test/b'])
+    expect(hrefs(container)).toEqual([`${location.origin}/orders/1`, 'https://docs.shop.test/a', 'https://help.shop.test/b'])
     expect(container.textContent).toContain('leak (https://evil.test/?phone=98765)')
     expect(container.textContent).toContain('lookalike (https://evilshop.test/x)')
   })
@@ -65,9 +65,9 @@ describe('Markdown links', () => {
   })
 
   it('in a reply that read outside text, links only to this app (no mailto either)', () => {
-    const text = `[mine](https://${location.host}/a) [docs](https://docs.shop.test/a) [mail](mailto:x@evil.test?body=secret)`
+    const text = `[mine](${location.origin}/a) [docs](https://docs.shop.test/a) [mail](mailto:x@evil.test?body=secret)`
     const { container } = render(<Markdown text={text} links={{ hosts: '*', outside: true }} />)
-    expect(hrefs(container)).toEqual([`https://${location.host}/a`])
+    expect(hrefs(container)).toEqual([`${location.origin}/a`])
   })
 })
 

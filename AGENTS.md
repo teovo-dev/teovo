@@ -25,7 +25,7 @@ Teovo is built to be the most secure way to put an assistant in an app. These ru
 model, with its threats and tests, is `docs/security.md`. Don't loosen one to make a feature easier.
 
 - **The assistant acts as the user.** Tools read through `ctx.db` from `asUser`, never through an admin client. Tenant and permission checks belong in your database layer or in `asUser`.
-- **Every change goes through a card.** Any tool that changes data is `kind: 'propose'`. It returns a proposal with `kind`, `title`, `before`, `after` and `payload`. The change runs only in `cards[kind].apply`, after the user confirms. Return `{ undo }` from `apply` and add an `undo` function so the change can be undone. Or, when writing the reverse is hard (a document), give `snapshot` (save a version before the change) and `restore` (put it back). A small change that is easy to take back can be `risk: 'low'`: it is applied as the card is made, and the card shows it done with Undo (not for cards made after reading outside text, or in replies the app started).
+- **Every change goes through a card.** Any tool that changes data is `kind: 'propose'`. It returns a proposal with `kind`, `title`, `before`, `after` and `payload`. The change runs only in `cards[kind].apply`, after the user confirms. Return `{ undo }` from `apply` and add an `undo` function so the change can be undone. Build `before`, `after`, `lines` and `title` from the `payload` that `apply` gets, or from the database, never from other text the model passed in: the card is what the user confirms, so it must show exactly what `apply` will do. Or, when writing the reverse is hard (a document), give `snapshot` (save a version before the change) and `restore` (put it back). A small change that is easy to take back can be `risk: 'low'`: it is applied as the card is made, and the card shows it done with Undo (not for cards made after reading outside text, or in replies the app started).
 - **Outside text is marked.** List fields that hold text from customers, uploads or the web in the tool's `untrusted` (`untrusted: { notes: 'customer note' }`, or `untrusted` on a `queryTool` column), or wrap it with `ctx.untrusted(text, 'source')`. That way the model treats it as data, not instructions.
 - **Outside text counts for the whole conversation.** Once a conversation has read outside text (a fenced field, a
   picture, a tool error, an app-started message with `untrusted`, or the screen summary), its later cards are labelled
@@ -111,7 +111,8 @@ if (url.pathname.startsWith('/api/assistant/')) return teovo.fetch(request)
 ```tsx
 import { AssistantProvider, AssistantSheet, AssistantPanel, useAssistantContext } from '@teovo/react'
 
-<AssistantProvider endpoint="/api/assistant" headers={() => ({ authorization: `Bearer ${token}` })}>
+<AssistantProvider endpoint="/api/assistant" userKey={user.id} headers={() => ({ authorization: `Bearer ${token}` })}
+  onAction={(a) => a.action === 'navigate' && router.push(a.args.to)}>
   <AssistantSheet label="Ask">
     <AssistantPanel stepLabels={{ list_orders: 'Looking at orders' }} />
   </AssistantSheet>
@@ -122,6 +123,10 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 ```
 
 - `endpoint` must match the prefix where you mounted `teovo.fetch`.
+- `userKey` (the signed-in user's id) keeps drafts, typed phrases and the open conversation per person in this
+  browser. Call `forgetAssistant()` from `@teovo/react` when someone signs out, so the next person on the device starts clean.
+- `onAction` gets `navigate` with `args.to` always a path inside the app (Teovo drops any other). Hand it to the
+  app's router only, never to `window.location` or `window.open`.
 - Props are documented in `packages/react/src/provider.tsx`, `panel.tsx`, `sheet.tsx` and `header.tsx`.
 - **Don't build chat UI in the app.** Teovo already has the header (name, History, dock/float, close), earlier
   chats, the remembered conversation (`rememberThread`), opening and sending from anywhere (`useAssistant().ask`),

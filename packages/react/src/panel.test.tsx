@@ -32,7 +32,8 @@ function server(steps: ReturnType<typeof say>[], signedIn = true, cards: Record<
     models: [model], ...extra,
   })
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (init?.body) bodies.push(JSON.parse(String(init.body)))
+    // The screen's chips go as a POST body too (not in the address); they aren't messages.
+    if (init?.body && !String(input).endsWith('/suggestions')) bodies.push(JSON.parse(String(init.body)))
     return teovo.fetch(new Request(new URL(String(input), 'https://app.test'), init))
   }) as typeof globalThis.fetch
   return { fetch, bodies, model }
@@ -547,7 +548,7 @@ describe('AssistantPanel', () => {
   it('a tick list: ticked rows (even after sorting) become one card under the table, and the list locks', async () => {
     const rows = [{ no: 4, name: 'Riya', due: 250 }, { no: 7, name: 'Kabir', due: 600 }, { no: 9, name: 'Asha', due: 100 }]
     let got: unknown
-    const s = server([call('show_table', { title: 'Unpaid', columns: [{ key: 'name', label: 'Customer' }, { key: 'due', label: 'Due' }], rows, pick: { kind: 'mark_paid', label: 'Done, all paid' } }), say('Tick the ones that paid.')], true, {}, {
+    const s = server([call('show_table', { title: 'Unpaid', columns: [{ key: 'name', label: 'Customer' }, { key: 'due', label: 'Due' }, { key: 'no', label: 'Order' }], rows, pick: { kind: 'mark_paid', label: 'Done, all paid' } }), say('Tick the ones that paid.')], true, {}, {
       views: builtinViews,
       picks: { mark_paid: { description: 'mark orders paid', key: 'no', label: 'Mark paid', handle: (ids) => { got = ids; return { kind: 'mark_paid', title: `Mark ${ids.length} orders paid`, payload: { ids } } } } },
     })

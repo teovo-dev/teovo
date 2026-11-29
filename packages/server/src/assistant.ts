@@ -24,6 +24,7 @@ import { checkFormats, DEFAULT_FORMATS, formatsText, todayText, type Formats } f
 import { DEFAULT_SETTINGS, noticeId, SettingsError, settingsText, validateSettings, type TenantSettings } from './settings.js'
 import { findScreen, readPage, screenPath, screensText, screenText, tidy, type Nudge, type Nudged, type Page, type ScreenFn, type ScreenInfo, type Suggestions, type SuggestionsFn } from './screens.js'
 import { z } from 'zod'
+import { appAction, appLink, isAppPath, paramsOf } from './paths.js'
 import { bytesOf, COULD_NOT_HEAR, readWith, ReaderError, transcribeWith, type ReaderDef, type ReaderInput, type Transcriber } from './readers.js'
 export type { Page } from './screens.js'
 
@@ -938,8 +939,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                   // Links to the records the answer used; computed from the result before anything was hidden from it.
                   const found = await Promise.resolve().then(() => t.links!(raw, input)).catch(() => [] as RecordLink[])
                   for (const l of found ?? []) {
-                    if (links.size >= 5 || !l?.label || typeof l.to !== 'string' || !l.to.startsWith('/') || l.to.startsWith('//')) continue
-                    if (![...links.values()].some((x) => x.to === l.to)) links.set(l.to, { label: String(l.label).slice(0, 60), to: l.to.slice(0, 300) })
+                    const ok = links.size < 5 ? appLink(l) : undefined
+                    if (ok && !links.has(ok.to)) links.set(ok.to, ok)
                   }
                 }
                 const result = clip(out, max)
@@ -977,8 +978,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                     'In your reply, say it is ready for them to confirm. Do not say it is recorded, saved or done.'
                 }
                 if (t.kind === 'action') {
+                  const button = appAction(out as Action)
+                  if (!button) return 'That button opens a page outside the app, so it was not shown. Tell the user it could not be offered.'
                   shown = true
-                  writer.write({ type: 'data-action', id: toolCallId, data: out as Action })
+                  writer.write({ type: 'data-action', id: toolCallId, data: button })
                   return 'A button is shown under your reply.'
                 }
                 return out
@@ -1015,6 +1018,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 const spec = mine[pick.pick.kind]
                 if (!spec) throw new Error(`There is no tick list for "${pick.pick.kind}". Use one of: ${Object.keys(mine).join(', ') || 'none'}, or show the table without pick.`)
                 if (pick.rows.some((r) => typeof r[spec.key] !== 'string' && typeof r[spec.key] !== 'number')) throw new Error(`Every row of a "${pick.pick.kind}" tick list needs its "${spec.key}".`)
+                // The ticked records are named by their key, so the user must see it: a table could show one name and carry another id.
+                if (!(data as { columns: { key: string }[] }).columns.some((c) => c.key === spec.key)) throw new Error(`A "${pick.pick.kind}" tick list must show its "${spec.key}" column, so the user sees which records they tick.`)
                 // The button's words are the app's, not the model's.
                 pick.pick = { kind: pick.pick.kind, ...(spec.label ? { label: spec.label } : {}) } as { kind: string }
               }
@@ -1050,7 +1055,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               label: z.string().max(40).describe('What the button does, in the user\'s words, e.g. "Show unpaid orders" or "Open order #142"'),
             }),
             execute: async ({ screen, label }, { toolCallId }) => {
-              const to = screenPath(screens, screen)
+              const found = screenPath(screens, screen)
+              const to = found && isAppPath(found.path) ? found : null
               if (!to) {
                 const s = findScreen(screens, screen)?.screen
                 throw new Error(s
@@ -1649,7 +1655,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const any = config.suggestions || config.nudges?.length || config.habits
     if (!any || ((await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS).enabled === false) return json(200, { suggestions: [] })
-    const q = new URL(req.url).searchParams
+    const q = await paramsOf(req)
     const page = readPage({ path: q.get('path'), title: q.get('title'), record: { type: q.get('recordType'), id: q.get('recordId') } })
     const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: '' })
     const db = await config.asUser(identity, req)
@@ -1725,7 +1731,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const { storage } = config
     if (!id) {
-      const params = new URL(req.url).searchParams
+      const params = await paramsOf(req)
       const limit = Math.min(Math.max(Number(params.get('limit')) || 30, 1), 100)
       // ?q= searches titles and words; a store without search matches titles only.
       const q = (params.get('q') ?? '').replace(/\s+/g, ' ').trim().slice(0, 100)
@@ -2357,7 +2363,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
      * test, or run `npx teovo audit <module>`.
      */
     audit: (): AuditFinding[] => auditConfig(config),
-    /** Mount under any path, e.g. app.all('/api/assistant/*', teovo.fetch). Handles POST …/chat (a message sent again replaces it and what came after), POST …/runs/:id/rating, GET …/threads, GET …/threads/:id, POST …/threads/:id/archive, GET …/suggestions, GET/PUT …/settings and POST …/cards/:id/(confirm|skip|undo). */
+    /** Mount under any path, e.g. app.all('/api/assistant/*', teovo.fetch). Handles POST …/chat (a message sent again replaces it and what came after), POST …/runs/:id/rating, GET or POST …/threads (POST takes { limit, q } as a JSON body), GET …/threads/:id, POST …/threads/:id/archive, GET or POST …/suggestions (POST takes { path, title, recordType, recordId }), GET/PUT …/settings and POST …/cards/:id/(confirm|skip|undo). */
     async fetch(req: Request, ctx?: WaitUntil): Promise<Response> {
       if (!sameSite(req, config.allowedOrigins)) return json(403, { error: 'This request came from another site.' })
       if (signIns?.blocked(req)) return json(429, { error: 'Too many failed sign-ins. Try again in a few minutes.' })
@@ -2370,12 +2376,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         if (req.method === 'GET' && rp) return pollRoute(req, rp[1]!.toLowerCase())
         const rs = /\/(runs|threads)\/([0-9a-f-]{36})\/stop$/i.exec(path)
         if (req.method === 'POST' && rs) return stopRoute(req, rs[2]!.toLowerCase(), rs[1] === 'threads' ? 'thread' : 'run')
-        if (req.method === 'GET' && path.endsWith('/suggestions')) return suggestions(req)
+        if ((req.method === 'GET' || req.method === 'POST') && path.endsWith('/suggestions')) return suggestions(req)
         const fm = /\/files\/([0-9a-f-]{36})$/i.exec(path)
         if (req.method === 'GET' && fm) return file(req, fm[1]!.toLowerCase())
         if (['GET', 'PUT', 'DELETE'].includes(req.method) && path.endsWith('/settings/model-key')) return modelKeyRoute(req)
         if ((req.method === 'GET' || req.method === 'PUT') && path.endsWith('/settings')) return tenantSettings(req)
-        if (req.method === 'GET' && path.endsWith('/threads')) return threads(req)
+        if ((req.method === 'GET' || req.method === 'POST') && path.endsWith('/threads')) return threads(req)
         const t = /\/threads\/([0-9a-f-]{36})(\/archive)?$/i.exec(path)
         const f = /\/threads\/([0-9a-f-]{36})\/views\/([^/]{1,100})\/submit$/i.exec(path)
         if (req.method === 'POST' && f) return submitForm(req, f[1]!.toLowerCase(), decodeURIComponent(f[2]!))

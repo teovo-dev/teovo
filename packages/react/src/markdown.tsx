@@ -9,6 +9,10 @@ import { Fragment, type ReactNode } from 'react'
  * phone number in its address. So a link is drawn only to this app's own site or to a host in `links.hosts`, its real
  * host is shown beside it, and a reply that read outside text (`links.outside`) links only to this app. Any other link
  * is shown as plain text, address and all, so the user sees where it would go.
+ *
+ * "This app's own site" means the same origin, scheme included: http:// to an https app is another site. A mailto
+ * link is drawn only to this app's domain or a host in `links.hosts`, without its ?subject/body/cc/bcc, and with the
+ * address shown beside it. In a reply that read outside text, links to this app lose their query and #fragment too.
  */
 export interface LinkRules {
   /** Other sites a reply may link to, e.g. ['docs.example.com', '*.example.com'], or '*' for any. Default: none. */
@@ -21,20 +25,42 @@ export function Markdown({ text, links }: { text: string; links?: LinkRules }) {
   return <div className="tv-md">{blocks(text, links ?? {})}</div>
 }
 
-/** Whether a reply may link to this address, and the host to show beside it ('' for this app's own pages). */
-export function linkCheck(href: string, rules: LinkRules, here: string | undefined = globalThis.location?.host): { ok: boolean; host: string } {
-  if (/^mailto:/i.test(href)) return { ok: !rules.outside, host: '' }
-  if (!/^https?:\/\//i.test(href)) return { ok: false, host: '' }
-  let host: string
-  try { host = new URL(href).host.toLowerCase() } catch { return { ok: false, host: '' } }
-  if (here && host === here.toLowerCase()) return { ok: true, host: '' }
-  if (rules.outside) return { ok: false, host }
-  const hosts = rules.hosts ?? []
-  const ok = hosts === '*' || hosts.some((h) => {
-    const x = h.toLowerCase()
-    return x.startsWith('*.') ? host.endsWith(x.slice(1)) : host === x
-  })
-  return { ok, host }
+/**
+ * Whether a reply may link to this address, the host to show beside it ('' for this app's own pages; the address for
+ * mailto) and the address to link to (`href`: a mailto without its query, an own-site link in an outside reply
+ * without its query). `here` is this app's origin, e.g. 'https://shop.test'.
+ */
+export function linkCheck(href: string, rules: LinkRules, here: string | undefined = globalThis.location?.origin): { ok: boolean; host: string; href: string } {
+  const no = (host = '') => ({ ok: false, host, href })
+  let own: URL | undefined
+  try { own = here ? new URL(here) : undefined } catch { /* no origin: nothing is this app's */ }
+  const allowed = (host: string) => {
+    const hosts = rules.hosts ?? []
+    return hosts === '*' || hosts.some((h) => {
+      const x = h.toLowerCase()
+      return x.startsWith('*.') ? host.endsWith(x.slice(1)) : host === x
+    })
+  }
+  if (/^mailto:/i.test(href)) {
+    if (rules.outside) return no()
+    // Only the address: ?subject=, &body=, &cc= and &bcc= are a way to carry data out, or to copy someone in.
+    let to: string
+    try { to = decodeURIComponent(href.slice(7).split('?')[0]!).trim() } catch { return no() }
+    if (!/^[^\s@,;:<>()"]+@[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(to)) return no()
+    const domain = to.split('@')[1]!.toLowerCase()
+    const ok = (own && domain === own.hostname.toLowerCase()) || allowed(domain)
+    return ok ? { ok: true, host: to, href: `mailto:${to}` } : no(to)
+  }
+  if (!/^https?:\/\//i.test(href)) return no()
+  let url: URL
+  try { url = new URL(href) } catch { return no() }
+  const host = url.host.toLowerCase()
+  if (own && url.origin === own.origin) {
+    // An outside reply may still link to the app's pages, but not with data tucked into the query or fragment.
+    return { ok: true, host: '', href: rules.outside ? `${url.origin}${url.pathname}` : href }
+  }
+  if (rules.outside) return no(host)
+  return { ok: allowed(host), host, href }
 }
 
 function blocks(text: string, links: LinkRules): ReactNode[] {
@@ -98,10 +124,10 @@ function inlineWith(text: string, links: LinkRules): ReactNode[] {
     const k = out.length
     if (m[1] !== undefined) out.push(<code key={k}>{m[1]}</code>)
     else if (m[2] !== undefined) {
-      const { ok, host } = linkCheck(m[3]!, links)
-      const shown = host && !m[2].toLowerCase().includes(host)
+      const { ok, host, href } = linkCheck(m[3]!, links)
+      const shown = host && !m[2].toLowerCase().includes(host.toLowerCase())
       out.push(ok
-        ? <Fragment key={k}><a href={m[3]} target="_blank" rel="noopener noreferrer">{m[2]}</a>{shown ? <span className="tv-link-host"> ({host})</span> : null}</Fragment>
+        ? <Fragment key={k}><a href={href} target="_blank" rel="noopener noreferrer">{m[2]}</a>{shown ? <span className="tv-link-host"> ({host})</span> : null}</Fragment>
         : `${m[2]} (${m[3]})`)
     }
     else if (m[4] !== undefined || m[5] !== undefined) out.push(<strong key={k}>{inline(m[4] ?? m[5]!)}</strong>)
