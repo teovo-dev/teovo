@@ -74,6 +74,23 @@ const teovo = createAssistant({
   models: [process.env.DEMO_MAIN_DOWN ? google('gemini-main-down-demo') : flash, google('gemini-2.5-flash-lite')],
   // When a quarter of replies fall back to Flash-Lite, or a tenth fail: one alert, and one when it's over. Printed
   // here; set ALERT_WEBHOOK to a Slack or Google Chat webhook to post it there.
+  // Chips from the shop's own data when the panel opens, and from the questions this person keeps asking; the panel
+  // puts the ones they tap most first.
+  nudges: [
+    {
+      name: 'unpaid-5-days', check: () => {
+        const late = shop.orders.filter((o) => due(o) > 0 && o.date <= daysAgo(5))
+        return late.length ? { label: `${late.length} unpaid for 5+ days`, ask: 'Which orders are unpaid for more than 5 days?' } : null
+      },
+    },
+    {
+      name: 'out-of-stock', check: () => {
+        const out = shop.products.filter((p) => p.stock <= 0)
+        return out.length ? { label: `${out.length} out of stock`, ask: 'Which products are out of stock?' } : null
+      },
+    },
+  ],
+  habits: true,
   // Each conversation is named after its first reply ("Unpaid orders this week"), for History and its search.
   titles: true,
   // A business may bring its own Gemini key (Assistant admin → Your own model key): its replies run on it and are

@@ -80,6 +80,10 @@ export function AssistantPanel(props: AssistantPanelProps) {
   })
   // The empty box shows the screen's example questions in turn; Tab takes the one showing.
   const examples = suggestions.examples ?? []
+  // Data checks and habits first, the ones this person taps most at the front (counted in this browser).
+  const [taps, setTaps] = useState<Record<string, number>>(() => readTaps())
+  const nudges = [...(suggestions.nudges ?? [])].map((n, i) => ({ n, i })).sort((a, b) => (taps[b.n.id] ?? 0) - (taps[a.n.id] ?? 0) || a.i - b.i).map(({ n }) => n).slice(0, 3)
+  const tapped = (id: string) => setTaps((t) => { const next = { ...t, [id]: (t[id] ?? 0) + 1 }; writeTaps(next); return next })
   const [exampleAt, setExampleAt] = useState(0)
   useEffect(() => {
     setExampleAt(0)
@@ -168,9 +172,14 @@ export function AssistantPanel(props: AssistantPanelProps) {
         {busy && !showsSomething(chat.messages.at(-1)) ? <div className="tv-thinking" role="status" aria-label="Thinking"><span /><span /><span /></div> : null}
         {chat.error ? <div className="tv-error" role="alert">{errorText(chat.error)}</div> : null}
       </div>
-      {props.showSuggestions !== false && !busy && suggestions.suggestions.length && !(policy.notice && !noticeAccepted) ? (
+      {props.showSuggestions !== false && !busy && (suggestions.suggestions.length || nudges.length) && !(policy.notice && !noticeAccepted) ? (
         <div className="tv-chips" role="group" aria-label="Suggestions">
-          {suggestions.suggestions.map((s) => <button key={s} type="button" className="tv-chip" onClick={() => ask(s)}>{s}</button>)}
+          {nudges.map((n) => (
+            <button key={n.id} type="button" className="tv-chip tv-chip-nudge" data-from={n.from} title={n.from === 'habit' ? 'You ask this often' : n.ask}
+              onClick={() => { tapped(n.id); ask(n.ask) }}>{n.label}</button>
+          ))}
+          {suggestions.suggestions.filter((s) => !nudges.some((n) => n.ask.toLowerCase() === s.toLowerCase() || n.label.toLowerCase() === s.toLowerCase()))
+            .slice(0, Math.max(0, 4 - nudges.length)).map((s) => <button key={s} type="button" className="tv-chip" onClick={() => ask(s)}>{s}</button>)}
         </div>
       ) : null}
       {files.length ? (
@@ -475,6 +484,15 @@ function ReplyActions({ message, last, text }: { message: TeovoMessage; last: bo
       {error ? <span className="tv-error" role="alert">{error}</span> : null}
     </div>
   )
+}
+
+const TAPS = 'teovo-nudge-taps'
+function readTaps(): Record<string, number> {
+  try { const v = JSON.parse(localStorage.getItem(TAPS) ?? '{}') as unknown; return v && typeof v === 'object' ? v as Record<string, number> : {} } catch { return {} }
+}
+function writeTaps(t: Record<string, number>) {
+  // Keep the 50 most tapped, so the list never grows without end.
+  try { localStorage.setItem(TAPS, JSON.stringify(Object.fromEntries(Object.entries(t).sort((a, b) => b[1] - a[1]).slice(0, 50)))) } catch { /* storage off: no ranking */ }
 }
 
 const FINAL = { confirmed: 'confirmed', skipped: 'skipped', undone: 'undone', expired: 'expired' } as const
