@@ -32,7 +32,14 @@ function when(iso: string, locale?: string, now = new Date()): { day: string; ti
 export function ThreadList(props: ThreadListProps) {
   const { openThread, threadId } = useAssistant()
   const [query, setQuery] = useState('')
-  const { threads, error, archive } = useThreads(props.limit, query)
+  const { threads, error, archive, rename, pin } = useThreads(props.limit, query)
+  const [naming, setNaming] = useState<{ id: string; title: string } | null>(null)
+  const saveName = () => {
+    if (!naming) return
+    const { id, title } = naming
+    setNaming(null)
+    if (title.trim()) rename(id, title.trim()).catch((e: Error) => setFailed(e.message))
+  }
   const [failed, setFailed] = useState<string>()
   const search = props.search === false ? null : (
     <input type="search" className="tv-threads-search" placeholder="Search conversations" aria-label="Search conversations"
@@ -50,16 +57,27 @@ export function ThreadList(props: ThreadListProps) {
       {failed ? <li className="tv-error" role="alert">{failed}</li> : null}
       {threads.map((t: ThreadSummary) => {
         const w = when(t.updatedAt || t.createdAt, props.locale)
-        const heading = w.day !== lastDay ? w.day : null
-        lastDay = w.day
+        const group = t.pinned ? 'Pinned' : w.day
+        const heading = group !== lastDay ? group : null
+        lastDay = group
         return (
           <Fragment key={t.id}>
             {heading ? <li className="tv-threads-day" role="presentation">{heading}</li> : null}
-            <li aria-current={t.id === threadId ? 'true' : undefined}>
-              <button type="button" className="tv-thread" onClick={() => openThread(t.id).then(() => { setFailed(undefined); props.onOpen?.(t.id) }, (e: Error) => setFailed(e.message))}>
-                <span className="tv-thread-title">{t.title || 'Untitled conversation'}</span>
-                <span className="tv-thread-time" aria-hidden="true">{w.time}</span>
-              </button>
+            <li aria-current={t.id === threadId ? 'true' : undefined} data-pinned={t.pinned ? 'true' : undefined}>
+              {naming?.id === t.id ? (
+                <input className="tv-thread-name" aria-label="New name" value={naming.title} autoFocus maxLength={80} onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setNaming({ id: t.id, title: e.target.value })} onBlur={saveName}
+                  onKeyDown={(e) => { if (e.key === 'Enter') saveName(); if (e.key === 'Escape') setNaming(null) }} />
+              ) : (
+                <button type="button" className="tv-thread" onClick={() => openThread(t.id).then(() => { setFailed(undefined); props.onOpen?.(t.id) }, (e: Error) => setFailed(e.message))}>
+                  <span className="tv-thread-title">{t.title || 'Untitled conversation'}</span>
+                  <span className="tv-thread-time" aria-hidden="true">{w.time}</span>
+                </button>
+              )}
+              <button type="button" className="tv-thread-remove tv-thread-act" aria-label={`${t.pinned ? 'Unpin' : 'Pin'} ${t.title || 'conversation'}`} title={t.pinned ? 'Unpin' : 'Pin to the top'}
+                aria-pressed={!!t.pinned} onClick={() => pin(t.id, !t.pinned).catch((e: Error) => setFailed(e.message))}>{t.pinned ? '★' : '☆'}</button>
+              <button type="button" className="tv-thread-remove tv-thread-act" aria-label={`Rename ${t.title || 'conversation'}`} title="Rename"
+                onClick={() => setNaming({ id: t.id, title: t.title ?? '' })}>✎</button>
               <button type="button" className="tv-thread-remove" aria-label={`Remove ${t.title || 'conversation'}`} title="Remove" onClick={() => archive(t.id).catch((e: Error) => setFailed(e.message))}>×</button>
             </li>
           </Fragment>

@@ -47,7 +47,7 @@ export interface Card {
 }
 
 /** One conversation in the history list. */
-export interface ThreadSummary { id: string; title: string | null; createdAt: string; updatedAt: string }
+export interface ThreadSummary { id: string; title: string | null; createdAt: string; updatedAt: string; /** Pinned to the top of History. */ pinned?: boolean }
 
 export type CardDecision = 'confirm' | 'skip' | 'undo'
 

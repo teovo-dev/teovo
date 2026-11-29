@@ -369,6 +369,12 @@ const tenantModelKey: Migration = {
   sql: `alter table tv_tenant_settings add column if not exists model_key text;`,
 }
 
+/** History: a person pins conversations to the top. */
+const threadPins: Migration = {
+  id: '0020_thread_pins',
+  sql: `alter table tv_threads add column if not exists pinned_at timestamptz;`,
+}
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -394,6 +400,7 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   else if (options.rls) list.push({ ...rlsMigration(['tv_run_events'], options.rls), id: '0115_rls_run_events' })
   list.push(threadSummary, threadSearch, tenantModelKey)
   if (options.features?.proposals) list.push(cardSource)
+  list.push(threadPins)
   return list
 }
 

@@ -38,6 +38,7 @@ const COLUMN: Record<keyof CardPatch, string> = { status: 'status', decidedBy: '
 const thread = (r: any): Thread => ({
   id: r.id, tenantId: r.tenant_id, userId: r.user_id, title: r.title, createdAt: new Date(r.created_at).toISOString(),
   ...(r.summary && r.summary_upto ? { summary: { text: r.summary, upTo: r.summary_upto } } : {}),
+  ...(r.pinned_at ? { pinned: true } : {}),
 })
 
 /** Throws with the API's message; Teovo turns it into "could not finish" for the user and logs it. */
@@ -64,6 +65,17 @@ export function supabaseStorage(db: SupabaseLike): Storage {
     }
     return out
   }
+  // Pinned conversations, newest pin first: History lists them before the rest (the list functions don't know pins).
+  async function pinnedOf(tenantId: string, userId: string): Promise<Thread[]> {
+    const rows = await ok(db.from('tv_threads').select('*').eq('tenant_id', tenantId).eq('user_id', userId).is('archived_at', null)
+      .not('pinned_at', 'is', null).order('pinned_at', { ascending: false }).limit(20))
+    return rows.map(thread)
+  }
+  const pinnedFirst = (pinned: Thread[], rest: Thread[], limit: number) => {
+    const at = new Map(rest.map((t) => [t.id, t.updatedAt]))
+    const ids = new Set(pinned.map((t) => t.id))
+    return [...pinned.map((t) => ({ ...t, updatedAt: at.get(t.id) ?? t.createdAt })), ...rest.filter((t) => !ids.has(t.id))].slice(0, limit)
+  }
   return {
     async getThread(tenantId, userId, id) {
       if (!UUID.test(id)) return null
@@ -76,11 +88,22 @@ export function supabaseStorage(db: SupabaseLike): Storage {
     },
     async listThreads(tenantId, userId, limit) {
       const rows = (await ok(db.rpc('tv_list_threads', { p_tenant: tenantId, p_user: userId, p_limit: limit }))) as any[]
-      return (rows ?? []).map((r) => ({ ...thread(r), updatedAt: new Date(r.updated_at).toISOString() }))
+      return pinnedFirst(await pinnedOf(tenantId, userId), (rows ?? []).map((r) => ({ ...thread(r), updatedAt: new Date(r.updated_at).toISOString() })), limit)
+    },
+    async updateThread(tenantId, userId, id, patch) {
+      if (!UUID.test(id)) return false
+      const set: Record<string, unknown> = {}
+      if (patch.title !== undefined) set.title = patch.title
+      if (patch.pinned !== undefined) set.pinned_at = patch.pinned ? new Date().toISOString() : null
+      if (!Object.keys(set).length) return true
+      const rows = await ok(db.from('tv_threads').update(set).eq('id', id).eq('tenant_id', tenantId).eq('user_id', userId).is('archived_at', null).select('id'))
+      return rows.length > 0
     },
     async searchThreads(tenantId, userId, q, limit) {
       const rows = (await ok(db.rpc('tv_search_threads', { p_tenant: tenantId, p_user: userId, p_query: q, p_limit: limit }))) as any[]
-      return (rows ?? []).map((r) => ({ ...thread(r), updatedAt: new Date(r.updated_at).toISOString() }))
+      const found = (rows ?? []).map((r) => ({ ...thread(r), updatedAt: new Date(r.updated_at).toISOString() }))
+      const pinned = new Set((await pinnedOf(tenantId, userId)).map((t) => t.id))
+      return [...found.filter((t) => pinned.has(t.id)).map((t) => ({ ...t, pinned: true })), ...found.filter((t) => !pinned.has(t.id))]
     },
     async setThreadTitle(id, title) {
       await ok(db.from('tv_threads').update({ title }).eq('id', id))

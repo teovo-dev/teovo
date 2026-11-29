@@ -556,7 +556,14 @@ export function useThreads(limit = 30, query = '') {
     if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? 'Could not remove it.')
     setThreads((t) => t.filter((x) => x.id !== id))
   }, [request])
-  return { threads, error, refresh, archive }
+  const change = useCallback(async (id: string, patch: { title?: string; pinned?: boolean }) => {
+    const res = await request(`/threads/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) })
+    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? 'Could not change it.')
+    await refresh()   // pinned ones move to the top
+  }, [request, refresh])
+  const rename = useCallback((id: string, title: string) => change(id, { title }), [change])
+  const pin = useCallback((id: string, pinned: boolean) => change(id, { pinned }), [change])
+  return { threads, error, refresh, archive, rename, pin }
 }
 
 /**
