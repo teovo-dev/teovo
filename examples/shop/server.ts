@@ -346,8 +346,10 @@ const teovo = createAssistant({
     change_total: {
       roles: ['owner'],
       current: ({ no }: { no: number }) => ({ total: order(no).total }),
-      apply: ({ no, total }: { no: number; total: number }) => { const o = order(no); const old = o.total; o.total = total; return { undo: { no, old } } },
-      undo: (u) => { const { no, old } = u as { no: number; old: number }; order(no).total = old },
+      // No hand-written undo: Teovo keeps the order as it was just before, and Undo puts that back.
+      snapshot: ({ no }: { no: number }) => ({ total: order(no).total }),
+      apply: ({ no, total }: { no: number; total: number }) => { order(no).total = total },
+      restore: (saved, { no }: { no: number }) => { order(no).total = (saved as { total: number }).total },
     },
     add_expense: {
       apply: (v: Record<string, string | number | null>) => {
