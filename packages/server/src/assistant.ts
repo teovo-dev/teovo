@@ -19,7 +19,7 @@ import { dashboard } from './dashboard.js'
 import { checkKey, keyInfo, openAny, sealKey, secretsOf, type TenantKeys } from './keys.js'
 import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
-import { FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
+import { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
 import { documentForModel, IMAGE_TYPES, readDocuments, type DocumentPart } from './documents.js'
 import { checkSections, reportRef, REPORTS_RULE, reportsOptions, sectionInput, tableCsv, type ReportsConfig, type ReportSection } from './reports.js'
 import { alreadyKnown, LEARN_PROMPT, LOOKS_LIKE_A_LESSON, MEMORY_TOOLS, memoriesForReply, memoryOptions, memoryParts, memoryText, parseLessons, suggestionsWaiting, type MemoryConfig } from './memory.js'
@@ -856,6 +856,45 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   const redact = makeRedactor(config.redact)
+  /**
+   * The newest PDFs shared earlier (attachments.earlierPdfs, default 1) that the model reads again with this message:
+   * loaded back from the file store, as long as they fit in maxTotalBytes with this message's own pictures and PDFs.
+   * Returns the window with those parts as data, and the parts to keep.
+   */
+  async function earlierPdfs(window: UIMessage[], current: UIMessage, identity: Identity): Promise<{ window: UIMessage[]; keep: Set<unknown> }> {
+    const keep = new Set<unknown>()
+    const most = config.attachments ? config.attachments.earlierPdfs ?? 1 : 0
+    if (most <= 0) return { window, keep }
+    const sized = (url: string) => { const data = decodeDataUrl(url); return data ? data.bytes.length : Infinity }
+    let room = (config.attachments!.maxTotalBytes ?? 12 * 1024 * 1024) - current.parts.reduce((n, p) => n + (p.type === 'file' && p.url.startsWith('data:') && (p.mediaType.startsWith('image/') || p.mediaType === 'application/pdf') ? sized(p.url) : 0), 0)
+    const out = [...window]
+    for (let i = out.length - 1; i >= 0 && keep.size < most; i--) {
+      const m = out[i]!
+      if (m === current || m.role !== 'user') continue
+      const pdfs = m.parts.map((p, at) => ({ p, at })).filter(({ p, at }) => p.type === 'file' && p.mediaType === 'application/pdf' && m.parts[at + 1]?.type !== 'data-document')
+      if (!pdfs.length) continue
+      const parts = [...m.parts]
+      for (const { p, at } of pdfs.reverse()) {
+        if (keep.size >= most) break
+        const file = p as Extract<UIMessage['parts'][number], { type: 'file' }>
+        let url = file.url
+        if (url.startsWith(FILE_SCHEME)) {
+          const f = config.files ? await config.files.store.get(identity.tenantId, url.slice(FILE_SCHEME.length)).catch(() => null) : null
+          if (!f || f.userId !== identity.userId) continue
+          url = encodeDataUrl(f.mediaType, f.bytes)
+        }
+        const size = sized(url)
+        if (size > room) continue
+        room -= size
+        const loaded = { ...file, url }
+        parts[at] = loaded
+        keep.add(loaded)
+      }
+      out[i] = { ...m, parts }
+    }
+    return { window: out, keep }
+  }
+
   /** The assistant's name for this person (config.name, or what its function says), trimmed; undefined for none. */
   const nameFor = async (identity: Identity) => {
     const n = typeof config.name === 'function' ? await Promise.resolve().then(() => (config.name as (i: Identity) => unknown)(identity)).catch(() => undefined) : config.name
@@ -1164,7 +1203,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const stamped: UIMessage = { ...message, metadata: { ...(message.metadata as object | undefined), at: new Date().toISOString() } }
     const saved = config.files ? await storeFiles(stamped, config.files, { tenantId: identity.tenantId, userId: identity.userId, threadId: thread.id }) : stamped
     const plan = summaryPlan([...earlier, message], config.historyMessages ?? 30, thread.summary)
-    const history = trimToolResults(picturesOnce(plan.window, message), config.historyToolChars ?? 1500)
+    const again = await earlierPdfs(plan.window, message, identity)
+    const history = trimToolResults(picturesOnce(again.window, message, again.keep), config.historyToolChars ?? 1500)
     await storage.saveMessages(thread.id, [saved])
 
     await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first.provider, model: first.modelId, unit: 'messages', amount: 1 }])
@@ -2096,7 +2136,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const message = config.files ? await loadFiles(list[at]!, config.files.store, identity.tenantId, identity.userId) : list[at]!
     const earlier = list.slice(0, at)
     const plan = summaryPlan([...earlier, message], config.historyMessages ?? 30, thread.summary)
-    const history = trimToolResults(picturesOnce(plan.window, message), config.historyToolChars ?? 1500)
+    const again = await earlierPdfs(plan.window, message, identity)
+    const history = trimToolResults(picturesOnce(again.window, message, again.keep), config.historyToolChars ?? 1500)
     const { settings, switches } = await settingsOf(identity.tenantId)
     // Switched off since it was queued: it doesn't run (RN-5). Waited too long: it doesn't run either (RN-6).
     if (switches?.enabled === false || settings.enabled === false) return { error: 'The assistant was switched off' }

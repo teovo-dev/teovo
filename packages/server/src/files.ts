@@ -79,15 +79,16 @@ export async function loadFiles(message: UIMessage, store: FileStore, tenantId: 
 
 /**
  * The one rule for pictures in what the model sees: the newest user message keeps its pictures (as data the model can
- * read); every earlier picture becomes a short note, so a photo isn't paid for again on every later message.
+ * read); every earlier picture becomes a short note, so a photo isn't paid for again on every later message. Parts
+ * in `keep` (an earlier PDF the model still needs, see attachments.earlierPdfs) stay as they are.
  */
-export function picturesOnce(messages: UIMessage[], current: UIMessage): UIMessage[] {
+export function picturesOnce(messages: UIMessage[], current: UIMessage, keep: ReadonlySet<unknown> = new Set()): UIMessage[] {
   return messages.map((m) => {
     // A document read into text reaches the model as its text (the data-document part after it), never as the file.
     if (m === current) return m.parts.some((p, i) => p.type === 'file' && m.parts[i + 1]?.type === 'data-document')
       ? { ...m, parts: m.parts.filter((p, i) => !(p.type === 'file' && m.parts[i + 1]?.type === 'data-document')) } : m
     if (!m.parts.some((p) => p.type === 'file')) return m
-    return { ...m, parts: m.parts.map((p) => (p.type === 'file'
+    return { ...m, parts: m.parts.map((p) => (p.type === 'file' && !keep.has(p)
       ? { type: 'text' as const, text: `[${p.mediaType.startsWith('image/') ? 'picture' : 'document'}${p.filename ? `: ${p.filename.replace(/[^\w .-]/g, '').slice(0, 60)}` : ''}, shared earlier]` }
       : p)) }
   })

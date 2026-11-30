@@ -19,6 +19,13 @@ export interface AttachmentRules {
    */
   maxTotalBytes?: number
   /**
+   * How many PDFs shared earlier in the conversation the model sees again with a later message (newest first), so it
+   * can answer follow-up questions about them; each only while it fits in maxTotalBytes with that message's own
+   * pictures and PDFs. Earlier pictures, and documents read into text, never go again (their text does). Default 1;
+   * 0 sends none (the model sees "document shared earlier").
+   */
+  earlierPdfs?: number
+  /**
    * The most of each document's text the model reads, in characters; the rest is cut and the model is told. Default
    * 30,000. The text is kept with the message, so later questions in the conversation can still use it.
    */

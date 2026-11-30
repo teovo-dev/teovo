@@ -161,8 +161,10 @@ const teovo = createAssistant({
     noClaimedChanges,
     defineCheck({
       name: 'amounts-from-tools',
-      // Amounts read from a document the person shared count as looked up.
+      // Amounts read from a document the person shared count as looked up, and so do amounts when they shared a
+      // picture or a PDF (the model reads those itself, so there is no text to compare with).
       check: (r) => {
+        if (r.outside?.includes('picture') || (r.outside?.includes('document') && !r.documents.length)) return null
         const amounts = [...r.text.matchAll(/₹\s?([\d,]+(?:\.\d+)?)/g)].map((m) => m[1]!.replace(/,/g, '').replace(/\.0+$/, ''))
         const fromDocs = amounts.every((a) => r.documents.some((d) => d.text.replace(/,/g, '').includes(a)))
         return amounts.length && !fromDocs && !r.toolCalls.length && !r.cards.length

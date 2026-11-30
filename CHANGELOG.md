@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The newest PDF shared earlier in a conversation goes to the model again with later questions
+  (`attachments.earlierPdfs`, default 1, 0 for none), while it fits in `maxTotalBytes` with the new message's own
+  files, so follow-ups about it work. Earlier pictures still go once.
 - `auditAccepted: { rule | 'rule:kind': reason }`: an audit check the app has looked at is listed as accepted, with its
   reason, and `teovo audit` shows it apart. A risk can't be accepted (createAssistant refuses it). Findings about one
   card kind or tool now name it (`subject`).

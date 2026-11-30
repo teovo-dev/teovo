@@ -141,6 +141,36 @@ describe('documents in the chat', () => {
     expect(a.prompt(0)).not.toContain('ABCDEF')
   })
 
+  it('sends the newest earlier PDF again with a later question, loaded back from the file store; never an earlier picture', async () => {
+    const pdfs = (i: number, a: ReturnType<typeof app>) => a.prompt(i).split('"mediaType":"application/pdf"').length - 1
+    const a = app()
+    const one = await a.send(withFile('application/pdf', new TextEncoder().encode('%PDF-1.4 March bill'), 'march.pdf'))
+    await a.send([{ type: 'text', text: 'and the total on page 2?' }], one.thread)
+    expect(pdfs(1, a)).toBe(1)
+    expect(a.prompt(1)).not.toContain('teovo-file:')
+    // A second PDF: only the newest goes again; the first is a note.
+    await a.send(withFile('application/pdf', new TextEncoder().encode('%PDF-1.4 April bill'), 'april.pdf', 'now this one'), one.thread)
+    await a.send([{ type: 'text', text: 'compare' }], one.thread)
+    expect(pdfs(3, a)).toBe(1)
+    expect(a.prompt(3)).toContain('[document: march.pdf, shared earlier]')
+    // A picture shared earlier is never sent again.
+    const b = app()
+    const pic = await b.send(withFile('image/png', new Uint8Array([137, 80, 78, 71]), 'bill.png'))
+    await b.send([{ type: 'text', text: 'and?' }], pic.thread)
+    expect(b.prompt(1)).toContain('[picture: bill.png, shared earlier]')
+  })
+
+  it('earlierPdfs: 0 sends none; one that would not fit with the new message\'s files is a note', async () => {
+    const a = app({ attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES], earlierPdfs: 0 } })
+    const one = await a.send(withFile('application/pdf', new TextEncoder().encode('%PDF-1.4 bill'), 'bill.pdf'))
+    await a.send([{ type: 'text', text: 'and?' }], one.thread)
+    expect(a.prompt(1)).toContain('[document: bill.pdf, shared earlier]')
+    const b = app({ attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES], maxTotalBytes: 30 } })
+    const two = await b.send(withFile('application/pdf', new TextEncoder().encode('%PDF-1.4 a bill of 24 b'), 'bill.pdf'))
+    await b.send(withFile('image/png', new Uint8Array(10), 'photo.png', 'and this photo?'), two.thread)
+    expect(b.prompt(1)).toContain('[document: bill.pdf, shared earlier]')
+  })
+
   it('sends a PDF to the model as a file, unless the app reads it into text', async () => {
     const pdf = new TextEncoder().encode('%PDF-1.4 fake')
     const a = app()
