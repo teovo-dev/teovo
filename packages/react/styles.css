@@ -248,6 +248,7 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 
 /* ---------- Composer ---------- */
 .tv-input { padding: 0 12px 12px; }
+.tv-input.tv-dropping .tv-composer { outline: 2px dashed var(--tv-accent); outline-offset: 2px; }
 .tv-page { display: flex; align-items: center; gap: 6px; padding: 0 4px 6px; color: var(--tv-muted); font-size: 0.8125em; min-width: 0; }
 .tv-page svg { flex: none; width: 13px; height: 13px; }
 .tv-page span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
