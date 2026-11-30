@@ -16,14 +16,16 @@ const asDataUrl = (blob: Blob, name: string) => new Promise<string>((resolve, re
 
 /**
  * Redraw a photo at most SHRINK_SIDE pixels on its long side, as JPEG. A phone photo goes from a few MB to a few
- * hundred KB, which is plenty for reading a bill. Returns the original where the browser can't redraw it.
+ * hundred KB, which is plenty for reading a bill. A GIF is redrawn as a PNG of its first frame. Returns the original
+ * where the browser can't redraw it.
  */
 export async function shrinkPicture(file: Blob): Promise<Blob> {
-  if (!file.type.startsWith('image/') || file.type === 'image/gif' || typeof createImageBitmap !== 'function' || typeof document === 'undefined') return file
+  if (!file.type.startsWith('image/') || typeof createImageBitmap !== 'function' || typeof document === 'undefined') return file
+  const gif = file.type === 'image/gif'
   try {
     const bmp = await createImageBitmap(file)
     const long = Math.max(bmp.width, bmp.height)
-    if (long <= SHRINK_SIDE && file.size <= SHRINK_BYTES) { bmp.close(); return file }
+    if (long <= SHRINK_SIDE && file.size <= SHRINK_BYTES && !gif) { bmp.close(); return file }
     const scale = Math.min(1, SHRINK_SIDE / long)
     const canvas = document.createElement('canvas')
     canvas.width = Math.round(bmp.width * scale)
@@ -32,8 +34,9 @@ export async function shrinkPicture(file: Blob): Promise<Blob> {
     if (!ctx) { bmp.close(); return file }
     ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height)
     bmp.close()
-    const out = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/jpeg', 0.85))
-    return out && out.size < file.size ? out : file
+    // A GIF becomes a PNG of its first frame (models take PNG, not GIF), even when that is larger.
+    const out = await new Promise<Blob | null>((res) => (gif ? canvas.toBlob(res, 'image/png') : canvas.toBlob(res, 'image/jpeg', 0.85)))
+    return out && (gif || out.size < file.size) ? out : file
   } catch {
     return file
   }
@@ -43,8 +46,12 @@ export async function shrinkPicture(file: Blob): Promise<Blob> {
 const BY_ENDING: Record<string, string> = {
   md: 'text/markdown', markdown: 'text/markdown', txt: 'text/plain', csv: 'text/csv', json: 'application/json', pdf: 'application/pdf',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  odt: 'application/vnd.oasis.opendocument.text', ods: 'application/vnd.oasis.opendocument.spreadsheet', odp: 'application/vnd.oasis.opendocument.presentation',
+  rtf: 'application/rtf', html: 'text/html', htm: 'text/html', tsv: 'text/tab-separated-values',
 }
-const SAME: Record<string, string> = { 'text/x-markdown': 'text/markdown', 'application/csv': 'text/csv', 'text/x-csv': 'text/csv' }
+const SAME: Record<string, string> = { 'text/x-markdown': 'text/markdown', 'application/csv': 'text/csv', 'text/x-csv': 'text/csv', 'text/rtf': 'application/rtf', 'application/x-rtf': 'application/rtf' }
 
 /** A file's media type, from its ending where the browser gives none (Markdown on most systems). */
 export function typeOf(file: { name: string; type: string }): string {
@@ -55,12 +62,14 @@ export function typeOf(file: { name: string; type: string }): string {
 /** The picker's accept list for these types, with endings for the ones browsers don't know by type. */
 export function acceptFor(types: readonly string[]): string {
   const endings = Object.entries(BY_ENDING).filter(([, t]) => types.includes(t)).map(([e]) => `.${e}`)
-  return [...types, ...endings].join(',')
+  // GIFs are sent as PNGs (see shrinkPicture), so they can be picked wherever PNGs are taken.
+  const gif = types.includes('image/png') && !types.includes('image/gif') ? ['image/gif', '.gif'] : []
+  return [...types, ...endings, ...gif].join(',')
 }
 
 export async function readFile(file: File): Promise<PendingFile> {
   const small = await shrinkPicture(file)
-  const name = small === file ? file.name : file.name.replace(/\.\w+$/, '') + '.jpg'
+  const name = small === file ? file.name : file.name.replace(/\.\w+$/, '') + (small.type === 'image/png' ? '.png' : '.jpg')
   const mediaType = small === file ? typeOf(file) : small.type
   // The data: URL carries the type the server checks, so it is the same one.
   const url = (await asDataUrl(small, file.name)).replace(/^data:[^;,]*/, `data:${mediaType}`)

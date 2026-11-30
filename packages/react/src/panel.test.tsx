@@ -952,7 +952,7 @@ describe('AssistantPanel', () => {
     const s = server([say('It lists two tasks.')], true, {}, { attachments: { types: ['image/png', 'text/markdown', 'application/pdf'] }, files: { store: files } })
     render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantPanel attach /></AssistantProvider>)
     const input = await screen.findByLabelText('Attach files')
-    expect(input.getAttribute('accept')).toBe('image/png,text/markdown,application/pdf,.md,.markdown,.pdf')
+    expect(input.getAttribute('accept')).toBe('image/png,text/markdown,application/pdf,.md,.markdown,.pdf,image/gif,.gif')
     expect(screen.getByRole('button', { name: 'Attach a file' })).toBeTruthy()
     await userEvent.upload(input, new File(['# Tasks\n- bake\n- deliver'], 'notes.md', { type: '' }))
     expect((await screen.findByTitle('notes.md')).textContent).toContain('notes.md')

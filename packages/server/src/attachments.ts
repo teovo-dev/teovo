@@ -4,8 +4,8 @@ import { IMAGE_TYPES, typeName, type ReadText } from './documents.js'
 /** Pictures and documents the user may attach, e.g. a photo of a bill, a screenshot, a PDF or a Word file. */
 export interface AttachmentRules {
   /**
-   * Media types allowed. Default: JPEG, PNG and WebP images (IMAGE_TYPES). Add DOCUMENT_TYPES for PDFs, Word (.docx)
-   * and text files (plain, Markdown, CSV, JSON): `types: [...IMAGE_TYPES, ...DOCUMENT_TYPES]`.
+   * Media types allowed. Default: JPEG, PNG and WebP images (IMAGE_TYPES). Add DOCUMENT_TYPES for PDFs, office files (Word,
+   * PowerPoint, Excel, OpenDocument, RTF, HTML) and text files (plain, Markdown, CSV, TSV, JSON): `types: [...IMAGE_TYPES, ...DOCUMENT_TYPES]`.
    */
   types?: readonly string[]
   /** Largest file, in bytes, after base64 decoding. Default 5 MB. */
