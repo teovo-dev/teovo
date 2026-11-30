@@ -27,7 +27,7 @@ async function until(check: () => boolean | Promise<boolean>, ms = 3000) {
 type Mem = ReturnType<typeof memoryStorage>
 
 /** One server of the app: its own assistant, sharing the storage (the database) with the others. */
-function server(storage: Mem, steps: Step[], opts: { slow?: Promise<void>; runs?: AssistantConfig['runs']; who?: { current: Identity } } = {}) {
+function server(storage: Mem, steps: Parameters<typeof scriptedModel>[0], opts: { slow?: Promise<void>; runs?: AssistantConfig['runs']; who?: { current: Identity }; on?: AssistantConfig['on'] } = {}) {
   const who = opts.who ?? { current: nisha }
   const model = scriptedModel(steps, { modelId: 'gemini-test' })
   const teovo = createAssistant({
@@ -37,6 +37,7 @@ function server(storage: Mem, steps: Step[], opts: { slow?: Promise<void>; runs?
       defineTool({ name: 'add_up', kind: 'read', description: 'Adds up', input: z.object({}), run: async () => { await opts.slow; return { total: 250 } } }),
     ],
     runs: { heartbeatMs: 10, pollMs: 10, flushMs: 5, asUser: () => ({ db: 'worker' }), ...opts.runs },
+    ...(opts.on ? { on: opts.on } : {}),
   })
   return { teovo, model, who }
 }
@@ -172,6 +173,57 @@ describe('long runs', () => {
     expect((await get(b.teovo, `/threads/${threadId}/stream`)).status).toBe(204)
   })
 
+  it('a model that refuses the replayed steps is asked again with them told as a note, and the panel sees no error', async () => {
+    const storage = memoryStorage()
+    const stuck = gate()
+    const a = server(storage, [callTool('list_orders', {}), callTool('add_up', {}), say('A late answer')], { slow: stuck.p, runs: { heartbeatMs: 60_000, leaseMs: 40 } })
+    // Server B's model won't take another try's tool calls back (as a provider can refuse a call it can't check).
+    const errors: string[] = []
+    const b = server(storage, (prompt) => {
+      if (JSON.stringify(prompt).includes('"type":"tool-call"')) throw new Error('Bad Request: function call turn is not valid here')
+      return say('Order 4 owes 250.')
+    }, { on: { error: (e) => errors.push(e instanceof Error ? e.message : String(e)) } })
+    const res = await send(a.teovo, 'who owes money?')
+    const threadId = res.headers.get('x-teovo-thread')!
+    const r = reader(res)
+    await until(() => r.chunks.filter((c) => c.type === 'data-step').length >= 3)
+    await until(async () => (await storage.queue.waiting(5)).length === 1)
+    expect(await b.teovo.work()).toBe(1)
+    const kept = (await storage.queue.events(runOf(storage).id, 2, -1)).flatMap((e) => e.chunks as { type: string; delta?: string }[])
+    expect(kept.filter((c) => c.type === 'error')).toEqual([])
+    expect(kept.filter((c) => c.type === 'tool-output-available')).toHaveLength(1)   // A's list_orders, sent again
+    expect(kept.filter((c) => c.type === 'text-delta').map((c) => c.delta).join('')).toBe('Order 4 owes 250.')
+    expect(runOf(storage)).toMatchObject({ status: 'done', attempts: 2 })
+    // Asked again with what A found, in words, and told not to run it again.
+    const told = JSON.stringify(b.model.doStreamCalls.at(-1)!.prompt)
+    expect(told).toContain('carried on')
+    expect(told).toContain('You called list_orders')
+    expect(told).toContain('\\"due\\":250')
+    expect(told).not.toContain('"type":"tool-call"')
+    expect(errors.some((m) => m.includes('refused by the model'))).toBe(true)
+    const saved = await reply(storage, threadId)
+    expect(saved?.parts.filter((p) => p.type.startsWith('tool-')).map((p) => p.type)).toEqual(['tool-list_orders'])
+    stuck.open()
+    await r.done
+  })
+
+  it('a resumed reply whose model fails for good still ends failed, with the sentence', async () => {
+    const storage = memoryStorage()
+    const stuck = gate()
+    const a = server(storage, [callTool('list_orders', {}), callTool('add_up', {}), say('A late answer')], { slow: stuck.p, runs: { heartbeatMs: 60_000, leaseMs: 40 } })
+    const b = server(storage, () => { throw new Error('Service unavailable') })
+    const res = await send(a.teovo, 'who owes money?')
+    const r = reader(res)
+    await until(() => r.chunks.filter((c) => c.type === 'data-step').length >= 3)
+    await until(async () => (await storage.queue.waiting(5)).length === 1)
+    expect(await b.teovo.work()).toBe(1)
+    expect(runOf(storage).status).toBe('failed')
+    const kept = (await storage.queue.events(runOf(storage).id, 2, -1)).flatMap((e) => e.chunks as { type: string }[])
+    expect(kept.some((c) => c.type === 'error' && JSON.stringify(c).includes('could not finish'))).toBe(true)
+    stuck.open()
+    await r.done
+  })
+
   it('with inline: false, a worker runs it and the request sends it from the log', async () => {
     const storage = memoryStorage()
     const api = server(storage, [], { runs: { inline: false } })
@@ -250,6 +302,10 @@ describe('long runs', () => {
     await stopping
     expect(await b.teovo.work()).toBe(1)
     expect((await reply(storage, threadId))?.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text)).toEqual(['Order 4 owes 250.'])
+    // B carried on from A's finished list_orders, in a try of its own: nothing run twice, nothing logged twice.
+    expect(storage.steps.filter((s) => s.name === 'list_orders')).toHaveLength(1)
+    expect(runOf(storage).attempts).toBe(2)
+    expect((await storage.queue.events(runOf(storage).id, 2, -1)).flatMap((e) => e.chunks as { type: string }[]).filter((c) => c.type === 'start')).toHaveLength(1)
     await res.body!.cancel()
   })
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A reply carried on by another server whose model refuses the replayed tool calls (a provider that won't take
+  back another try's calls) is asked again with those steps told as a note, instead of failing. `on.error` hears it.
+- `memoryStorage`'s queue no longer sets a handed-back run's attempts back by one (Postgres and Supabase never did),
+  so the next try finds the finished steps instead of running them again and logging over them.
 - Stop pressed while the message was still on its way (before the server answered) let the reply run on with long
   runs: the panel dropped the request and never learned which reply to stop. Now the request goes on, and the reply
   is stopped as soon as the server answers (stream and poll).

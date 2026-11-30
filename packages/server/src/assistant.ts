@@ -590,6 +590,28 @@ function finishedSteps(chunks: Chunk[]): Chunk[] {
   return chunks.slice(0, keep)
 }
 
+/**
+ * A resumed reply's finished steps, told to the model in words: for when it refuses them as tool calls (a provider
+ * that won't take back another try's calls). Tool results go as they were sent before, outside text still fenced.
+ */
+export function doneSoFar(partial: UIMessage, card: (c: StoredCard) => string): string {
+  const clip = (v: unknown) => { const t = typeof v === 'string' ? v : JSON.stringify(v) ?? ''; return t.length > 2000 ? `${t.slice(0, 2000)}…` : t }
+  const lines: string[] = []
+  for (const p of partial.parts) {
+    if (p.type === 'text' && p.text.trim()) lines.push(`You wrote: ${clip(p.text)}`)
+    else if (p.type === 'data-card') lines.push(`You prepared a card. ${card(p.data as StoredCard)}`)
+    else if (p.type.startsWith('tool-') || p.type === 'dynamic-tool') {
+      const t = p as { type: string; toolName?: string; input?: unknown; state?: string; output?: unknown; errorText?: string }
+      const name = t.toolName ?? t.type.slice(5)
+      if (t.state === 'output-available') lines.push(`You called ${name} with ${clip(t.input)}. It returned: ${clip(t.output)}`)
+      else if (t.state === 'output-error') lines.push(`You called ${name} with ${clip(t.input)}. It failed: ${clip(t.errorText)}`)
+    }
+  }
+  return `[From the app: your reply to the message above was cut off when its server stopped, and is being carried on. ` +
+    `Before that you had already done this, and the user has seen it:\n${lines.join('\n').slice(0, 12_000)}\n` +
+    `Carry on from there: don't call those tools again for the same thing, and don't prepare those cards again.]`
+}
+
 /** The message a stream of chunks builds, as the panel would show it. */
 async function messageOf(chunks: Chunk[]): Promise<UIMessage | undefined> {
   let last: UIMessage | undefined
@@ -1645,7 +1667,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             flush() { ended() },
           })))
         }
-        const modelMessages = await convertToModelMessages(rc.partial ? [...history, rc.partial] as typeof history : history, {
+        const toModel = (list: typeof history) => convertToModelMessages(list, {
             // Earlier cards reach the model with their status now, so it knows what the user confirmed or skipped.
             convertDataPart: (p) => {
               if (p.type === 'data-view') {
@@ -1664,6 +1686,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               return { type: 'text', text: cardForModel(statuses.get(c.id) ?? c) }
             },
           })
+        let modelMessages = await toModel(rc.partial ? [...history, rc.partial] as typeof history : history)
+        // A resumed reply's first round, until it writes something: an error then means the model refused the
+        // replayed steps (a provider that won't take another try's tool calls back), and is not shown (see below).
+        let guardReplay = Boolean(rc.partial)
+        let replayRefused = false
         const run = (messages: ModelMessage[]) => {
           // Messages sent mid-reply (midReply 'join') are steered into this generation at its next step.
           const steering = createSteering()
@@ -1689,7 +1716,22 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             abortSignal: signal,
           })
           // Our sentence for the user, not the SDK's "An error occurred."; tool errors still reach the model as they are.
-          send(toUIMessageStream({ stream: r.stream, sendStart: false, sendFinish: false, onError: () => FAILED, redactToolErrors: false }))
+          const ui = toUIMessageStream({ stream: r.stream, sendStart: false, sendFinish: false, onError: () => FAILED, redactToolErrors: false })
+          if (!guardReplay) { send(ui); return r }
+          guardReplay = false
+          // Held until the round writes something, so a refusal leaves nothing on the panel.
+          let wrote = false
+          const waiting: Chunk[] = []
+          send(ui.pipeThrough(new TransformStream<InferUIMessageChunk<UIMessage>, InferUIMessageChunk<UIMessage>>({
+            transform(c, out) {
+              if (wrote) { out.enqueue(c); return }
+              if (c.type === 'error') { replayRefused = true; return }
+              if (c.type === 'start-step') { waiting.push(c as Chunk); return }
+              wrote = true
+              for (const w of waiting) out.enqueue(w as InferUIMessageChunk<UIMessage>)
+              out.enqueue(c)
+            },
+          })))
           return r
         }
         const text0 = text   // the user's message, before `text` below starts holding the reply
@@ -1731,6 +1773,16 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           }
         })()
         let result = run(modelMessages)
+        if (rc.partial) {
+          // The model refused the replayed steps: ask again with them told as a note instead of as tool calls.
+          await Promise.resolve(result.text).catch(() => {})
+          if (replayRefused && !signal.aborted) {
+            config.on?.error?.(new Error(`A resumed reply's steps were refused by the model, so they were told as a note instead: ${streamError instanceof Error ? streamError.message : String(streamError)}`), { identity, threadId: thread.id })
+            streamError = undefined
+            modelMessages = [...(await toModel(history)), { role: 'user', content: doneSoFar(rc.partial, (c) => cardForModel(statuses.get(c.id) ?? c)) }]
+            result = run(modelMessages)
+          }
+        }
         const results = [result]
         try {
           let text = await result.text
