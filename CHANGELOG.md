@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Stop pressed while the message was still on its way (before the server answered) let the reply run on with long
+  runs: the panel dropped the request and never learned which reply to stop. Now the request goes on, and the reply
+  is stopped as soon as the server answers (stream and poll).
 - `risk: 'none'` on a card applier, for harmless work with nothing to undo (re-run a check, refresh numbers): done
   as the card is made, even after outside text, shown done with no Undo, at most `cardRules.harmlessPerReply` (3) per
   reply. createAssistant refuses it with `reach: 'outside'`; `teovo audit` asks for a look at each such kind.
