@@ -809,6 +809,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
   for (const [kind, h] of Object.entries(config.cards ?? {})) {
     if (!('inApp' in h) && h.risk === 'gated' && !h.undo && !(h.snapshot && h.restore)) throw new Error(`createAssistant: cards.${kind} is 'gated' but can't be undone; give it undo (or snapshot and restore)`)
+    // Harmless work only: something that reaches outside the app is never done without Confirm after outside text.
+    if (!('inApp' in h) && h.risk === 'none' && h.reach === 'outside') throw new Error(`createAssistant: cards.${kind} reaches outside the app, so it can't be 'none'; use 'low' or Confirm`)
   }
   /** The fingerprint of the record a new card changes, when its applier says how to read that record (`current`). */
   const recordVersionOf = async (p: Proposal, ctx: ToolContext<DB>): Promise<string | undefined> => {
@@ -1204,6 +1206,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     }
     const statuses = new Map((await storage.listCards(thread.id)).map((c) => [c.id, c]))
     let gatedNow = 0   // 'gated' changes applied without Confirm in this reply (cardRules.gatedPerReply)
+    let harmlessNow = 0   // 'none' changes done without Confirm in this reply (cardRules.harmlessPerReply)
     // Documents the person shared in the conversation the model still sees: a done-check can accept what they say.
     const sharedDocs = history.flatMap((m) => m.parts.flatMap((x) => (x.type === 'data-document' ? [{ ...((x.data as DocumentPart).filename ? { filename: (x.data as DocumentPart).filename } : {}), text: (x.data as DocumentPart).text }] : [])))
     const nonce = crypto.randomUUID().slice(0, 8)
@@ -1351,17 +1354,20 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                   await storage.saveCard(card)
                   await logEvent(card, 'proposed', identity!)
                   config.on?.card?.(card)
-                  // A change whose level allows it is applied now, with Undo on the card, when it is safe to (see
-                  // CardApplier.risk): 'low' only before any outside text, 'gated' after it too, up to a cap per reply.
+                  // A change whose level allows it is applied now, when it is safe to (see CardApplier.risk): 'low'
+                  // only before any outside text, 'gated' after it too, up to a cap per reply, both with Undo on the
+                  // card; 'none' (harmless, nothing to undo) after outside text too, up to its own cap.
                   const applier = config.cards?.[card.kind]
                   const level = applier && !('inApp' in applier) ? changeLevel(applier, settings.changeLevels?.[card.kind]) : 'confirm'
                   const tainted = Boolean(card.untrustedSources?.length)
                   const undoable = applier && !('inApp' in applier) && Boolean(applier.undo || (applier.snapshot && applier.restore))
+                  const room = level === 'gated' ? gatedNow < (rules.gatedPerReply ?? 3) : level === 'none' ? harmlessNow < (rules.harmlessPerReply ?? 3) : !tainted
                   let applied: StoredCard | undefined
-                  if (applier && !('inApp' in applier) && level !== 'confirm' && undoable && !applier.approval && (level === 'gated' ? gatedNow < (rules.gatedPerReply ?? 3) : !tainted) &&
+                  if (applier && !('inApp' in applier) && level !== 'confirm' && (undoable || level === 'none') && !applier.approval && room &&
                     (!applier.roles || applier.roles.includes(identity!.role)) && (message.metadata as { from?: string } | undefined)?.from !== 'app') {
                     try {
                       if (level === 'gated') gatedNow++
+                      if (level === 'none') harmlessNow++
                       applied = await decide({ storage, appliers: config.cards!, rules, identity: identity!, id: card.id, decision: 'confirm', ctx: async () => ctx, atOnce: true })
                       await logEvent(applied, 'confirmed', identity!, { action: 'card.applied_at_once' })
                       config.on?.decision?.(applied, 'confirm', identity!)
@@ -1374,6 +1380,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                   happened.cards.push({ id: card.id, kind: card.kind, title: card.title, applied: Boolean(applied) })
                   shown = true
                   writer.write({ type: 'data-card', id: card.id, data: publicCard(applied ?? card) })
+                  if (applied && !applied.reversible) {
+                    return `DONE. "${p.title}": it was done at once; the card shows it done. There is nothing to undo. In your reply, say it is done.`
+                  }
                   if (applied) {
                     return `DONE. "${p.title}": it was applied at once; the card shows it with an Undo button. ` +
                       'In your reply, say it is done and that they can undo it from the card.'

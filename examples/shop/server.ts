@@ -27,6 +27,8 @@ type AppJob = { runId: string; priority: number; again: boolean }
 const appJobs: AppJob[] = []
 
 const pool = new pg.Pool({ connectionString: dbUrl, options: '-c search_path=teovo_demo' })
+// An idle connection the database closed (a restart) is dropped and replaced; without this listener it ends the process.
+pool.on('error', (e) => console.error('[db] idle connection closed:', e.message))
 await pool.query('create schema if not exists teovo_demo')
 const query = (text: string, params?: unknown[]) => pool.query(text, params as unknown[])
 console.log('migrations applied:', await migrate(query, { features: { proposals: true, files: true } }))
@@ -294,6 +296,11 @@ const teovo = createAssistant({
       },
     }),
     defineTool({
+      name: 'recheck_upi', kind: 'propose', description: 'Ask the UPI gateway again whether a payment for an order came through (e.g. the customer says they paid). Only checks; it records nothing.',
+      input: z.object({ no: z.number().int() }),
+      run: ({ no }) => { const o = order(no); return { kind: 'recheck_upi', title: `Check UPI again for order #${no} (${customerOf(o).name})`, payload: { no } } },
+    }),
+    defineTool({
       name: 'restock', kind: 'propose', description: 'Prepare adding freshly baked or bought stock to a product (qty is how many to add).',
       input: z.object({ product: z.string(), qty: z.number().int().positive() }),
       run: ({ product: name, qty }) => {
@@ -386,6 +393,12 @@ const teovo = createAssistant({
         return { undo: { no, old }, note: `Order #${no} is ${status}${after}` }
       },
       undo: (u) => { const { no, old } = u as { no: number; old: Status }; order(no).status = old },
+    },
+    recheck_upi: {
+      // Harmless: it only asks the gateway again and records nothing, so it runs at once, even after a customer note,
+      // with no Undo (at most 3 in one reply). The demo gateway never has anything new.
+      risk: 'none',
+      apply: ({ no }: { no: number }) => { order(no); return { note: `Checked with UPI: no new payment for order #${no}` } },
     },
     restock: {
       current: ({ id }: { id: string }) => ({ stock: product(id).stock }),

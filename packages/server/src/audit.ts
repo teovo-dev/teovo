@@ -22,13 +22,17 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
 
   for (const [kind, h] of Object.entries(cards)) {
     if ('inApp' in h) continue
-    if (!h.undo && !h.restore) add('risk', 'card-without-undo', `Cards of kind "${kind}" can't be undone: give the applier undo (or snapshot and restore).`)
+    if (!h.undo && !h.restore && h.risk !== 'none') add('risk', 'card-without-undo', `Cards of kind "${kind}" can't be undone: give the applier undo (or snapshot and restore).`)
     if (h.snapshot && !h.restore) add('risk', 'snapshot-without-restore', `Cards of kind "${kind}" save a snapshot but have no restore to put it back.`)
     if (!h.current) add('check', 'card-without-current', `Cards of kind "${kind}" have no current, so Confirm can't tell if the record changed since the card was made.`)
     if (h.risk === 'low' && !h.undo && !h.restore) add('check', 'low-risk-without-undo', `Cards of kind "${kind}" are low risk but have no undo, so they always wait for Confirm.`)
     if (h.risk === 'gated') {
       if (h.reach === 'outside') add('risk', 'gated-reaches-outside', `Cards of kind "${kind}" reach outside the app but are 'gated': after reading outside text they still go out without Confirm. Use 'low' or Confirm, unless apply really holds them for review.`)
       else add('check', 'gated-change', `Cards of kind "${kind}" are 'gated': applied without Confirm even after outside text. Make sure apply holds the work for review when ctx.change.outside is set.`)
+    }
+    if (h.risk === 'none') {
+      add('check', 'harmless-change', `Cards of kind "${kind}" are 'none': done without Confirm even after outside text, with no Undo. Make sure they only add fresh results (a re-run, a refresh), change nothing people rely on, and cost little.`)
+      if (h.undo || h.restore) add('check', 'harmless-with-undo', `Cards of kind "${kind}" are 'none' but can be undone. If the change needs taking back, it isn't harmless: use 'low' (or 'gated').`)
     }
     if (h.risk === 'low' && h.reach === 'outside') add('check', 'low-reaches-outside', `Cards of kind "${kind}" reach outside the app and are applied without Confirm when no outside text was read. Make sure Undo really takes them back.`)
   }
