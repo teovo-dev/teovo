@@ -4,6 +4,7 @@ import { CHECK_FAILED, firstProblem, refusedNote, type DoneCheck } from './check
 import { runTrace } from './trace.js'
 import { fallbackModel } from './fallback.js'
 import { REPLY_TOOL_RULE, withReplyTool } from './reply-tool.js'
+import { withLeanTools } from './lean-tools.js'
 import { approveCard, CardError, cardForModel, changeLevel, decide, publicCard, type CardApplier, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
@@ -1653,7 +1654,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // Tools only read, propose or offer buttons; none writes during a run, so switching model is always safe.
         let usedModel = first
         let fellFrom: { model: string; error: unknown } | undefined   // for alerts: the first model that failed
-        const answerTool = (m: LanguageModelV4) => (config.replyTool ? withReplyTool(m) : m)
+        const answerTool = (m: LanguageModelV4) => withLeanTools(config.replyTool ? withReplyTool(m) : m)
         const model = answerTool(fallbackModel(models, () => true, (from, e) => {
           const i = models.findIndex((m) => m.modelId === from)
           usedModel = models[i + 1] ?? usedModel

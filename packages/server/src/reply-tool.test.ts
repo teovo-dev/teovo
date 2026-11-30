@@ -74,3 +74,15 @@ describe('replyTool', () => {
     expect(JSON.stringify(m.doStreamCalls[0]!.prompt[0])).not.toContain('follow_ups')
   })
 })
+
+describe('lean tool schemas', () => {
+  it('sends each tool without its "$schema" line, and still checks the input', async () => {
+    const m = scriptedModel([callTool('list_orders', { extra: 1 }), say('Two orders are unpaid.')])
+    const r = await chat(setup(m, { replyTool: false }), 'what is unpaid?')
+    expect(r.text).toBe('Two orders are unpaid.')
+    const tools = m.doStreamCalls[0]!.tools ?? []
+    expect(tools.length).toBeGreaterThan(0)
+    for (const t of tools) expect(JSON.stringify(t)).not.toContain('$schema')
+    expect(JSON.stringify(tools.find((t) => t.name === 'list_orders'))).toContain('"type":"object"')
+  })
+})
