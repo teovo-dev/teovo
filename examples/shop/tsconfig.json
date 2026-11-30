@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "noEmit": true, "jsx": "react-jsx", "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": ["node", "vite/client"] },
-  "include": ["server.ts", "try.ts", "src", "vite.config.ts"]
+  "include": ["server.ts", "demo.ts", "demo.test.ts", "try.ts", "src", "vite.config.ts"]
 }

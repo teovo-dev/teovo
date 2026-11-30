@@ -10,16 +10,31 @@ export interface Order {
 export interface Customer { id: string; name: string; phone: string; type: string; since: string; orders: number; spent: number; due: number; lastOrder: string | null }
 export interface Product { id: string; name: string; price: number; stock: number; lowAt: number; unit: string; state: string }
 export interface Expense { id: number; amount: number; vendor: string; category: string; date: string; method: string }
-export interface Shop { today: string; orders: Order[]; customers: Customer[]; products: Product[]; expenses: Expense[] }
+export interface Shop {
+  today: string; orders: Order[]; customers: Customer[]; products: Product[]; expenses: Expense[]
+  /** Whether the server takes pictures and recordings (the public demo doesn't). */
+  uploads?: boolean
+}
 
 const empty: Shop = { today: new Date().toISOString().slice(0, 10), orders: [], customers: [], products: [], expenses: [] }
 
 /** The shop's data, refreshed every second so confirmed cards show up on the page. */
-export function useShop(): Shop & { loaded: boolean } {
-  const [data, setData] = useState<Shop & { loaded: boolean }>({ ...empty, loaded: false })
+export function useShop(): Shop & { loaded: boolean; noSession?: boolean } {
+  const [data, setData] = useState<Shop & { loaded: boolean; noSession?: boolean }>({ ...empty, loaded: false })
   useEffect(() => {
     let live = true
-    const load = () => fetch('/api/shop').then((r) => r.json()).then((d: Shop) => { if (live) setData({ ...d, loaded: true }) }).catch(() => {})
+    const load = () => fetch('/api/shop').then((r) => {
+      // The public demo knows each visitor by a cookie that comes with the page: without one (it ran out, or the
+      // browser kept it back) load the page again once for a new one, then say so instead of loading forever.
+      if (r.status === 401) {
+        let tried = true
+        try { tried = sessionStorage.getItem('demo-reloaded') === '1'; sessionStorage.setItem('demo-reloaded', '1') } catch { /* no storage */ }
+        if (!tried) location.reload()
+        else if (live) setData((d) => ({ ...d, noSession: true }))
+        return
+      }
+      return r.json().then((d: Shop) => { try { sessionStorage.removeItem('demo-reloaded') } catch { /* no storage */ } if (live) setData({ ...d, loaded: true }) })
+    }).catch(() => {})
     void load()
     const t = setInterval(load, 1000)
     return () => { live = false; clearInterval(t) }

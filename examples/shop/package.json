@@ -6,6 +6,8 @@
     "server": "tsx server.ts",
     "web": "vite",
     "dev": "npm run server & npm run web",
+    "build": "vite build",
+    "start": "node --import tsx server.ts",
     "chat": "tsx try.ts"
   },
   "dependencies": {

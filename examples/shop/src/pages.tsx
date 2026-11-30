@@ -320,7 +320,7 @@ export function Expenses({ shop }: { shop: Shop }) {
   return (
     <>
       <PageHead title="Expenses" sub={`${money(total)} in the last 30 days`}><AskButton text="I spent 450 on milk today, paid by UPI">Add an expense</AskButton></PageHead>
-      <QuickAdd />
+      <QuickAdd uploads={shop.uploads !== false} />
       <div className="grid-side">
         <section className="card flush"><div className="table-wrap"><table className="table">
           <thead><tr><th>Date</th><th>Vendor</th><th className="hide-sm">Category</th><th className="hide-sm">Paid by</th><th className="num">Amount</th></tr></thead>
@@ -410,7 +410,7 @@ export function Admin({ user }: { user: string }) {
 interface Draft { amount: number | null; vendor: string | null; category: string | null; date: string | null; method: string | null; question: string | null }
 
 /** Type a note, say it, or scan a bill: the reader fills the form; nothing is saved until Save. */
-function QuickAdd() {
+function QuickAdd({ uploads }: { uploads: boolean }) {
   const r = useReader<Draft>('expense')
   const [note, setNote] = useState('')
   const [form, setForm] = useState<Draft | null>(null)
@@ -424,13 +424,13 @@ function QuickAdd() {
   }
   return (
     <section className="card quick">
-      <div className="card-head"><h2>Quick add</h2><span className="muted small">Type it, say it, or scan a bill — then check and save</span></div>
+      <div className="card-head"><h2>Quick add</h2><span className="muted small">{uploads ? 'Type it, say it, or scan a bill — then check and save' : 'Type it — then check and save'}</span></div>
       <div className="quick-row">
         <input className="quick-input" placeholder="e.g. 2 kg butter from the dairy, 1100, UPI" value={note} onChange={(e) => setNote(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && note.trim()) void fill(note) }} />
         <button type="button" className="btn btn-soft" disabled={!note.trim() || r.busy} onClick={() => void fill(note)}>Fill</button>
-        <VoiceButton label="Say it" className="btn btn-soft" onText={(t) => { setNote(t); void fill(t) }} />
-        <label className="btn btn-soft">Scan bill<input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void fill(f); e.target.value = '' }} /></label>
+        {uploads ? <VoiceButton label="Say it" className="btn btn-soft" onText={(t) => { setNote(t); void fill(t) }} /> : null}
+        {uploads ? <label className="btn btn-soft">Scan bill<input type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) void fill(f); e.target.value = '' }} /></label> : null}
       </div>
       {r.busy ? <p className="muted small">Reading…</p> : null}
       {r.error ? <p className="due small" role="alert">{r.error}</p> : null}

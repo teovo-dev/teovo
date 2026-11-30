@@ -1,5 +1,6 @@
 // The example bakery's data: products, customers, orders with items and payments, and expenses. It lives in memory
 // and is rebuilt on each start, with dates counted back from today so the demo always looks current.
+// createShop() makes one copy; the public demo (demo.ts) makes one for each visitor.
 
 export type Status = 'New' | 'Baking' | 'Ready' | 'Delivered'
 export const STATUSES: Status[] = ['New', 'Baking', 'Ready', 'Delivered']
@@ -100,67 +101,90 @@ export function seed() {
     { id: 9, amount: 1100, vendor: 'Gas cylinder', category: 'Utilities', date: daysAgo(4), method: 'Cash' },
     { id: 10, amount: 1500, vendor: 'Oven service', category: 'Equipment', date: daysAgo(3), method: 'Cash' },
   ]
-  return { products: products.map((p) => ({ ...p })), customers, orders, expenses, nextPayment: () => payId++ }
+  return { products: products.map((p) => ({ ...p })), customers: customers.map((c) => ({ ...c })), orders, expenses, nextPayment: () => payId++ }
 }
-
-export const shop = seed()
 
 // ---------- Look-ups the tools, cards and the page share ------------------------------------------------------------
 export const paid = (o: Order) => o.payments.reduce((a, p) => a + p.amount, 0)
 export const due = (o: Order) => o.total - paid(o)
-export const customerOf = (o: Order) => shop.customers.find((c) => c.id === o.customerId)!
-export const productName = (id: string) => shop.products.find((p) => p.id === id)?.name ?? id
 export const stockState = (p: Product) => (p.stock <= 0 ? 'Out of stock' : p.stock <= p.lowAt ? 'Running low' : 'In stock')
 
-export function order(no: number) {
-  const o = shop.orders.find((x) => x.no === no)
-  if (!o) throw new Error(`There is no order #${no}.`)
-  return o
-}
+/** One shop: its own copy of the data, with the look-ups that read it. The public demo makes one per visitor (demo.ts). */
+export type Shop = ReturnType<typeof createShop>
+export function createShop() {
+  const shop = seed()
+  const customerOf = (o: Order) => shop.customers.find((c) => c.id === o.customerId)!
+  const productName = (id: string) => shop.products.find((p) => p.id === id)?.name ?? id
 
-/** One product by name or id; a sentence when none or several match. */
-export function product(name: string) {
-  const q = name.trim().toLowerCase()
-  const exact = shop.products.find((p) => p.id === q || p.name.toLowerCase() === q)
-  if (exact) return exact
-  const hits = shop.products.filter((p) => p.name.toLowerCase().includes(q) || q.includes(p.id))
-  if (hits.length === 1) return hits[0]!
-  throw new Error(hits.length ? `"${name}" matches ${hits.map((p) => p.name).join(', ')}. Which one?` : `There is no product called "${name}". Products: ${shop.products.map((p) => p.name).join(', ')}.`)
-}
-
-export function customerStats(c: Customer) {
-  const mine = shop.orders.filter((o) => o.customerId === c.id)
-  return {
-    orders: mine.length,
-    spent: mine.reduce((a, o) => a + o.total, 0),
-    due: mine.reduce((a, o) => a + due(o), 0),
-    lastOrder: mine.map((o) => o.date).sort().at(-1) ?? null,
+  function order(no: number) {
+    const o = shop.orders.find((x) => x.no === no)
+    if (!o) throw new Error(`There is no order #${no}.`)
+    return o
   }
-}
 
-/** Sales between two dates (inclusive): orders placed, their value, money collected, and the best sellers. */
-export function sales(from: string, to: string) {
-  const inRange = (d: string) => d >= from && d <= to
-  const placed = shop.orders.filter((o) => inRange(o.date))
-  const byProduct = new Map<string, { qty: number; value: number }>()
-  for (const o of placed) for (const i of o.items) {
-    const row = byProduct.get(i.productId) ?? { qty: 0, value: 0 }
-    row.qty += i.qty; row.value += i.qty * i.price
-    byProduct.set(i.productId, row)
+  /** One product by name or id; a sentence when none or several match. */
+  function product(name: string) {
+    const q = name.trim().toLowerCase()
+    const exact = shop.products.find((p) => p.id === q || p.name.toLowerCase() === q)
+    if (exact) return exact
+    const hits = shop.products.filter((p) => p.name.toLowerCase().includes(q) || q.includes(p.id))
+    if (hits.length === 1) return hits[0]!
+    throw new Error(hits.length ? `"${name}" matches ${hits.map((p) => p.name).join(', ')}. Which one?` : `There is no product called "${name}". Products: ${shop.products.map((p) => p.name).join(', ')}.`)
   }
-  return {
-    from, to,
-    orders: placed.length,
-    sales: placed.reduce((a, o) => a + o.total, 0),
-    collected: shop.orders.flatMap((o) => o.payments).filter((p) => inRange(p.date)).reduce((a, p) => a + p.amount, 0),
-    expenses: shop.expenses.filter((e) => inRange(e.date)).reduce((a, e) => a + e.amount, 0),
-    bestSellers: [...byProduct].sort((a, b) => b[1].value - a[1].value).slice(0, 5).map(([id, r]) => ({ product: productName(id), qty: r.qty, value: r.value })),
-  }
-}
 
-/** The order as the page and the tools see it: names filled in, money worked out. */
-export const orderView = (o: Order) => ({
-  no: o.no, customer: customerOf(o).name, customerId: o.customerId, date: o.date, status: o.status,
-  items: o.items.map((i) => ({ ...i, name: productName(i.productId) })), payments: o.payments,
-  total: o.total, itemsTotal: o.items.reduce((a, i) => a + i.qty * i.price, 0), paid: paid(o), due: due(o), note: o.note,
-})
+  function customerStats(c: Customer) {
+    const mine = shop.orders.filter((o) => o.customerId === c.id)
+    return {
+      orders: mine.length,
+      spent: mine.reduce((a, o) => a + o.total, 0),
+      due: mine.reduce((a, o) => a + due(o), 0),
+      lastOrder: mine.map((o) => o.date).sort().at(-1) ?? null,
+    }
+  }
+
+  /** Sales between two dates (inclusive): orders placed, their value, money collected, and the best sellers. */
+  function sales(from: string, to: string) {
+    const inRange = (d: string) => d >= from && d <= to
+    const placed = shop.orders.filter((o) => inRange(o.date))
+    const byProduct = new Map<string, { qty: number; value: number }>()
+    for (const o of placed) for (const i of o.items) {
+      const row = byProduct.get(i.productId) ?? { qty: 0, value: 0 }
+      row.qty += i.qty; row.value += i.qty * i.price
+      byProduct.set(i.productId, row)
+    }
+    return {
+      from, to,
+      orders: placed.length,
+      sales: placed.reduce((a, o) => a + o.total, 0),
+      collected: shop.orders.flatMap((o) => o.payments).filter((p) => inRange(p.date)).reduce((a, p) => a + p.amount, 0),
+      expenses: shop.expenses.filter((e) => inRange(e.date)).reduce((a, e) => a + e.amount, 0),
+      bestSellers: [...byProduct].sort((a, b) => b[1].value - a[1].value).slice(0, 5).map(([id, r]) => ({ product: productName(id), qty: r.qty, value: r.value })),
+    }
+  }
+
+  /** The order as the page and the tools see it: names filled in, money worked out. */
+  const orderView = (o: Order) => ({
+    no: o.no, customer: customerOf(o).name, customerId: o.customerId, date: o.date, status: o.status,
+    items: o.items.map((i) => ({ ...i, name: productName(i.productId) })), payments: o.payments,
+    total: o.total, itemsTotal: o.items.reduce((a, i) => a + i.qty * i.price, 0), paid: paid(o), due: due(o), note: o.note,
+  })
+
+  /** What the page shows (GET /api/shop). */
+  const view = () => ({
+    today: today(),
+    orders: shop.orders.map(orderView),
+    customers: shop.customers.map((c) => ({ ...c, ...customerStats(c) })),
+    products: shop.products.map((p) => ({ ...p, state: stockState(p) })),
+    expenses: shop.expenses,
+  })
+
+  /** Quick add's Save: one expense the person checked. Returns its id. */
+  function addExpense(v: { amount: number; vendor: string; category?: string; date?: string; method?: Method }) {
+    const id = Math.max(0, ...shop.expenses.map((e) => e.id)) + 1
+    shop.expenses.push({ id, amount: v.amount, vendor: v.vendor, category: v.category || 'Other', date: v.date || today(), method: v.method || 'Cash' })
+    return id
+  }
+
+  // The look-ups read `shop` itself, so a card that replaces a list (undoing an expense) is seen by all of them.
+  return Object.assign(shop, { customerOf, productName, order, product, customerStats, sales, orderView, view, addExpense })
+}

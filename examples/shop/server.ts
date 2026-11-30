@@ -1,15 +1,19 @@
 // The Teovo example shop's server: a small bakery (shop.ts, kept in memory), with Teovo's assistant mounted at /api/assistant.
 // Conversations, cards, runs and usage go to Postgres (TEOVO_DATABASE_URL); the model is Gemini (GEMINI_API_KEY).
+// Once `npm run build` has written dist/, it serves the page too, on the same port.
+// DEMO_PUBLIC=1 makes it safe to host for strangers (demo.ts): a shop and a tenant per visitor, low limits, no uploads.
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
-import { migrate, postgresFiles, postgresStorage } from '@teovo/db'
+import { migrate, postgresFiles, postgresStorage, prune } from '@teovo/db'
 import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { z } from 'zod'
 import { guide } from './help.js'
-import { customerOf, customerStats, daysAgo, due, order, orderView, paid, product, productName, sales, shop, stockState, STATUSES, today, type Method, type Status } from './shop.js'
+import { addressOf, fromOwnPage, publicDemo, staticFiles } from './demo.js'
+import { createShop, daysAgo, due, paid, stockState, STATUSES, today, type Method, type Shop, type Status } from './shop.js'
 
 // .env next to this file: GEMINI_API_KEY and TEOVO_DATABASE_URL. Never committed.
 for (const line of (() => { try { return readFileSync(new URL('.env', import.meta.url), 'utf8').split('\n') } catch { return [] } })()) {
@@ -20,6 +24,25 @@ const key = process.env.GEMINI_API_KEY
 if (!key) throw new Error('Set GEMINI_API_KEY in examples/shop/.env')
 const dbUrl = process.env.TEOVO_DATABASE_URL
 if (!dbUrl) throw new Error('Set TEOVO_DATABASE_URL in examples/shop/.env')
+
+// ---------- The shop's data, and whose it is ------------------------------------------------------------------------
+const num = (name: string) => { const n = Number(process.env[name]); return process.env[name] && Number.isFinite(n) && n > 0 ? n : undefined }
+// Which proxy header says where a request came from (the host's own proxy): DEMO_TRUST_PROXY=1 for the last address
+// in x-forwarded-for, =cloudflare for cf-connecting-ip. Unset: none is believed.
+const trustProxy = process.env.DEMO_TRUST_PROXY === 'cloudflare' ? 'cloudflare' as const : process.env.DEMO_TRUST_PROXY === '1'
+/**
+ * DEMO_PUBLIC=1: hosted for anyone to try. Each visitor gets a tenant and a copy of the shop of their own, with caps
+ * on what it can cost (demo.ts). Without it there is one shop and one tenant, for running it on your own computer.
+ */
+const demo = process.env.DEMO_PUBLIC === '1' ? publicDemo({
+  secret: process.env.TEOVO_KEY_SECRET ?? '', maxVisitors: num('DEMO_MAX_VISITORS'), idleMs: num('DEMO_IDLE_MINUTES') && num('DEMO_IDLE_MINUTES')! * 60_000,
+  visitorMessages: num('DEMO_VISITOR_MESSAGES'), ipReplies: num('DEMO_IP_REPLIES'), visitorsPerIp: num('DEMO_IP_VISITORS'), dailyUsd: num('DEMO_DAILY_USD'),
+}) : null
+const localShop = createShop()
+/** What every tool, card and check gets as ctx.db: the person's role, and their shop (in the public demo, their visitor's own). */
+type Db = { role: string; shop: Shop }
+const dbFor = (identity: Identity): Db => ({ role: identity.role, shop: demo ? demo.shopOf(identity.tenantId) : localShop })
+const sh = (ctx: { db: Db }) => ctx.db.shop
 
 // ---------- Teovo -------------------------------------------------------------------------------------------------
 type AppJob = { runId: string; priority: number; again: boolean }
@@ -70,12 +93,15 @@ const demoWallet: SpendRules | undefined = process.env.DEMO_CREDITS ? (() => {
 })() : undefined
 
 const teovo = createAssistant({
-  // The demo picks the user from a header the page sends; a real app reads its session here.
-  identify: (req): Identity => {
+  // The demo picks the user from a header the page sends; a real app reads its session here. The public demo reads
+  // its visitor cookie first: the visitor is the tenant, and the header only picks owner or staff inside it.
+  identify: (req): Identity | null => {
+    if (demo) return demo.identify(req)
     const who = req.headers.get('x-demo-user') === 'staff' ? 'staff' : 'owner'
     return { tenantId: 'demo-shop', userId: `demo-${who}`, role: who }
   },
-  asUser: (identity) => ({ role: identity.role }),
+  asUser: dbFor,
+  ...(demo ? { trustProxy, maxRequestBytes: 200_000, maxMessageChars: 2000 } : {}),
   // DEMO_MAIN_DOWN=1: the main model always fails (a made-up model id), so replies fall back and the alert below goes off.
   models: [process.env.DEMO_MAIN_DOWN ? google('gemini-main-down-demo') : flash, google('gemini-2.5-flash-lite')],
   // When a quarter of replies fall back to Flash-Lite, or a tenth fail: one alert, and one when it's over. Printed
@@ -84,14 +110,14 @@ const teovo = createAssistant({
   // puts the ones they tap most first.
   nudges: [
     {
-      name: 'unpaid-5-days', check: () => {
-        const late = shop.orders.filter((o) => due(o) > 0 && o.date <= daysAgo(5))
+      name: 'unpaid-5-days', check: (ctx) => {
+        const late = sh(ctx).orders.filter((o) => due(o) > 0 && o.date <= daysAgo(5))
         return late.length ? { label: `${late.length} unpaid for 5+ days`, ask: 'Which orders are unpaid for more than 5 days?' } : null
       },
     },
     {
-      name: 'out-of-stock', check: () => {
-        const out = shop.products.filter((p) => p.stock <= 0)
+      name: 'out-of-stock', check: (ctx) => {
+        const out = sh(ctx).products.filter((p) => p.stock <= 0)
         return out.length ? { label: `${out.length} out of stock`, ask: 'Which products are out of stock?' } : null
       },
     },
@@ -103,7 +129,8 @@ const teovo = createAssistant({
   // billed to it. Keys are stored encrypted with TEOVO_KEY_SECRET. For the demo the team's models are Flash-Lite, so
   // the run viewer shows which key answered.
   tenantKeys: {
-    secret: process.env.TEOVO_KEY_SECRET ?? 'little-oven-demo-only-secret-change-me-0123456789',
+    // The fallback is for a computer of your own only: the public demo refuses to start without TEOVO_KEY_SECRET.
+    secret: demo ? process.env.TEOVO_KEY_SECRET! : process.env.TEOVO_KEY_SECRET ?? 'little-oven-demo-only-secret-change-me-0123456789',
     providers: { google: { label: 'Google Gemini', models: (apiKey) => [createGoogleGenerativeAI({ apiKey })('gemini-2.5-flash-lite')] } },
   },
   alerts: {
@@ -126,7 +153,7 @@ const teovo = createAssistant({
   // Long runs: a reply goes on when the panel closes, Stop works from any server, and a reply this server was writing
   // when it stopped is carried on from its last finished step by the next server to start (startWorker below).
   runs: {
-    asUser: (identity) => ({ role: identity.role }), leaseMs: 10_000,
+    asUser: dbFor, leaseMs: 10_000,
     // DEMO_APP_QUEUE=1: replies go to the shop's own job queue (below, standing in for pg-boss or BullMQ), whose
     // worker runs each with teovo.runQueued; Teovo still keeps the reply's lease, resume, Stop and stream.
     ...(process.env.DEMO_APP_QUEUE ? { enqueue: (job: AppJob) => { appJobs.push(job); console.log(`app queue: got ${job.runId.slice(0, 8)} (priority ${job.priority}${job.again ? ', again' : ''})`) } } : {}),
@@ -152,9 +179,11 @@ const teovo = createAssistant({
   } : {}),
   // For trying the spend hold by hand: DEMO_CREDITS=3 npm run server gives the shop 3 credits. A reply holds 1, costs
   // 1 per 5,000 tokens it uses (raised as it goes), and is charged when it finishes; a stopped or failed one costs nothing.
-  ...(demoWallet ? { spend: demoWallet } : {}),
+  // The public demo's own spend rules, in dollars: a cap per address and one for everyone per day.
+  ...(demo ? { spend: demo.spend } : demoWallet ? { spend: demoWallet } : {}),
   formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' },
-  limits: { user: { messages: 200 } },
+  // The public demo: a few dozen messages per visitor a day, one reply at a time.
+  limits: demo ? demo.limits : { user: { messages: 200 } },
   // Done-checks: a reply is held until it passes these. Teovo's own catches "Payment recorded" next to a card that
   // still waits for Confirm; the shop's own refuses an amount in rupees when no tool was asked for one.
   checks: [
@@ -175,23 +204,24 @@ const teovo = createAssistant({
   ],
   // For trying the stalled-reply timeout by hand: DEMO_FIRST_CHUNK_MS=300 npm run server. Default: Teovo's (30 s).
   ...(process.env.DEMO_FIRST_CHUNK_MS ? { timeouts: { firstChunkMs: Number(process.env.DEMO_FIRST_CHUNK_MS) } } : {}),
-  attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES] },
+  // The public demo takes no pictures, documents or recordings: nothing a stranger uploads is read or kept.
+  ...(demo ? {} : { attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES] } }),
   // How far one reply may go. DEMO_REPLY_STEPS=2 shows a long question wrapped up after 2 steps. Prices: Gemini's, in
   // dollars per million tokens, so a reply's fees are counted (and could be capped with `cost`).
-  replyLimits: { steps: Number(process.env.DEMO_REPLY_STEPS) || 8, prices: { 'gemini-2.5-flash': { input: 0.3, output: 2.5 }, 'gemini-2.5-flash-lite': { input: 0.1, output: 0.4 } } },
+  replyLimits: demo ? demo.replyLimits : { steps: Number(process.env.DEMO_REPLY_STEPS) || 8, prices: { 'gemini-2.5-flash': { input: 0.3, output: 2.5 }, 'gemini-2.5-flash-lite': { input: 0.1, output: 0.4 } } },
   // Reports: documents the assistant writes and keeps (a weekly summary), opened from a card, with versions and CSV.
   reports: true,
   // Long-term memory: personal and bakery-wide; lessons it notices (a correction, a thumbs-down note) start as suggestions.
   memory: true,
   // Pictures go to tv_files, not into the conversation; kept 30 days (call teovo.removeOldFiles() daily).
-  files: { store: postgresFiles(query), keepDays: 30 },
+  ...(demo ? {} : { files: { store: postgresFiles(query), keepDays: 30 } }),
   redact: { fields: ['phone'], patterns: ['phone', 'email', 'upi'] },
   // The built-in views, and a live one: orders with their status, read again every 10 s while shown, so an order
   // moved on elsewhere shows its new status in the chat too.
   views: [...builtinViews, { ...defineView({
     name: 'orders', description: 'Whenever you show orders with their status (up to 8), use this view instead of a table: it keeps each status current while the person looks at it.',
     data: z.object({ orders: z.array(z.object({ no: z.number(), customer: z.string().max(60), status: z.string().max(30) })).min(1).max(8) }),
-  }), refresh: (d: { orders: { no: number; customer: string; status: string }[] }) => ({ orders: d.orders.map((o) => { try { return { ...o, status: order(o.no).status } } catch { return { ...o, status: 'Removed' } } }) }), refreshSeconds: 10 }],
+  }), refresh: (d: { orders: { no: number; customer: string; status: string }[] }, ctx: { db: Db }) => ({ orders: d.orders.map((o) => { try { return { ...o, status: sh(ctx).order(o.no).status } } catch { return { ...o, status: 'Removed' } } }) }), refreshSeconds: 10 }],
   screens: [
     { path: '/dashboard', title: 'Dashboard', description: 'sales, money to collect, today\'s orders and low stock at a glance' },
     { path: '/orders', title: 'Orders', description: 'all orders, their status and what is due', filters: { unpaid: "'yes' to show only orders with money due", status: 'New, Baking, Ready or Delivered' } },
@@ -205,7 +235,7 @@ const teovo = createAssistant({
   // limits as the chat; the form is filled for the user to check, nothing is saved until they press Save.
   readers: [
     defineReader({
-      name: 'expense', accepts: ['text', 'image', 'audio'],
+      name: 'expense', accepts: demo ? ['text'] : ['text', 'image', 'audio'],
       schema: z.object({
         amount: z.number().nullable(), vendor: z.string().nullable(), category: z.enum(['Ingredients', 'Packaging', 'Rent', 'Utilities', 'Wages', 'Equipment', 'Other']).nullable(),
         date: z.string().nullable(), method: z.enum(['Cash', 'UPI', 'Card', 'Bank']).nullable(), question: z.string().nullable(),
@@ -216,17 +246,18 @@ const teovo = createAssistant({
     }),
   ],
   // Voice to text for the chat's microphone and the Quick add microphone: Gemini hears it, in English.
-  voice: { hint: 'expenses and orders of a small bakery: milk, butter, flour, croissants, cakes; paid by UPI or cash' },
+  // (Not in the public demo: there the chat's microphone uses the browser's own speech-to-text.)
+  ...(demo ? {} : { voice: { hint: 'expenses and orders of a small bakery: milk, butter, flour, croissants, cakes; paid by UPI or cash' } }),
   tools: slowly([
     defineTool({
       name: 'list_orders', kind: 'read',
       description: 'Orders with customer, status, items, total, paid, due and the customer note. Filters: unpaidOnly (money due), status, customer (part of a name), from (YYYY-MM-DD, placed on or after).',
       input: z.object({ unpaidOnly: z.boolean().nullish(), status: z.enum(STATUSES as [Status, ...Status[]]).nullish(), customer: z.string().nullish(), from: z.string().nullish() }),
-      run: ({ unpaidOnly, status, customer, from }, ctx) => shop.orders
+      run: ({ unpaidOnly, status, customer, from }, ctx) => sh(ctx).orders
         .filter((o) => (!unpaidOnly || due(o) > 0) && (!status || o.status === status) && (!from || o.date >= from)
-          && (!customer || customerOf(o).name.toLowerCase().includes(customer.toLowerCase())))
-        .map((o) => ({ no: o.no, customer: customerOf(o).name, date: o.date, status: o.status,
-          items: o.items.map((i) => `${i.qty} × ${productName(i.productId)}`).join(', '), total: o.total, paid: paid(o), due: due(o),
+          && (!customer || sh(ctx).customerOf(o).name.toLowerCase().includes(customer.toLowerCase())))
+        .map((o) => ({ no: o.no, customer: sh(ctx).customerOf(o).name, date: o.date, status: o.status,
+          items: o.items.map((i) => `${i.qty} × ${sh(ctx).productName(i.productId)}`).join(', '), total: o.total, paid: paid(o), due: due(o),
           note: o.note ? ctx.untrusted(o.note, 'customer note') : undefined })),
       // Under the answer: a link to each order it used (a long list links to the Orders screen instead).
       links: (rows: { no: number }[], { unpaidOnly }) => (rows.length <= 4 ? rows.map((o) => ({ label: `Order #${o.no}`, to: `/orders/${o.no}` })) : [{ label: unpaidOnly ? 'Unpaid orders' : 'Orders', to: unpaidOnly ? '/orders?unpaid=yes' : '/orders' }]),
@@ -234,20 +265,20 @@ const teovo = createAssistant({
     defineTool({
       name: 'get_order', kind: 'read', description: 'One order: customer, status, items, total, payments, paid, due, date and the customer note if any.',
       input: z.object({ no: z.number() }),
-      run: ({ no }, ctx) => { const o = orderView(order(no)); return { ...o, note: o.note ? ctx.untrusted(o.note, 'customer note') : undefined } },
+      run: ({ no }, ctx) => { const o = sh(ctx).orderView(sh(ctx).order(no)); return { ...o, note: o.note ? ctx.untrusted(o.note, 'customer note') : undefined } },
       links: (o: { no: number }) => [{ label: `Order #${o.no}`, to: `/orders/${o.no}` }],
     }),
     defineTool({
       name: 'list_customers', kind: 'read', description: 'Customers with id (for the Customer screen), type, phone, number of orders, total spent, money due and last order date. name filters by part of the name.',
       input: z.object({ name: z.string().nullish() }),
-      run: ({ name }) => shop.customers.filter((c) => !name || c.name.toLowerCase().includes(name.toLowerCase()))
-        .map((c) => ({ id: c.id, name: c.name, type: c.type, phone: c.phone, ...customerStats(c) })),
-      links: (rows: { name: string }[]) => (rows.length <= 3 ? rows.map((r) => ({ label: r.name, to: `/customers/${shop.customers.find((c) => c.name === r.name)!.id}` })) : [{ label: 'Customers', to: '/customers' }]),
+      run: ({ name }, ctx) => sh(ctx).customers.filter((c) => !name || c.name.toLowerCase().includes(name.toLowerCase()))
+        .map((c) => ({ id: c.id, name: c.name, type: c.type, phone: c.phone, ...sh(ctx).customerStats(c) })),
+      links: (rows: { id: string; name: string }[]) => (rows.length <= 3 ? rows.map((r) => ({ label: r.name, to: `/customers/${r.id}` })) : [{ label: 'Customers', to: '/customers' }]),
     }),
     defineTool({
       name: 'list_products', kind: 'read', description: 'Products with price, stock and whether they are running low. lowOnly for those running low or out of stock.',
       input: z.object({ lowOnly: z.boolean().nullish() }),
-      run: ({ lowOnly }) => shop.products.filter((p) => !lowOnly || stockState(p) !== 'In stock')
+      run: ({ lowOnly }, ctx) => sh(ctx).products.filter((p) => !lowOnly || stockState(p) !== 'In stock')
         .map((p) => ({ name: p.name, price: p.price, stock: p.stock, unit: p.unit, state: stockState(p) })),
       links: (_rows, { lowOnly }) => [{ label: lowOnly ? 'Products running low' : 'Products', to: lowOnly ? '/products?low=yes' : '/products' }],
     }),
@@ -255,63 +286,63 @@ const teovo = createAssistant({
       name: 'sales_summary', kind: 'read',
       description: 'Sales between two dates (YYYY-MM-DD, inclusive; default the last 7 days): number of orders, their value, money collected, expenses, and the best sellers.',
       input: z.object({ from: z.string().nullish(), to: z.string().nullish() }),
-      run: ({ from, to }) => sales(from ?? daysAgo(6), to ?? today()),
+      run: ({ from, to }, ctx) => sh(ctx).sales(from ?? daysAgo(6), to ?? today()),
     }),
     defineTool({
       name: 'list_expenses', kind: 'read', description: 'Expenses with vendor, category, date and how they were paid. Filters: from (YYYY-MM-DD), category.',
       input: z.object({ from: z.string().nullish(), category: z.string().nullish() }),
-      run: ({ from, category }) => shop.expenses.filter((e) => (!from || e.date >= from) && (!category || e.category.toLowerCase() === category.toLowerCase()))
+      run: ({ from, category }, ctx) => sh(ctx).expenses.filter((e) => (!from || e.date >= from) && (!category || e.category.toLowerCase() === category.toLowerCase()))
         .sort((a, b) => b.date.localeCompare(a.date)),
       links: () => [{ label: 'Expenses', to: '/expenses' }],
     }),
     defineTool({
       name: 'record_payment', kind: 'propose', description: 'Prepare recording a payment against an order. method: Cash, UPI, Card or Bank (default Cash).',
       input: z.object({ no: z.number(), amount: z.number().positive(), method: z.enum(['Cash', 'UPI', 'Card', 'Bank']).optional() }),
-      run: ({ no, amount, method = 'Cash' }) => {
-        const o = order(no)
+      run: ({ no, amount, method = 'Cash' }, ctx) => {
+        const o = sh(ctx).order(no)
         if (amount > due(o)) throw new ToolError(`Order #${no} has only ₹${due(o)} due.`)
-        return { kind: 'record_payment', title: `Payment ₹${amount} by ${method} for order #${no} (${customerOf(o).name})`, before: { paid: paid(o) }, after: { paid: paid(o) + amount }, payload: { no, amount, method }, fields: [{ key: 'paid', label: 'Paid', format: 'money' as const }] }
+        return { kind: 'record_payment', title: `Payment ₹${amount} by ${method} for order #${no} (${sh(ctx).customerOf(o).name})`, before: { paid: paid(o) }, after: { paid: paid(o) + amount }, payload: { no, amount, method }, fields: [{ key: 'paid', label: 'Paid', format: 'money' as const }] }
       },
     }),
     defineTool({
       name: 'settle_orders', kind: 'propose', description: 'Prepare marking several orders as paid in full, as one card.',
       input: z.object({ nos: z.array(z.number()).min(2).max(20) }),
-      run: ({ nos }) => {
-        const list = nos.map(order).filter((o) => due(o) > 0)
+      run: ({ nos }, ctx) => {
+        const list = nos.map(sh(ctx).order).filter((o) => due(o) > 0)
         if (list.length < 2) throw new ToolError('Fewer than two of those orders have money due; record a single payment instead.')
         return {
           kind: 'settle_orders', title: `Mark ${list.length} orders paid in full`, payload: { nos: list.map((o) => o.no) },
           fields: [{ key: 'paid', label: 'Paid', format: 'money' as const }],
-          items: list.map((o) => ({ label: `#${o.no} ${customerOf(o).name}`, before: { paid: paid(o) }, after: { paid: o.total } })),
+          items: list.map((o) => ({ label: `#${o.no} ${sh(ctx).customerOf(o).name}`, before: { paid: paid(o) }, after: { paid: o.total } })),
         }
       },
     }),
     defineTool({
       name: 'set_status', kind: 'propose', description: 'Prepare moving an order to another status: New, Baking, Ready or Delivered.',
       input: z.object({ no: z.number(), status: z.enum(STATUSES as [Status, ...Status[]]) }),
-      run: ({ no, status }) => {
-        const o = order(no)
+      run: ({ no, status }, ctx) => {
+        const o = sh(ctx).order(no)
         if (o.status === status) throw new ToolError(`Order #${no} is already ${status}.`)
-        return { kind: 'set_status', title: `Order #${no} (${customerOf(o).name}): ${o.status} → ${status}`, before: { status: o.status }, after: { status }, payload: { no, status }, fields: [{ key: 'status', label: 'Status' }] }
+        return { kind: 'set_status', title: `Order #${no} (${sh(ctx).customerOf(o).name}): ${o.status} → ${status}`, before: { status: o.status }, after: { status }, payload: { no, status }, fields: [{ key: 'status', label: 'Status' }] }
       },
     }),
     defineTool({
       name: 'recheck_upi', kind: 'propose', description: 'Ask the UPI gateway again whether a payment for an order came through (e.g. the customer says they paid). Only checks; it records nothing.',
       input: z.object({ no: z.number().int() }),
-      run: ({ no }) => { const o = order(no); return { kind: 'recheck_upi', title: `Check UPI again for order #${no} (${customerOf(o).name})`, payload: { no } } },
+      run: ({ no }, ctx) => { const o = sh(ctx).order(no); return { kind: 'recheck_upi', title: `Check UPI again for order #${no} (${sh(ctx).customerOf(o).name})`, payload: { no } } },
     }),
     defineTool({
       name: 'restock', kind: 'propose', description: 'Prepare adding freshly baked or bought stock to a product (qty is how many to add).',
       input: z.object({ product: z.string(), qty: z.number().int().positive() }),
-      run: ({ product: name, qty }) => {
-        const p = product(name)
+      run: ({ product: name, qty }, ctx) => {
+        const p = sh(ctx).product(name)
         return { kind: 'restock', title: `Add ${qty} to ${p.name}`, before: { stock: p.stock }, after: { stock: p.stock + qty }, payload: { id: p.id, qty }, fields: [{ key: 'stock', label: 'In stock' }] }
       },
     }),
     defineTool({
       name: 'change_total', kind: 'propose', roles: ['owner'], description: 'Prepare changing an order total (a discount or a correction).',
       input: z.object({ no: z.number(), total: z.number().positive() }),
-      run: ({ no, total }) => ({ kind: 'change_total', title: `Order #${no} total ₹${order(no).total} → ₹${total}`, before: { total: order(no).total }, after: { total }, payload: { no, total }, fields: [{ key: 'total', label: 'Total', format: 'money' as const }] }),
+      run: ({ no, total }, ctx) => ({ kind: 'change_total', title: `Order #${no} total ₹${sh(ctx).order(no).total} → ₹${total}`, before: { total: sh(ctx).order(no).total }, after: { total }, payload: { no, total }, fields: [{ key: 'total', label: 'Total', format: 'money' as const }] }),
     }),
     // Runs in the browser: the orders the Orders screen lists right now, after the person's tab and search box.
     browserTool({ name: 'orders_on_screen', label: 'Looked at your screen', description: 'The orders listed on the Orders screen right now, after the tab and the search box the person used. Use it for "these", "on my screen", "the ones I am looking at".', input: z.object({}) }),
@@ -324,17 +355,17 @@ const teovo = createAssistant({
         order_lines: {
           description: 'One row per product on an order',
           columns: { order_no: 'number', date: 'date', status: 'text', customer: 'text', customer_type: { type: 'text', description: 'Regular, Walk-in or Business' }, product: 'text', qty: 'number', amount: { type: 'number', description: 'Rupees, qty × price' } },
-          rows: () => shop.orders.flatMap((o) => o.items.map((i) => ({ order_no: o.no, date: o.date, status: o.status, customer: customerOf(o).name, customer_type: customerOf(o).type, product: productName(i.productId), qty: i.qty, amount: i.qty * i.price }))),
+          rows: (ctx) => sh(ctx).orders.flatMap((o) => o.items.map((i) => ({ order_no: o.no, date: o.date, status: o.status, customer: sh(ctx).customerOf(o).name, customer_type: sh(ctx).customerOf(o).type, product: sh(ctx).productName(i.productId), qty: i.qty, amount: i.qty * i.price }))),
         },
         payments: {
           description: 'One row per payment received',
           columns: { order_no: 'number', date: 'date', customer: 'text', amount: { type: 'number', description: 'Rupees' }, method: { type: 'text', description: 'Cash, UPI, Card or Bank' } },
-          rows: () => shop.orders.flatMap((o) => o.payments.map((p) => ({ order_no: o.no, date: p.date, customer: customerOf(o).name, amount: p.amount, method: p.method }))),
+          rows: (ctx) => sh(ctx).orders.flatMap((o) => o.payments.map((p) => ({ order_no: o.no, date: p.date, customer: sh(ctx).customerOf(o).name, amount: p.amount, method: p.method }))),
         },
         expenses: {
           description: 'One row per expense paid',
           columns: { date: 'date', vendor: 'text', category: 'text', amount: { type: 'number', description: 'Rupees' }, method: 'text' },
-          rows: () => shop.expenses.map(({ date, vendor, category, amount, method }) => ({ date, vendor, category, amount, method })),
+          rows: (ctx) => sh(ctx).expenses.map(({ date, vendor, category, amount, method }) => ({ date, vendor, category, amount, method })),
         },
       },
     }),
@@ -343,13 +374,13 @@ const teovo = createAssistant({
   picks: {
     settle_orders: {
       description: 'mark the orders the user ticks as paid in full', key: 'no', label: 'Prepare payments',
-      handle: (nos) => {
-        const list = nos.map((no) => order(Number(no))).filter((o) => due(o) > 0)
+      handle: (nos, ctx) => {
+        const list = nos.map((no) => sh(ctx).order(Number(no))).filter((o) => due(o) > 0)
         if (!list.length) throw new ToolError('None of those orders has money due.')
         return {
           kind: 'settle_orders', title: `Mark ${list.length} ${list.length === 1 ? 'order' : 'orders'} paid in full`, payload: { nos: list.map((o) => o.no) },
           fields: [{ key: 'paid', label: 'Paid', format: 'money' as const }],
-          items: list.map((o) => ({ label: `#${o.no} ${customerOf(o).name}`, before: { paid: paid(o) }, after: { paid: o.total } })),
+          items: list.map((o) => ({ label: `#${o.no} ${sh(ctx).customerOf(o).name}`, before: { paid: paid(o) }, after: { paid: o.total } })),
         }
       },
     },
@@ -366,78 +397,76 @@ const teovo = createAssistant({
   },
   cards: {
     record_payment: {
-      current: ({ no }: { no: number }) => ({ paid: paid(order(no)) }),
-      apply: ({ no, amount, method = 'Cash' }: { no: number; amount: number; method?: Method }) => {
-        const id = shop.nextPayment()
-        order(no).payments.push({ id, amount, date: today(), method })
+      current: ({ no }: { no: number }, ctx) => ({ paid: paid(sh(ctx).order(no)) }),
+      apply: ({ no, amount, method = 'Cash' }: { no: number; amount: number; method?: Method }, ctx) => {
+        const id = sh(ctx).nextPayment()
+        sh(ctx).order(no).payments.push({ id, amount, date: today(), method })
         return { undo: { no, id } }
       },
-      undo: (u) => { const { no, id } = u as { no: number; id: number }; const o = order(no); o.payments = o.payments.filter((p) => p.id !== id) },
+      undo: (u, _payload, ctx) => { const { no, id } = u as { no: number; id: number }; const o = sh(ctx).order(no); o.payments = o.payments.filter((p) => p.id !== id) },
     },
     settle_orders: {
-      apply: ({ nos }: { nos: number[] }) => {
-        const added = nos.map((no) => { const id = shop.nextPayment(); const o = order(no); o.payments.push({ id, amount: due(o), date: today(), method: 'Cash' }); return { no, id } })
+      apply: ({ nos }: { nos: number[] }, ctx) => {
+        const added = nos.map((no) => { const id = sh(ctx).nextPayment(); const o = sh(ctx).order(no); o.payments.push({ id, amount: due(o), date: today(), method: 'Cash' }); return { no, id } })
         return { undo: added }
       },
-      undo: (u) => { for (const { no, id } of u as { no: number; id: number }[]) { const o = order(no); o.payments = o.payments.filter((p) => p.id !== id) } },
+      undo: (u, _payload, ctx) => { for (const { no, id } of u as { no: number; id: number }[]) { const o = sh(ctx).order(no); o.payments = o.payments.filter((p) => p.id !== id) } },
     },
     set_status: {
       // Moving an order on is small and easy to take back: it is done at once, with Undo on the card. With
       // DEMO_GATED=1 it is 'gated': done at once even after reading a customer note, and the note says to check it
       // (an app with a review queue would hold the work there instead).
       risk: process.env.DEMO_GATED ? 'gated' : 'low',
-      current: ({ no }: { no: number }) => ({ status: order(no).status }),
+      current: ({ no }: { no: number }, ctx) => ({ status: sh(ctx).order(no).status }),
       apply: ({ no, status }: { no: number; status: Status }, ctx) => {
-        const o = order(no); const old = o.status; o.status = status
+        const o = sh(ctx).order(no); const old = o.status; o.status = status
         const after = ctx.change?.outside.length ? ` (done after reading a ${ctx.change.outside.join(', ')}: check it)` : ''
         return { undo: { no, old }, note: `Order #${no} is ${status}${after}` }
       },
-      undo: (u) => { const { no, old } = u as { no: number; old: Status }; order(no).status = old },
+      undo: (u, _payload, ctx) => { const { no, old } = u as { no: number; old: Status }; sh(ctx).order(no).status = old },
     },
     recheck_upi: {
       // Harmless: it only asks the gateway again and records nothing, so it runs at once, even after a customer note,
       // with no Undo (at most 3 in one reply). The demo gateway never has anything new.
       risk: 'none',
-      apply: ({ no }: { no: number }) => { order(no); return { note: `Checked with UPI: no new payment for order #${no}` } },
+      apply: ({ no }: { no: number }, ctx) => { sh(ctx).order(no); return { note: `Checked with UPI: no new payment for order #${no}` } },
     },
     restock: {
-      current: ({ id }: { id: string }) => ({ stock: product(id).stock }),
-      apply: ({ id, qty }: { id: string; qty: number }) => { product(id).stock += qty; return { undo: { id, qty } } },
-      undo: (u) => { const { id, qty } = u as { id: string; qty: number }; product(id).stock -= qty },
+      current: ({ id }: { id: string }, ctx) => ({ stock: sh(ctx).product(id).stock }),
+      apply: ({ id, qty }: { id: string; qty: number }, ctx) => { sh(ctx).product(id).stock += qty; return { undo: { id, qty } } },
+      undo: (u, _payload, ctx) => { const { id, qty } = u as { id: string; qty: number }; sh(ctx).product(id).stock -= qty },
     },
     change_total: {
       roles: ['owner'],
-      current: ({ no }: { no: number }) => ({ total: order(no).total }),
+      current: ({ no }: { no: number }, ctx) => ({ total: sh(ctx).order(no).total }),
       // No hand-written undo: Teovo keeps the order as it was just before, and Undo puts that back.
-      snapshot: ({ no }: { no: number }) => ({ total: order(no).total }),
-      apply: ({ no, total }: { no: number; total: number }) => { order(no).total = total },
-      restore: (saved, { no }: { no: number }) => { order(no).total = (saved as { total: number }).total },
+      snapshot: ({ no }: { no: number }, ctx) => ({ total: sh(ctx).order(no).total }),
+      apply: ({ no, total }: { no: number; total: number }, ctx) => { sh(ctx).order(no).total = total },
+      restore: (saved, { no }: { no: number }, ctx) => { sh(ctx).order(no).total = (saved as { total: number }).total },
     },
     add_expense: {
-      apply: (v: Record<string, string | number | null>) => {
-        const id = Math.max(0, ...shop.expenses.map((e) => e.id)) + 1
-        shop.expenses.push({ id, amount: Number(v.amount), vendor: String(v.vendor ?? ''), category: String(v.category ?? 'Other'), date: String(v.date || today()), method: (String(v.method ?? 'Cash') as Method) })
-        return { undo: id }
+      apply: (v: Record<string, string | number | null>, ctx) => {
+        return { undo: sh(ctx).addExpense({ amount: Number(v.amount), vendor: String(v.vendor ?? ''), category: String(v.category ?? 'Other'), date: String(v.date || today()), method: (String(v.method ?? 'Cash') as Method) }) }
       },
-      undo: (id) => { shop.expenses = shop.expenses.filter((e) => e.id !== id) },
+      undo: (id, _payload, ctx) => { sh(ctx).expenses = sh(ctx).expenses.filter((e) => e.id !== id) },
     },
   },
   // What the open record is, so "what is due here?" needs no look-up.
-  screen: (page) => {
+  screen: (page, ctx) => {
     if (page.record?.type === 'order') {
-      const o = shop.orders.find((x) => x.no === Number(page.record!.id))
-      return o ? `Order #${o.no} for ${customerOf(o).name}: ${o.status}, total ₹${o.total}, paid ₹${paid(o)}, due ₹${due(o)}, placed ${o.date}.` : null
+      const o = sh(ctx).orders.find((x) => x.no === Number(page.record!.id))
+      return o ? `Order #${o.no} for ${sh(ctx).customerOf(o).name}: ${o.status}, total ₹${o.total}, paid ₹${paid(o)}, due ₹${due(o)}, placed ${o.date}.` : null
     }
     if (page.record?.type === 'customer') {
-      const c = shop.customers.find((x) => x.id === page.record!.id)
+      const c = sh(ctx).customers.find((x) => x.id === page.record!.id)
       if (!c) return null
-      const s = customerStats(c)
+      const s = sh(ctx).customerStats(c)
       return `Customer ${c.name} (${c.type}): ${s.orders} orders, spent ₹${s.spent}, owes ₹${s.due}.`
     }
     return null
   },
   // The message box completes customer and product names and the shop's own words as people type (no model call).
-  completions: () => shop.customers.map((c) => c.name).concat(shop.products.map((p) => p.name), ['Milk depot', 'UPI', 'Cash', 'unpaid orders', 'expenses this week', 'running low']),
+  completions: (ctx) => sh(ctx).customers.map((c) => c.name).concat(sh(ctx).products.map((p) => p.name), ['Milk depot', 'UPI', 'Cash', 'unpaid orders', 'expenses this week', 'running low']),
   suggestions: ({ page, after }) => {
     if (after) return { suggestions: ['Who still owes money?', 'What is running low?'] }
     if (page?.record?.type === 'order') return { suggestions: [`What is due on order #${page.record.id}?`, 'Record a payment', 'Mark it ready'], placeholder: `Ask about order #${page.record.id}` }
@@ -448,6 +477,8 @@ const teovo = createAssistant({
     return { suggestions: ['How did we do this week?', 'Who owes money?'], examples: ['Who owes the most?', 'Riya K paid 100 by UPI', 'What sold best this week?', 'What is running low?'] }
   },
   on: {
+    // Every model call's tokens, priced into the public demo's total for the day.
+    ...(demo ? { usage: demo.usage } : {}),
     error: (e) => console.error('[teovo error]', e instanceof Error ? e.message : e),
     modelSwitch: (from, e) => console.warn(`[teovo] ${from} failed (${e instanceof Error ? e.message : e}); trying the backup`),
     check: (c) => console.warn(`[teovo] check ${c.name} refused a reply (try ${c.attempt + 1}${c.final ? ', last' : ''}): ${c.problem}`),
@@ -457,9 +488,15 @@ const teovo = createAssistant({
 })
 
 // ---------- HTTP ----------------------------------------------------------------------------------------------------
+class TooLarge extends Error {}
 async function toRequest(req: IncomingMessage, res: ServerResponse): Promise<Request> {
   const chunks: Buffer[] = []
-  for await (const c of req) chunks.push(c as Buffer)
+  let size = 0
+  for await (const c of req) {
+    // The public demo takes no uploads, so nothing it is sent is large: stop reading instead of holding it in memory.
+    if (demo && (size += (c as Buffer).length) > 250_000) throw new TooLarge()
+    chunks.push(c as Buffer)
+  }
   // The browser hanging up (Stop, closing the tab) shows on the response, not the request, whose body is already
   // read. Passing it on as the request's signal is what makes Teovo stop the model instead of paying for the rest.
   const ac = new AbortController()
@@ -480,48 +517,92 @@ async function send(res: ServerResponse, r: Response) {
   res.end()
 }
 
+const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'private, no-store', ...headers }); res.end(JSON.stringify(body)) }
+
+// The built page (npm run build → dist/), served from the same origin as the API, so the same-site check needs no
+// other origin listed. DEMO_FRAME_ANCESTORS: sites that may show the page in a frame (see the README); default none.
+const dist = fileURLToPath(new URL('dist', import.meta.url))
+const pages = existsSync(`${dist}/index.html`) ? staticFiles(dist, { frameAncestors: (process.env.DEMO_FRAME_ANCESTORS ?? '').split(/[\s,]+/).filter(Boolean) }) : null
+
 const port = Number(process.env.PORT ?? 8788)
 createServer(async (req, res) => {
   try {
-    if (req.url?.startsWith('/api/assistant/')) return await send(res, await teovo.fetch(await toRequest(req, res)))
-    if (req.url === '/api/shop/morning-check' && req.method === 'POST') {
+    const path = (req.url ?? '/').split('?')[0]!
+    const ip = addressOf(req.headers, req.socket.remoteAddress, trustProxy)
+    if (!path.startsWith('/api/')) {
+      const file = (req.method === 'GET' || req.method === 'HEAD') && pages ? await pages(path) : null
+      if (!file) return res.writeHead(404).end()
+      // A page load is where a visitor of the public demo starts: a new one gets their cookie with the page.
+      const seen = demo && file.page ? demo.visit(req.headers.cookie, ip, !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host ?? '')) : null
+      res.writeHead(200, { ...file.headers, ...(seen && 'setCookie' in seen && seen.setCookie ? { 'set-cookie': seen.setCookie } : {}) })
+      return res.end(req.method === 'HEAD' ? undefined : file.body)
+    }
+    if (demo && !demo.hit(ip)) return json(res, 429, { error: 'Too many requests. Wait a minute.' }, { 'retry-after': '60' })
+    // Whose shop: the visitor's own in the public demo (401 without their cookie), the one shop otherwise.
+    const visitor = demo ? demo.visitor(req.headers.cookie, ip) : null
+    const mine = (): Shop | null => (demo ? (visitor ? demo.shopOf(`demo-${visitor}`) : null) : localShop)
+    if (path.startsWith('/api/assistant/')) {
+      // Filling a form (a reader) is a model call outside a reply, so the per-address and daily caps are asked here.
+      if (demo && req.method === 'POST' && /\/read\/[\w-]+$/.test(path) && visitor) {
+        const ok = demo.ask(ip)
+        if (ok !== true) return json(res, 429, { error: ok })
+      }
+      return await send(res, await teovo.fetch(await toRequest(req, res)))
+    }
+    if (path === '/api/shop/morning-check' && req.method === 'POST' && !demo) {
       // What a scheduled job would run each morning: a reply nobody typed, in the owner's conversations. Its cards
       // wait there for her to confirm. Try it: curl -X POST localhost:8790/api/shop/morning-check
+      // Not in the public demo: it starts a reply for whoever calls it, and nobody there is signed in to anything.
       const out = await teovo.start({
         identity: { tenantId: 'demo-shop', userId: 'demo-owner', role: 'owner' }, label: 'Morning check',
         text: 'Morning check: what needs doing today? Look at open orders, money to collect and low stock, and say the three most important things.',
       })
-      res.writeHead(200, { 'content-type': 'application/json' })
-      return res.end(JSON.stringify(out))
+      return json(res, 200, out)
     }
-    if (req.url === '/api/shop/expenses' && req.method === 'POST') {
+    if (path === '/api/shop/expenses' && req.method === 'POST') {
       // The Quick add form's Save: what the person checked and saved (the reader only filled the form).
+      // In the public demo a cookie says whose shop it is, so a page on another site must not be able to send this.
+      if (demo && !fromOwnPage(req.headers, trustProxy)) return json(res, 403, { error: 'This request came from another site.' })
+      const shop = mine()
+      if (!shop) return json(res, 401, { error: 'No demo session.' })
       const chunks: Buffer[] = []
-      for await (const c of req) chunks.push(c as Buffer)
-      const v = JSON.parse(Buffer.concat(chunks).toString() || '{}') as { amount?: number; vendor?: string; category?: string; date?: string; method?: Method }
-      if (!(Number(v.amount) > 0) || !v.vendor?.trim()) { res.writeHead(400, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'Amount and vendor are needed.' })) }
-      const id = Math.max(0, ...shop.expenses.map((e) => e.id)) + 1
-      shop.expenses.push({ id, amount: Number(v.amount), vendor: v.vendor.trim(), category: v.category || 'Other', date: v.date || today(), method: v.method || 'Cash' })
-      res.writeHead(200, { 'content-type': 'application/json' })
-      return res.end(JSON.stringify({ id }))
+      let size = 0
+      for await (const c of req) { size += (c as Buffer).length; if (size > 10_000) return json(res, 413, { error: 'That is too large.' }); chunks.push(c as Buffer) }
+      let v: { amount?: number; vendor?: string; category?: string; date?: string; method?: Method }
+      try { v = JSON.parse(Buffer.concat(chunks).toString() || '{}') } catch { return json(res, 400, { error: 'Amount and vendor are needed.' }) }
+      if (!(Number(v.amount) > 0) || typeof v.vendor !== 'string' || !v.vendor.trim()) return json(res, 400, { error: 'Amount and vendor are needed.' })
+      if (shop.expenses.length >= 500) return json(res, 400, { error: 'This shop has as many expenses as the demo keeps.' })
+      const text = (x: unknown, max: number) => (typeof x === 'string' ? x.trim().slice(0, max) : '')
+      const id = shop.addExpense({ amount: Number(v.amount), vendor: text(v.vendor, 80), category: text(v.category, 40), date: /^\d{4}-\d{2}-\d{2}$/.test(String(v.date)) ? v.date : undefined, method: (['Cash', 'UPI', 'Card', 'Bank'] as const).find((m) => m === v.method) })
+      return json(res, 200, { id })
     }
-    if (req.url === '/api/shop') {
-      res.writeHead(200, { 'content-type': 'application/json' })
-      return res.end(JSON.stringify({
-        today: today(),
-        orders: shop.orders.map(orderView),
-        customers: shop.customers.map((c) => ({ ...c, ...customerStats(c) })),
-        products: shop.products.map((p) => ({ ...p, state: stockState(p) })),
-        expenses: shop.expenses,
-      }))
+    if (path === '/api/shop' && req.method === 'GET') {
+      const shop = mine()
+      if (!shop) return json(res, 401, { error: 'No demo session.' })
+      // uploads: whether this server takes pictures and recordings (the public demo doesn't; the page hides the buttons).
+      return json(res, 200, { ...shop.view(), uploads: !demo })
     }
     res.writeHead(404).end()
   } catch (e) {
+    if (e instanceof TooLarge) return json(res, 413, { error: 'That is too large.' }, { connection: 'close' })
     console.error(e)
     if (!res.headersSent) res.writeHead(500)
     res.end()
   }
-}).listen(port, () => console.log(`Teovo example shop API on http://localhost:${port}`))
+}).listen(port, () => console.log(`Teovo example shop ${pages ? '(page and API)' : 'API'} on http://localhost:${port}${demo ? ', as the public demo' : ''}`))
+
+if (demo) {
+  if (!trustProxy) console.warn('[demo] DEMO_TRUST_PROXY is not set: behind a host\'s proxy every visitor then shares one per-address cap. Set it to 1 (x-forwarded-for) or cloudflare.')
+  // Shops nobody used for a while are dropped; conversations older than DEMO_KEEP_DAYS (default 1) are deleted with
+  // their runs and cards, and the audit trail after a week (what `npx teovo prune` does, on a timer).
+  setInterval(() => { demo.sweep() }, 5 * 60_000).unref()
+  const days = num('DEMO_KEEP_DAYS') ?? 1
+  const tidy = () => prune(query, { days, cardEventDays: days, missDays: days, auditDays: Math.max(7, days) })
+    .then((r) => { const s = demo.state(); console.log(`[demo] pruned ${r.threads} conversations; ${s.visitors} shops held; $${s.spent.toFixed(4)} of model fees today`) })
+    .catch((e) => console.error('[demo] prune failed:', e instanceof Error ? e.message : e))
+  void tidy()
+  setInterval(() => { void tidy() }, 6 * 3_600_000).unref()
+}
 
 if (process.env.DEMO_APP_QUEUE) {
   // The shop's own queue's worker: highest priority first, two at a time; a sweep every 10 s hands back replies whose

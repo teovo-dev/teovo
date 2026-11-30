@@ -1,0 +1,9 @@
+# Used when building examples/shop/Dockerfile from the repository root.
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+.git
+.claude
+docs

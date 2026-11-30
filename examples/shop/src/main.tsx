@@ -78,13 +78,15 @@ function Shell({ user, setUser }: { user: User; setUser: (u: User) => void }) {
               </select>
             </label>
           </header>
-          <main className="content">{shop.loaded ? page : <div className="loading">Loading…</div>}</main>
+          <main className="content">{shop.loaded ? page : <div className="loading">{shop.noSession
+            ? 'The demo could not start a session here. It needs its cookie (open it in its own tab), and each network may start only a few sessions a day.'
+            : 'Loading…'}</div>}</main>
         </div>
         <nav className="tabbar">{nav('tab')}</nav>
       </div>
       {/* The chat: its header (History, dock / float, close), the open button and ⌘K all come from Teovo. */}
       <AssistantSheet theme={{ accent: '#c2410c' }}>
-        <AssistantPanel attach views={{ orders: OrdersView }} welcome={`Hi ${me.name}. Ask about orders, payments, customers, stock and expenses.`} stepLabels={{
+        <AssistantPanel attach={shop.uploads !== false} views={{ orders: OrdersView }} welcome={`Hi ${me.name}. Ask about orders, payments, customers, stock and expenses.`} stepLabels={{
           list_orders: 'Looked at orders', get_order: 'Opened the order', list_customers: 'Looked at customers', list_products: 'Checked stock',
           sales_summary: 'Added up sales', list_expenses: 'Looked at expenses',
         }} />
