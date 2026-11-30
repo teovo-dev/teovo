@@ -1,17 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
-### Fixes
+### Upgrading from 0.2.1
 
-- Tool schemas go to the model without their `"$schema"` line (the AI SDK puts one on every tool): on an app with
-  80 tools that is about 4,000 characters less in every model call.
-- A change applied at once (`risk: 'low'` or `'none'`) told the model only "say it is done". What the applier's
-  `note` says now reaches the model too, so work that was only started ("Started: results in a minute or two.")
-  isn't called finished.
-- A reply whose last try (asked for words with tools off) wrote the answer and then ended in an error showed the
-  answer and then "I could not put an answer together for that." Now the words stand and the error is left out
-  (seen from gemini-3.8-flash).
+- No migration and no breaking change. Two new options are off until you set them: `replyRules` and `replyTool`.
+  On Gemini, both make replies faster; together they took Scobly's chat on Teovo to the same speed and cost as its
+  own chat.
 
 ### New
 
@@ -24,6 +19,17 @@
   a turn that calls a tool; on Scobly's chat this took the last step of a reply from two calls to one. The panel and
   done-checks see an ordinary reply. A `reply` sent beside a tool that reads or changes data is dropped, and the model
   answers after it. `withReplyTool(model)` does the same for one model.
+
+### Fixes
+
+- A change applied at once (`risk: 'low'` or `'none'`) told the model only "say it is done". What the applier's
+  `note` says now reaches the model too, so work that was only started ("Started: results in a minute or two.")
+  isn't called finished.
+- A reply whose last try (asked for words with tools off) wrote the answer and then ended in an error showed the
+  answer and then "I could not put an answer together for that." Now the words stand and the error is left out
+  (seen from gemini-3.8-flash).
+- Tool schemas go to the model without their `"$schema"` line (the AI SDK puts one on every tool): on an app with
+  80 tools that is about 4,000 characters less in every model call.
 
 ## 0.2.1
 
