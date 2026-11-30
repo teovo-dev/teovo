@@ -92,6 +92,14 @@ export interface AssistantConfig<DB = unknown> {
    * words (`text`, e.g. to add only the guidance this question needs) and the reply's `runId` and `threadId`.
    */
   instructions: string | ((ctx: { identity: Identity; page?: Page; db: DB; text: string; runId: string; threadId: string }) => string | Promise<string>)
+  /**
+   * The app's rules for how to write a reply (its length, tone, what to show with it), sent beside the user's last
+   * message instead of in the system prompt. Gemini follows rules there with far less thinking: on Scobly's chat a
+   * call that thought for about 1,000 tokens 4 or 5 times in 10 did so once in 10. Only the model sees it; it is never
+   * stored. `instructions` keeps the background (what the app is, its data); Teovo's own rules stay in the system
+   * prompt. A string, or a function like `instructions`. Default: none.
+   */
+  replyRules?: string | ((ctx: { identity: Identity; page?: Page; db: DB; text: string; runId: string; threadId: string }) => string | Promise<string>)
   storage: Storage
   /** Model calls per message, tool calls included. Default 8. Same as `replyLimits.steps`, which wins when both are set. */
   maxSteps?: number
@@ -648,6 +656,9 @@ async function messageOf(chunks: Chunk[]): Promise<UIMessage | undefined> {
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /** How the model offers follow-ups (followUps). */
+/** Heads the app's reply rules, put before the user's last message (replyRules). */
+export const REPLY_RULES_NOTE = '[From the app, not the user: how to write your reply]'
+
 const FOLLOW_UPS_RULE = 'With your final answer, in the same turn, call suggest_follow_ups with up to 3 short questions (under 60 characters, in the ' +
   'user\'s words and language) they are likely to ask next about this. Skip it when nothing useful fits, or when the reply is a question for them.'
 
@@ -1336,6 +1347,16 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       runId, threadId: thread.id, ...(signal ? { signal } : {}),
     }
     const instructions = typeof config.instructions === 'function' ? await config.instructions({ identity, page, db, text, runId, threadId: thread.id }) : config.instructions
+    const howToReply = (typeof config.replyRules === 'function' ? await config.replyRules({ identity, page, db, text, runId, threadId: thread.id }) : config.replyRules ?? '').trim()
+    /** The messages with the app's reply rules put before the user's last message (for the model only; never stored). */
+    const withReplyRules = (list: ModelMessage[]): ModelMessage[] => {
+      let i = list.length - 1
+      while (i >= 0 && list[i]!.role !== 'user') i--
+      if (!howToReply || i < 0) return list
+      const m = list[i] as UserModelMessage
+      const note = { type: 'text' as const, text: `${REPLY_RULES_NOTE}\n${howToReply}` }
+      return [...list.slice(0, i), { ...m, content: typeof m.content === 'string' ? [note, { type: 'text' as const, text: m.content }] : [note, ...m.content] }, ...list.slice(i + 1)]
+    }
     const summary = page && config.screen ? await Promise.resolve().then(() => config.screen!(page, ctx)).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return null }) : null
     const shownSummary = summary === null ? null : String(redact(summary))
     if (shownSummary?.trim() && !config.screenTrusted) seen.add('screen')
@@ -1782,7 +1803,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               return { type: 'text', text: cardForModel(statuses.get(c.id) ?? c) }
             },
           })
-        let modelMessages = await toModel(rc.partial ? [...history, rc.partial] as typeof history : history)
+        let modelMessages = withReplyRules(await toModel(rc.partial ? [...history, rc.partial] as typeof history : history))
         // A resumed reply's first round, until it writes something: an error then means the model refused the
         // replayed steps (a provider that won't take another try's tool calls back), and is not shown (see below).
         let guardReplay = Boolean(rc.partial)
@@ -1875,7 +1896,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           if (replayRefused && !signal.aborted) {
             config.on?.error?.(new Error(`A resumed reply's steps were refused by the model, so they were told as a note instead: ${streamError instanceof Error ? streamError.message : String(streamError)}`), { identity, threadId: thread.id })
             streamError = undefined
-            modelMessages = [...(await toModel(history)), { role: 'user', content: doneSoFar(rc.partial, (c) => cardForModel(statuses.get(c.id) ?? c)) }]
+            modelMessages = [...withReplyRules(await toModel(history)), { role: 'user', content: doneSoFar(rc.partial, (c) => cardForModel(statuses.get(c.id) ?? c)) }]
             result = run(modelMessages)
           }
         }
