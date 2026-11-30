@@ -1,6 +1,6 @@
 import { useChat } from '@ai-sdk/react'
 import { DefaultChatTransport } from 'ai'
-import { pollTransport } from './poll.js'
+import { early, pollTransport } from './poll.js'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { readFile } from './input.js'
 import { isAppPath } from './paths.js'
@@ -197,6 +197,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   latest.current = props
   // The tenant's notice (accepted per exact wording, remembered in this browser) and whether pictures are allowed.
   const [policy, setPolicy] = useState<Policy>({ pictures: true })
+  const longRuns = useRef(false)
+  longRuns.current = Boolean(policy.longRuns)
   const consent = useRef<string | undefined>(undefined)
   const [accepted, setAccepted] = useState(false)
   const [allowanceItems, setAllowance] = useState<AllowanceItem[]>([])
@@ -236,11 +238,13 @@ export function AssistantProvider(props: AssistantProviderProps) {
     prepareSendMessagesRequest: ({ messages, trigger, messageId }) => ({ body: { ...bodyFor(messages), ...(trigger === 'regenerate-message' || messageId ? { again: true } : {}) } }),
     // Long runs: the reply this conversation is still waiting for, from its start.
     prepareReconnectToStreamRequest: () => ({ api: `${props.endpoint.replace(/\/$/, '')}/threads/${thread.current}/stream` }),
-    fetch: async (input, init) => {
-      const res = await (latest.current.fetch ?? fetch)(input, init)
+    fetch: (input, init) => early((i) => (latest.current.fetch ?? fetch)(input, { ...init, ...i }), init?.signal ?? undefined, (res) => {
       seen(res)
-      return res
-    },
+      void res.body?.cancel().catch(() => {})
+      // Stopped before the server answered: tell it now, since with long runs a dropped request doesn't stop the reply.
+      const id = res.headers.get('x-teovo-thread')
+      if (id && longRuns.current) void headersNow().then((h) => (latest.current.fetch ?? fetch)(`${props.endpoint.replace(/\/$/, '')}/threads/${id}/stop`, { method: 'POST', headers: h })).catch(() => {})
+    }, seen),
   }), [props.endpoint, props.transport])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const afterReply = useRef<() => void>(() => {})

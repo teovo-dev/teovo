@@ -14,6 +14,29 @@ export interface PollOptions<M extends UIMessage> {
   waitMs?: number
 }
 
+/**
+ * Send a request that a Stop may cut short before the server has answered. Stopping rejects at once (an AbortError,
+ * as fetch would), but the request itself goes on: a long-run server starts the reply as soon as it has the message,
+ * and goes on with it when the request is dropped, so the panel would never learn which reply to stop. When the late
+ * answer comes, `late` gets it, to stop that reply and read or close its body. Once answered, Stop aborts it as usual.
+ */
+export function early(send: (init: { signal: AbortSignal }) => Promise<Response>, signal: AbortSignal | undefined, late: (res: Response) => void, answered: (res: Response) => void = () => {}): Promise<Response> {
+  if (!signal) return send({ signal: new AbortController().signal }).then((res) => { answered(res); return res })
+  const inner = new AbortController()
+  return new Promise<Response>((resolve, reject) => {
+    const stopped = () => reject(new DOMException('The request was stopped.', 'AbortError'))
+    if (signal.aborted) stopped()
+    else signal.addEventListener('abort', stopped, { once: true })
+    send({ signal: inner.signal }).then((res) => {
+      signal.removeEventListener('abort', stopped)
+      if (signal.aborted) { late(res); return }
+      signal.addEventListener('abort', () => inner.abort(), { once: true })
+      answered(res)
+      resolve(res)
+    }, (e) => { signal.removeEventListener('abort', stopped); reject(e) })
+  })
+}
+
 const sentence = async (res: Response) => (await res.text().catch(() => '')) || `The request failed (${res.status}).`
 
 /**
@@ -54,10 +77,14 @@ export function pollTransport<M extends UIMessage>(o: PollOptions<M>): ChatTrans
 
   return {
     async sendMessages({ messages, abortSignal, trigger, messageId }) {
-      const res = await o.fetch()(`${base()}/chat`, {
-        method: 'POST', signal: abortSignal,
-        headers: { 'content-type': 'application/json', ...(await o.headers()) },
-        body: JSON.stringify({ ...o.body(messages), ...(trigger === 'regenerate-message' || messageId ? { again: true } : {}), transport: 'poll' }),
+      const headers = { 'content-type': 'application/json', ...(await o.headers()) }
+      const body = JSON.stringify({ ...o.body(messages), ...(trigger === 'regenerate-message' || messageId ? { again: true } : {}), transport: 'poll' })
+      const res = await early((i) => o.fetch()(`${base()}/chat`, { method: 'POST', headers, body, ...i }), abortSignal, (late) => {
+        // Stopped before the server answered: stop the reply it started.
+        o.seen(late)
+        void late.json().then(async ({ runId }: { runId?: string }) => {
+          if (runId) await o.fetch()(`${base()}/runs/${runId}/stop`, { method: 'POST', headers: await o.headers() })
+        }).catch(() => {})
       })
       o.seen(res)
       if (!res.ok) throw new Error(await sentence(res))
