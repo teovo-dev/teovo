@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `gcsFiles(bucket, { prefix })` in `@teovo/db`: chat pictures and documents in a private Google Cloud Storage
+  bucket (`new Storage().bucket(name)`), owner in the object's metadata, wipes and removeOldFiles touching only
+  objects Teovo wrote.
 - A reply carried on by another server whose model refuses the replayed tool calls (a provider that won't take
   back another try's calls) is asked again with those steps told as a note, instead of failing. `on.error` hears it.
 - `memoryStorage`'s queue no longer sets a handed-back run's attempts back by one (Postgres and Supabase never did),

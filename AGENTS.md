@@ -13,7 +13,7 @@ Teovo has three pieces. You need all of them:
 | Package | Where it runs | What you use from it |
 |---|---|---|
 | `@teovo/server` | Your server | `createAssistant`, `defineTool`, `builtinViews` |
-| `@teovo/db` | Your server | `migrate`, `postgresStorage` / `supabaseStorage`, `postgresFiles` / `supabaseFiles` / `r2Files` |
+| `@teovo/db` | Your server | `migrate`, `postgresStorage` / `supabaseStorage`, `postgresFiles` / `supabaseFiles` / `r2Files` / `gcsFiles` |
 | `@teovo/react` | The browser | `AssistantProvider`, `AssistantPanel`, `AssistantSheet`, `useAssistantContext` |
 | `teovo` (CLI) | Terminal | `init`, `generate`, `migrate`, `status`, `prune` |
 

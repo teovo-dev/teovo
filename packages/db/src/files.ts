@@ -149,3 +149,65 @@ export function r2Files(bucket: R2Like): FileStore {
     },
   }
 }
+
+/** The calls Teovo makes on a Google Cloud Storage bucket (`new Storage().bucket(name)` from @google-cloud/storage). */
+export interface GcsLike {
+  file(name: string): {
+    save(data: Uint8Array, opts: { contentType: string; resumable: false; metadata: { contentType: string; cacheControl: string; metadata: Record<string, string> } }): Promise<unknown>
+    download(): Promise<[Uint8Array]>
+    getMetadata(): Promise<[{ contentType?: string; timeCreated?: string; metadata?: Record<string, string | number | boolean | null> }, ...unknown[]]>
+    delete(opts: { ignoreNotFound: true }): Promise<unknown>
+  }
+  getFiles(opts: { prefix: string }): Promise<[{ name: string; metadata: { timeCreated?: string; metadata?: Record<string, string | number | boolean | null> } }[], ...unknown[]]>
+}
+
+/**
+ * Pictures and documents in a private Google Cloud Storage bucket, at <prefix><tenant>/<id>, with the owner in the
+ * object's custom metadata (with a mark, so wipes and removeOldFiles delete only what Teovo wrote). Teovo serves them itself (GET …/files/:id checks the owner), so the bucket stays private
+ * and needs no public URLs. `prefix` (e.g. 'teovo/') keeps them apart in a bucket the app shares. Wipes and
+ * removeOldFiles list the objects under the prefix; for a large bucket, expire old files with a lifecycle rule too.
+ */
+export function gcsFiles(bucket: GcsLike, opts: { prefix?: string } = {}): FileStore {
+  const prefix = opts.prefix ?? ''
+  const name = (tenantId: string, id: string) => `${prefix}${tenantId}/${id}`
+  const text = (v: unknown) => (typeof v === 'string' ? v : undefined)
+  // Only objects Teovo wrote are ever deleted, even in a bucket the app shares without a prefix.
+  const ours = (f: { metadata: { metadata?: Record<string, unknown> | null } }) => f.metadata.metadata?.teovo === '1'
+  async function remove(names: string[]): Promise<number> {
+    for (let i = 0; i < names.length; i += 20) await Promise.all(names.slice(i, i + 20).map((n) => bucket.file(n).delete({ ignoreNotFound: true })))
+    return names.length
+  }
+  return {
+    async put(f) {
+      await bucket.file(name(f.tenantId, f.id)).save(f.bytes, {
+        contentType: f.mediaType, resumable: false,
+        metadata: { contentType: f.mediaType, cacheControl: 'private, no-store', metadata: { teovo: '1', userId: f.userId, threadId: f.threadId, ...(f.filename ? { filename: f.filename } : {}) } },
+      })
+    },
+    async get(tenantId, id) {
+      if (!ID.test(id)) return null
+      const file = bucket.file(name(tenantId, id))
+      try {
+        const [[meta], [bytes]] = await Promise.all([file.getMetadata(), file.download()])
+        const m = meta.metadata ?? {}
+        return {
+          id, tenantId, userId: text(m.userId) ?? '', threadId: text(m.threadId) ?? '', mediaType: meta.contentType ?? 'application/octet-stream',
+          ...(text(m.filename) ? { filename: text(m.filename)! } : {}), bytes: new Uint8Array(bytes), createdAt: meta.timeCreated ? new Date(meta.timeCreated).toISOString() : new Date(0).toISOString(),
+        }
+      } catch (e) {
+        if ((e as { code?: number }).code === 404) return null
+        throw e
+      }
+    },
+    async removeFor(tenantId, userId) {
+      const under = `${prefix}${tenantId}/`
+      const [files] = await bucket.getFiles({ prefix: under })
+      // Exactly <tenant>/<id>: tenant 'a' must not take tenant 'a/b''s files (their names start with 'a/' too).
+      return remove(files.filter((f) => ours(f) && ID.test(f.name.slice(under.length)) && (userId === undefined || f.metadata.metadata?.userId === userId)).map((f) => f.name))
+    },
+    async removeOlderThan(before) {
+      const [files] = await bucket.getFiles({ prefix })
+      return remove(files.filter((f) => ours(f) && f.name.startsWith(prefix) && ID.test(f.name.slice(f.name.lastIndexOf('/') + 1)) && f.metadata.timeCreated && new Date(f.metadata.timeCreated) < before).map((f) => f.name))
+    },
+  }
+}
