@@ -278,8 +278,11 @@ export type CardEventKind = 'proposed' | 'confirmed' | 'skipped' | 'undone' | 'e
 export interface CardEvent { cardId: string; threadId: string; tenantId: string; userId: string; kind: string; title: string; event: CardEventKind; at?: string }
 export interface Miss { tenantId: string; userId: string; threadId?: string; runId?: string; question: string; reason: string; at?: string }
 
-/** 'neurons' is Cloudflare Workers AI's own cost unit, reported by @teovo/server/workers-ai. */
-export type Unit = 'messages' | 'input_tokens' | 'output_tokens' | 'neurons'
+/**
+ * 'neurons' is Cloudflare Workers AI's own cost unit, reported by @teovo/server/workers-ai. 'cached_input_tokens' are
+ * the input tokens the provider read from its cache (part of input_tokens, not on top of them; billed at a lower price).
+ */
+export type Unit = 'messages' | 'input_tokens' | 'cached_input_tokens' | 'output_tokens' | 'neurons'
 export type Period = 'day' | 'month'
 export type Totals = Partial<Record<Unit, number>>
 export interface Budget { userId: string; unit: Unit; period: Period; limit: number }

@@ -102,7 +102,8 @@ export interface AssistantConfig<DB = unknown> {
    *   (each model call has its own `timeouts`).
    * - `cost`: the most one reply may cost in model fees, in the unit of `prices` (e.g. dollars). Off unless given.
    * - `prices`: per model id, the price of a million input and output tokens, e.g. `{ 'gemini-2.5-flash': { input: 0.3,
-   *   output: 2.5 } }`. Models not listed count as free.
+   *   output: 2.5 } }`; add `cachedInput` for the price of tokens read from the provider's cache (e.g. 0.075).
+   *   Models not listed count as free.
    * - `warn`: before the last step (the step limit, 80% of `cost`, or under 20% of `seconds` left), tell the model it
    *   is its last step: answer now, with no more tools. Default true.
    * When a limit is reached the reply stops after that step, answers in words with what it has, and the run log and
@@ -564,7 +565,7 @@ export interface ReplyLimits {
   steps?: number
   seconds?: number
   cost?: number
-  prices?: Record<string, { input: number; output: number }>
+  prices?: Record<string, { input: number; output: number; cachedInput?: number }>
   warn?: boolean
 }
 
@@ -581,6 +582,11 @@ export class IdentifyError extends Error {
 export class StartError extends Error {
   constructor(readonly status: number, message: string) { super(message); this.name = 'StartError' }
 }
+
+/** A model call's token counts, as the AI SDK reports them. */
+type Usage = { inputTokens?: number; outputTokens?: number; inputTokenDetails?: { cacheReadTokens?: number } }
+/** Input tokens the provider read from its cache. */
+const cachedOf = (u: Usage | undefined) => Math.max(0, u?.inputTokenDetails?.cacheReadTokens ?? 0)
 
 /** Said when a reply can't be finished after its server stopped. */
 export const INTERRUPTED = 'This reply was cut off when the server restarted. Try again.'
@@ -1241,7 +1247,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       return false
     }
     // What each model that answered used, for the usage ledger (a reply that hands over runs on several).
-    const byModel = new Map<string, { provider: string; model: string; input_tokens: number; output_tokens: number; neurons: number }>()
+    const byModel = new Map<string, { provider: string; model: string; input_tokens: number; cached_input_tokens: number; output_tokens: number; neurons: number }>()
     let answering: () => LanguageModelV4 = () => models[0]!
     const calledTools: string[] = []   // every tool the reply called so far, for roles' takesOver
     let steps = 0
@@ -1253,12 +1259,15 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     let reached: { name: 'steps' | 'seconds' | 'cost'; limit: number; used: number } | undefined
     const seconds = lim.seconds ?? 180
     const elapsed = () => Math.round(seconds - (endsAt - Date.now()) / 1000)
-    const fee = (u: { inputTokens?: number; outputTokens?: number } | undefined, modelId: string) => {
+    const fee = (u: Usage | undefined, modelId: string) => {
       const price = lim.prices?.[modelId]
-      return price ? ((u?.inputTokens ?? 0) * price.input + (u?.outputTokens ?? 0) * price.output) / 1_000_000 : 0
+      if (!price) return 0
+      // Tokens read from the provider's cache cost `cachedInput` (when given) instead of `input`.
+      const cached = price.cachedInput !== undefined ? Math.min(cachedOf(u), u?.inputTokens ?? 0) : 0
+      return (((u?.inputTokens ?? 0) - cached) * price.input + cached * (price.cachedInput ?? 0) + (u?.outputTokens ?? 0) * price.output) / 1_000_000
     }
     // Fees of the steps the SDK has finished in this round (its count is current; onStepFinish comes later).
-    const roundFees = (st: readonly { usage?: { inputTokens?: number; outputTokens?: number }; response?: { modelId?: string } }[]) =>
+    const roundFees = (st: readonly { usage?: Usage; response?: { modelId?: string } }[]) =>
       st.reduce((a, x) => a + fee(x.usage, x.response?.modelId ?? answering().modelId), 0)
     const cents = (n: number) => Math.round(n * 10000) / 10000
     // `done`: steps finished in this reply so far (earlier rounds plus this one's, as the SDK counts them).
@@ -1277,10 +1286,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       if (lim.cost !== undefined && fees >= lim.cost * 0.8) { reached ??= { name: 'cost', limit: lim.cost, used: cents(fees) }; return 'this reply is nearly at its cost limit' }
       return undefined
     }
-    const counted = async (st: { usage?: { inputTokens?: number; outputTokens?: number }; providerMetadata?: Record<string, unknown> }) => {
+    const counted = async (st: { usage?: Usage; providerMetadata?: Record<string, unknown> }) => {
       const m = answering()
-      const row = byModel.get(`${m.provider}/${m.modelId}`) ?? { provider: m.provider, model: m.modelId, input_tokens: 0, output_tokens: 0, neurons: 0 }
+      const row = byModel.get(`${m.provider}/${m.modelId}`) ?? { provider: m.provider, model: m.modelId, input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, neurons: 0 }
       row.input_tokens += st.usage?.inputTokens ?? 0
+      row.cached_input_tokens += cachedOf(st.usage)
       row.output_tokens += st.usage?.outputTokens ?? 0
       row.neurons += Number((st.providerMetadata?.workersAi as { neurons?: number } | undefined)?.neurons) || 0
       byModel.set(`${m.provider}/${m.modelId}`, row)
@@ -1288,6 +1298,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       steps++
       feesSoFar += fee(st.usage, m.modelId)
       used.input_tokens = (used.input_tokens ?? 0) + (st.usage?.inputTokens ?? 0)
+      if (cachedOf(st.usage)) used.cached_input_tokens = (used.cached_input_tokens ?? 0) + cachedOf(st.usage)
       used.output_tokens = (used.output_tokens ?? 0) + (st.usage?.outputTokens ?? 0)
       const n = Number((st.providerMetadata?.workersAi as { neurons?: number } | undefined)?.neurons) || 0
       if (n) used.neurons = (used.neurons ?? 0) + n
@@ -1377,6 +1388,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const base = { tenantId: identity.tenantId, userId: identity.userId, runId, provider: m.provider, model: m.modelId }
       const rows: UsageRow[] = []
       if (r.usage.inputTokens) rows.push({ ...base, unit: 'input_tokens', amount: r.usage.inputTokens })
+      if (cachedOf(r.usage)) rows.push({ ...base, unit: 'cached_input_tokens', amount: cachedOf(r.usage) })
       if (r.usage.outputTokens) rows.push({ ...base, unit: 'output_tokens', amount: r.usage.outputTokens })
       if (rows.length) { await storage.addUsage(rows); config.on?.usage?.(rows) }
     }
@@ -1397,6 +1409,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const base = { tenantId: identity.tenantId, userId: identity.userId, runId, provider: m.provider, model: m.modelId }
       const rows: UsageRow[] = []
       if (r.usage.inputTokens) rows.push({ ...base, unit: 'input_tokens', amount: r.usage.inputTokens })
+      if (cachedOf(r.usage)) rows.push({ ...base, unit: 'cached_input_tokens', amount: cachedOf(r.usage) })
       if (r.usage.outputTokens) rows.push({ ...base, unit: 'output_tokens', amount: r.usage.outputTokens })
       if (rows.length) { await storage.addUsage(rows); config.on?.usage?.(rows) }
     }
@@ -1997,6 +2010,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           for (const m of byModel.values()) {
             const base = { tenantId: identity!.tenantId, userId: identity!.userId, runId, provider: m.provider, model: m.model }
             if (m.input_tokens) rows.push({ ...base, unit: 'input_tokens', amount: m.input_tokens })
+            if (m.cached_input_tokens) rows.push({ ...base, unit: 'cached_input_tokens', amount: m.cached_input_tokens })
             if (m.output_tokens) rows.push({ ...base, unit: 'output_tokens', amount: m.output_tokens })
             if (m.neurons > 0) rows.push({ ...base, unit: 'neurons', amount: m.neurons })
           }
@@ -2685,6 +2699,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const base = { tenantId: identity.tenantId, userId: identity.userId, provider: m.provider, model: m.modelId }
     const rows: UsageRow[] = []
     if (r.usage.inputTokens) rows.push({ ...base, unit: 'input_tokens', amount: r.usage.inputTokens })
+    if (cachedOf(r.usage)) rows.push({ ...base, unit: 'cached_input_tokens', amount: cachedOf(r.usage) })
     if (r.usage.outputTokens) rows.push({ ...base, unit: 'output_tokens', amount: r.usage.outputTokens })
     if (rows.length) { await st.addUsage(rows); config.on?.usage?.(rows) }
   }
