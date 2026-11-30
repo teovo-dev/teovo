@@ -3,6 +3,7 @@ import { convertToModelMessages, experimental_createSteering as createSteering, 
 import { CHECK_FAILED, firstProblem, refusedNote, type DoneCheck } from './checks.js'
 import { runTrace } from './trace.js'
 import { fallbackModel } from './fallback.js'
+import { REPLY_TOOL_RULE, withReplyTool } from './reply-tool.js'
 import { approveCard, CardError, cardForModel, changeLevel, decide, publicCard, type CardApplier, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
@@ -152,6 +153,13 @@ export interface AssistantConfig<DB = unknown> {
    * them, so a customer note or web page can't put words in the person's mouth. Default true.
    */
   followUps?: boolean
+  /**
+   * The model answers by calling a `reply` tool (its words and follow-ups) instead of writing text. For models that
+   * never write words in a turn that calls a tool (Gemini): a reply that shows a card or offers follow-ups then takes
+   * one turn instead of two, so it comes sooner and costs less. The panel and done-checks see an ordinary reply.
+   * Default false.
+   */
+  replyTool?: boolean
   /**
    * Data checks that become chips when the panel opens empty, e.g. "3 orders unpaid for 5+ days" (tapping asks
    * "Show orders unpaid for more than 5 days"). Each runs as the person, at most 3 s; one that fails is left out. See Nudge.
@@ -1342,7 +1350,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // Screens this person's role may open: the others are never mentioned, and open_screen refuses them.
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
     const myName = await nameFor(identity)
-    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
+    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.replyTool ? `\n\n${config.followUps !== false ? REPLY_TOOL_RULE : REPLY_TOOL_RULE.replace(/, and give reply up to 3 follow_ups:[^.]*\./, '.')}` : config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
     // What this person and the business asked it to remember: the most relevant to this question.
@@ -1642,12 +1650,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // Tools only read, propose or offer buttons; none writes during a run, so switching model is always safe.
         let usedModel = first
         let fellFrom: { model: string; error: unknown } | undefined   // for alerts: the first model that failed
-        const model = fallbackModel(models, () => true, (from, e) => {
+        const answerTool = (m: LanguageModelV4) => (config.replyTool ? withReplyTool(m) : m)
+        const model = answerTool(fallbackModel(models, () => true, (from, e) => {
           const i = models.findIndex((m) => m.modelId === from)
           usedModel = models[i + 1] ?? usedModel
           fellFrom ??= { model: from, error: e }
           config.on?.modelSwitch?.(from, e)
-        }, timeouts.firstChunkMs)
+        }, timeouts.firstChunkMs))
         // Roles: which one the reply is now (none: its own models), the one it hands over to next, and each role's
         // models behind one fallback, remembering which of them answered.
         const roles = config.roles ?? {}
@@ -1660,11 +1669,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           if (!r) {
             const list = roles[name]!.models
             const entry = { model: list[0]!, used: list[0]! }
-            entry.model = fallbackModel(list, () => true, (from, e) => {
+            entry.model = answerTool(fallbackModel(list, () => true, (from, e) => {
               entry.used = list[list.findIndex((m) => m.modelId === from) + 1] ?? entry.used
               fellFrom ??= { model: from, error: e }
               config.on?.modelSwitch?.(from, e)
-            }, timeouts.firstChunkMs)
+            }, timeouts.firstChunkMs))
             roleModels.set(name, (r = entry))
           }
           return r

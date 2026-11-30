@@ -21,6 +21,7 @@ export { DEFAULT_SETTINGS, settingsText, validateSettings, type TenantSettings }
 export { cardForModel, CardError, changeLevel, publicCard, type ChangeLevel, type AppCard, type ApplyResult, type CardApplier, type CardHandler, type CardRules, type Decision } from './cards.js'
 export { checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
 export { fallbackModel } from './fallback.js'
+export { REPLY_TOOL, REPLY_TOOL_RULE, withReplyTool } from './reply-tool.js'
 export { UNTRUSTED_RULE } from './untrusted.js'
 export { bytesOf, COULD_NOT_HEAR, COULD_NOT_READ, defineReader, fillMissing, jsonIn, ReaderError, type ReaderDef, type ReaderInput, type ReaderInputKind, type Transcriber } from './readers.js'
 export { auditConfig, type AuditFinding } from './audit.js'

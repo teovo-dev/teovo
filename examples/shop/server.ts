@@ -104,6 +104,9 @@ const teovo = createAssistant({
   ...(demo ? { trustProxy, maxRequestBytes: 200_000, maxMessageChars: 2000 } : {}),
   // DEMO_MAIN_DOWN=1: the main model always fails (a made-up model id), so replies fall back and the alert below goes off.
   models: [process.env.DEMO_MAIN_DOWN ? google('gemini-main-down-demo') : flash, google('gemini-2.5-flash-lite')],
+  // Gemini never writes words in a turn that calls a tool: answering through `reply` saves a model turn whenever a
+  // reply shows a table or offers follow-ups.
+  replyTool: true,
   // When a quarter of replies fall back to Flash-Lite, or a tenth fail: one alert, and one when it's over. Printed
   // here; set ALERT_WEBHOOK to a Slack or Google Chat webhook to post it there.
   // Chips from the shop's own data when the panel opens, and from the questions this person keeps asking; the panel
