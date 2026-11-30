@@ -1493,12 +1493,15 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                   happened.cards.push({ id: card.id, kind: card.kind, title: card.title, applied: Boolean(applied) })
                   shown = true
                   writer.write({ type: 'data-card', id: card.id, data: publicCard(applied ?? card) })
+                  // What applying it said (the app's own words, e.g. "Started: results in a minute or two."): work that
+                  // was only started is not called finished.
+                  const said = applied?.note ? ` The app says: "${applied.note}" Say it the way the app does.` : ''
                   if (applied && !applied.reversible) {
-                    return `DONE. "${p.title}": it was done at once; the card shows it done. There is nothing to undo. In your reply, say it is done.`
+                    return `DONE. "${p.title}": it was done at once; the card shows it done. There is nothing to undo.${said || ' In your reply, say it is done.'}`
                   }
                   if (applied) {
-                    return `DONE. "${p.title}": it was applied at once; the card shows it with an Undo button. ` +
-                      'In your reply, say it is done and that they can undo it from the card.'
+                    return `DONE. "${p.title}": it was applied at once; the card shows it with an Undo button.${said} ` +
+                      (said ? 'In your reply, say they can undo it from the card.' : 'In your reply, say it is done and that they can undo it from the card.')
                   }
                   // Worded for small models too: they lean on the last tool result more than on the system prompt.
                   return `NOT DONE YET. "${p.title}" is shown to the user as a card with Confirm and Skip; nothing has changed. ` +
