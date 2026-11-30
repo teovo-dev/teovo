@@ -141,6 +141,8 @@ describe('change levels', () => {
       expect(runs).toEqual([{ what: 'post 1', held: false, atOnce: true, outside: ['web page'] }])
       const told = JSON.stringify(a.model.doStreamCalls.at(-1)!.prompt)
       expect(told).toContain('There is nothing to undo')
+      // What applying it said reaches the model, so work that was only started isn't called finished.
+      expect(told).toContain('The app says: \\"Checked again\\" Say it the way the app does.')
       const card = [...a.storage.cards.values()][0]!
       expect((await a.teovo.fetch(new Request(`https://a.test/cards/${card.id}/undo`, { method: 'POST' }))).status).toBe(409)
       expect(runs).toHaveLength(1)

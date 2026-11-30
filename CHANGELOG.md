@@ -4,6 +4,9 @@
 
 ### Fixes
 
+- A change applied at once (`risk: 'low'` or `'none'`) told the model only "say it is done". What the applier's
+  `note` says now reaches the model too, so work that was only started ("Started: results in a minute or two.")
+  isn't called finished.
 - A reply whose last try (asked for words with tools off) wrote the answer and then ended in an error showed the
   answer and then "I could not put an answer together for that." Now the words stand and the error is left out
   (seen from gemini-3.8-flash).
