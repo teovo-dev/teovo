@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixes
+
+- A reply whose last try (asked for words with tools off) wrote the answer and then ended in an error showed the
+  answer and then "I could not put an answer together for that." Now the words stand and the error is left out
+  (seen from gemini-3.8-flash).
+
 ### New
 
 - `replyTool: true`: the model answers by calling a `reply` tool (its words and follow-ups) instead of writing text,

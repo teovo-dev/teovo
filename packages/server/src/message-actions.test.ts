@@ -1,7 +1,9 @@
-import { callTool, chat, say, scriptedModel } from '@teovo/server/testing'
+import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
+import { callTool, chat, say, scriptedModel, type Step } from '@teovo/server/testing'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createAssistant } from './assistant'
+import { defineCheck } from './checks'
 import { memoryStorage } from './storage'
 import { defineTool, type Identity } from './tools'
 
@@ -86,6 +88,25 @@ describe('a model that goes quiet after a tool', () => {
     expect(JSON.stringify(all)).not.toContain('Answer my last message in words now')
     const saved = all.at(-1)!
     expect(JSON.stringify(saved.parts)).toContain('Riya K owes ₹250.')
+  })
+
+  it('keeps the words of a last try that ends in an error, without the plain sentence (seen from gemini-3.8-flash)', async () => {
+    // Gemini wrote the answer with tools off, then ended the turn trying to call a tool anyway: the reply said
+    // "I could not put an answer together for that." and then the answer.
+    const words: Step = { parts: [
+      { type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Riya K owes ₹250.' }, { type: 'text-end', id: 't' },
+      { type: 'error', error: new Error('UNEXPECTED_TOOL_CALL') },
+    ] as LanguageModelV4StreamPart[] }
+    for (const checks of [[], [defineCheck({ name: 'any', check: () => null })]]) {
+      const model = scriptedModel([callTool('get_dues', {}), callTool('suggest_follow_ups', { questions: ['Who else owes?'] }), words])
+      const teovo = createAssistant({
+        identify: () => u1, asUser: () => null, instructions: 'Help.', storage: memoryStorage(), models: [model], checks,
+        tools: [defineTool({ name: 'get_dues', kind: 'read', description: 'Dues', input: z.object({}), run: () => [{ customer: 'Riya K', due: 250 }] })],
+      })
+      const r = await chat(teovo, 'how much does Riya K owe?')
+      expect(r.text).toBe('Riya K owes ₹250.')
+      expect(r.error).toBeUndefined()
+    }
   })
 
   it('ends with a plain sentence when even the last try has no words', async () => {

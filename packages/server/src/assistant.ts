@@ -1902,8 +1902,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               timeout: { chunkMs: timeouts.chunkMs, totalMs: timeouts.totalMs },
             })
             results.push(again)
-            send(toUIMessageStream({ stream: again.stream, sendStart: false, sendFinish: false, onError: () => NO_ANSWER, redactToolErrors: false }))
-            text = await Promise.resolve(again.text).catch(() => NO_ANSWER)
+            // Gemini can write the answer and then end the turn in an error (trying to call a tool with tools off):
+            // the words it wrote are the answer, and the error is left out instead of showing the plain sentence too.
+            let wrote = ''
+            send(toUIMessageStream({ stream: again.stream, sendStart: false, sendFinish: false, onError: () => NO_ANSWER, redactToolErrors: false }).pipeThrough(new TransformStream<InferUIMessageChunk<UIMessage>, InferUIMessageChunk<UIMessage>>({
+              transform(c, out) {
+                if (c.type === 'text-delta') wrote += c.delta
+                if (c.type === 'error' && wrote.trim()) return
+                out.enqueue(c)
+              },
+            })))
+            text = await Promise.resolve(again.text).catch(() => '')
+            if (!text.trim()) text = wrote.trim() ? wrote : await Promise.resolve(again.text).then(() => '', () => NO_ANSWER)
             // Still nothing (Gemini can end even this one with no words, e.g. UNEXPECTED_TOOL_CALL): a plain sentence,
             // never a blank reply.
             if (!text.trim() && !signal.aborted) {
