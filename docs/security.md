@@ -22,7 +22,8 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   app's list, adds the app's `scope` to every query, and runs one parameterized SELECT as the user.
 - **Replies can't carry scripts or smuggle data out.** The panel's markdown has no raw HTML and no images. Links must
   be `http(s)` or `mailto`, open in a new tab with `noopener`, and go only to the app's own site (the same origin,
-  scheme included: `http://` to an `https` app is another site) or hosts the app lists in `links.hosts`; any other
+  scheme included: `http://` to an `https` app is another site) or hosts the app lists in `links.hosts` (a list, or the app's
+  function of the person for each tenant's own; only host names pass, and a failing function lists none); any other
   address is shown as plain text. A `mailto` link goes only to the app's own domain or a listed host, loses its
   `?subject`, `body`, `cc` and `bcc`, and shows the address beside it. In a reply that read outside text, a link to the
   app loses its query and fragment (`markdown.test.tsx`, `hardening.test.tsx`).

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `name` and `links.hosts` can be functions of the person, so each tenant gets its own (e.g. links to the tenant's
+  own website), as the app decides; hosts that aren't a host or '*.host' are dropped.
 - More files in the chat: PowerPoint (.pptx), Excel (.xlsx), OpenDocument (.odt, .ods, .odp), RTF, HTML and TSV are
   read into text on the server (in `DOCUMENT_TYPES`; office files' parts together unpack to at most 20 MB). The panel
   sends a GIF as a PNG of its first frame, so GIFs can be picked wherever PNGs are taken.

@@ -80,9 +80,11 @@ export interface AssistantConfig<DB = unknown> {
   route?: (ctx: { identity: Identity; page?: Page; text: string; history: number }) => readonly LanguageModelV4[] | undefined | Promise<readonly LanguageModelV4[] | undefined>
   /**
    * What the assistant is called in this app, e.g. 'Teovo' or 'Oven Help'. The model is told it, and the panel shows it
-   * (GET …/policy) on its open button ("Ask Teovo") and as the chat's name. Default: none ("Ask", "Assistant").
+   * (GET …/policy) on its open button ("Ask Teovo") and as the chat's name. A function of the person gives each tenant
+   * its own (the app decides it, e.g. from the tenant's brand; alerts and traces then say 'Teovo'). Default: none
+   * ("Ask", "Assistant").
    */
-  name?: string
+  name?: string | ((identity: Identity) => string | undefined | Promise<string | undefined>)
   /**
    * The app's own instructions for the model: a string, or a function of the person, their screen, the message's
    * words (`text`, e.g. to add only the guidance this question needs) and the reply's `runId` and `threadId`.
@@ -177,9 +179,11 @@ export interface AssistantConfig<DB = unknown> {
    * Which other websites a reply may link to. A link can carry data out of the app (injected text can ask for a link
    * with a customer's phone number in it), so by default the panel draws links only to the app's own site and shows
    * any other address as plain text. `hosts: ['docs.example.com', '*.example.com']` allows those, `'*'` allows any
-   * (not recommended). In a reply that read outside text, only the app's own links are drawn, whatever this says.
+   * (not recommended). A function of the person gives each tenant its own hosts (e.g. the tenant's own website), as
+   * the app decides them; names that aren't a host or '*.host' are dropped. In a reply that read outside text, only
+   * the app's own links are drawn, whatever this says.
    */
-  links?: { hosts?: readonly string[] | '*' }
+  links?: { hosts?: readonly string[] | '*' | ((identity: Identity) => readonly string[] | Promise<readonly string[]>) }
   /**
    * Readers: one input (text, a picture or a recording) in, one answer in a fixed shape out, e.g. a WhatsApp order →
    * an order draft, a bill photo → an expense draft. Same models, fallback, limits and usage as the chat; no
@@ -841,6 +845,20 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   const redact = makeRedactor(config.redact)
+  /** The assistant's name for this person (config.name, or what its function says), trimmed; undefined for none. */
+  const nameFor = async (identity: Identity) => {
+    const n = typeof config.name === 'function' ? await Promise.resolve().then(() => (config.name as (i: Identity) => unknown)(identity)).catch(() => undefined) : config.name
+    return typeof n === 'string' && n.trim() ? n.trim().slice(0, 60) : undefined
+  }
+  /** The app's name where there is no person (alerts, traces). */
+  const appName = typeof config.name === 'string' && config.name.trim() ? config.name.trim() : 'Teovo'
+  /** Other sites a reply may link to, for this person: hosts or '*.host' only. */
+  const hostsFor = async (identity: Identity): Promise<readonly string[] | '*' | undefined> => {
+    const h = config.links?.hosts
+    if (typeof h !== 'function') return h
+    const list = await Promise.resolve().then(() => h(identity)).catch(() => [] as readonly string[])
+    return [...new Set((Array.isArray(list) ? list : []).filter((x): x is string => typeof x === 'string').map((x) => x.trim().toLowerCase()).filter((x) => /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(x)))].slice(0, 50)
+  }
   if (config.tenantKeys) {
     secretsOf(config.tenantKeys)   // throws when a secret is too short
     if (!config.storage.tenantKey || !config.storage.setTenantKey) throw new Error('createAssistant: tenantKeys needs a storage that keeps keys (memoryStorage, postgresStorage or supabaseStorage)')
@@ -859,7 +877,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return models?.length ? models : null
   }
   const signIns = config.signIns === false ? undefined : signInGuard({ key: (req) => proxyAddress(req, config.trustProxy), ...config.signIns }, (failures, windowMs) => {
-    const text = `${config.name ?? 'Teovo'}: ${failures} failed sign-ins from one address in ${Math.round(windowMs / 60_000)} min; it is refused for now.`
+    const text = `${appName}: ${failures} failed sign-ins from one address in ${Math.round(windowMs / 60_000)} min; it is refused for now.`
     void Promise.resolve().then(() => config.alerts?.send({ kind: 'sign-ins', state: 'started', text, replies: failures, count: failures }))
       .catch((e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' }))
   })
@@ -886,7 +904,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (opened?.resealed) await config.storage.setTenantKey!(tenantId, opened.resealed).catch((e) => config.on?.error?.(e, { identity: { tenantId, userId: '', role: '' }, threadId: '' }))
     return opened?.key ?? null
   }
-  const watch = config.alerts ? alertWatch(config.alerts, config.name ?? 'Teovo', Date.now, (e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' })) : undefined
+  const watch = config.alerts ? alertWatch(config.alerts, appName, Date.now, (e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' })) : undefined
 
   // Browser tools waiting for the panel's answer, by run and call. On this server only: the panel's answer must reach
   // the server running the reply (one Node process, or sticky routing).
@@ -1261,7 +1279,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // every message (the time, the screen).
     // Screens this person's role may open: the others are never mentioned, and open_screen refuses them.
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
-    const shared = `${config.name?.trim() ? `Your name is ${config.name.trim()}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
+    const myName = await nameFor(identity)
+    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens)}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
     // What this person and the business asked it to remember: the most relevant to this question.
@@ -2787,7 +2806,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!run) return json(404, { error: 'That run was not found.' })
     await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: trace ? 'run.exported' : 'runs.viewed', target: { type: 'run', id: run.id }, runId: run.id, summary: `${trace ? 'Downloaded the trace of' : 'Opened'} a reply by ${run.userId}` }, req)
     if (trace) {
-      return new Response(JSON.stringify(runTrace(run, { service: config.name?.trim() || 'teovo' }), null, 2), { headers: {
+      return new Response(JSON.stringify(runTrace(run, { service: typeof config.name === 'string' && config.name.trim() ? config.name.trim() : 'teovo' }), null, 2), { headers: {
         'content-type': 'application/json', 'content-disposition': `attachment; filename="teovo-run-${run.id}.json"`,
       } })
     }
@@ -2998,9 +3017,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       ...(memOpts && p.memory !== false ? { memory: true } : {}),
       ...(queue ? { longRuns: true } : {}),
       readers: (config.readers ?? []).filter((r) => !r.roles || r.roles.includes(identity.role)).map((r) => r.name),
-      ...(config.name?.trim() ? { name: config.name.trim() } : {}),
+      ...await (async () => { const n = await nameFor(identity); return n ? { name: n } : {} })(),
       ...(config.formats?.locale ? { locale: config.formats.locale } : {}),
-      ...(config.links?.hosts ? { linkHosts: config.links.hosts } : {}),
+      ...await (async () => { const h = await hostsFor(identity); return h ? { linkHosts: h } : {} })(),
       ...(p.notice ? { notice: p.notice, noticeId: await noticeId(p.notice) } : {}),
     })
   }
@@ -3155,7 +3174,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
      */
     async trace(tenantId: string, runId: string) {
       const run = await config.storage.getRun?.(tenantId, runId)
-      return run ? runTrace(run, { service: config.name?.trim() || 'teovo' }) : null
+      return run ? runTrace(run, { service: typeof config.name === 'string' && config.name.trim() ? config.name.trim() : 'teovo' }) : null
     },
     /**
      * Run a reader from the server, with no signed-in user, e.g. a webhook (a bank SMS → a payment). Counted against
