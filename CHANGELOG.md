@@ -1,25 +1,56 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
-- The panel attaches a pasted file (a screenshot) or files dragged onto the message box, like picked ones; a type the
-  server doesn't take is refused with a sentence.
-- Cached input tokens: usage records the input tokens a provider read from its cache as `cached_input_tokens` (part
-  of `input_tokens`, not on top); `replyLimits.prices` takes `cachedInput` to price them; the dashboard shows them.
-- The newest PDF shared earlier in a conversation goes to the model again with later questions
-  (`attachments.earlierPdfs`, default 1, 0 for none), while it fits in `maxTotalBytes` with the new message's own
-  files, so follow-ups about it work. Earlier pictures still go once.
-- `auditAccepted: { rule | 'rule:kind': reason }`: an audit check the app has looked at is listed as accepted, with its
-  reason, and `teovo audit` shows it apart. A risk can't be accepted (createAssistant refuses it). Findings about one
-  card kind or tool now name it (`subject`).
-- `name` and `links.hosts` can be functions of the person, so each tenant gets its own (e.g. links to the tenant's
-  own website), as the app decides; hosts that aren't a host or '*.host' are dropped.
+### Upgrading from 0.2.0
+
+- No migration and no breaking change. Things to know:
+  - every API answer now says `cache-control: private, no-store`;
+  - pictures and PDFs in one message may be 12 MB together (`attachments.maxTotalBytes`);
+  - the newest earlier PDF goes to the model again with later questions (`attachments.earlierPdfs: 0` to stop it);
+  - usage has a new unit, `cached_input_tokens` (part of `input_tokens`, not on top), if you sum usage by unit.
+
+### Security
+
+- A document added to a running reply reached the model as the file as well as its fenced text, so its words were
+  not all fenced; now only the fenced text goes. A picture added to a running reply with a file store reached the
+  model as a stored id; now it is loaded back as the picture.
+- Every API answer says `cache-control: private, no-store` (the chat stream said `no-cache`, which a proxy may still
+  store).
+- `ToolError`: a refusal the app wrote itself, thrown from a tool, reaches the model as it is and does not make the
+  conversation count as having read outside text. Other errors are still fenced.
+
+### New
+
+- `risk: 'none'` on a card applier, for harmless work with nothing to undo (re-run a check, refresh numbers): done
+  as the card is made, even after outside text, shown done with no Undo, at most `cardRules.harmlessPerReply` (3) per
+  reply. createAssistant refuses it with `reach: 'outside'`; `teovo audit` asks for a look at each such kind.
 - More files in the chat: PowerPoint (.pptx), Excel (.xlsx), OpenDocument (.odt, .ods, .odp), RTF, HTML and TSV are
   read into text on the server (in `DOCUMENT_TYPES`; office files' parts together unpack to at most 20 MB). The panel
   sends a GIF as a PNG of its first frame, so GIFs can be picked wherever PNGs are taken.
 - `gcsFiles(bucket, { prefix })` in `@teovo/db`: chat pictures and documents in a private Google Cloud Storage
   bucket (`new Storage().bucket(name)`), owner in the object's metadata, wipes and removeOldFiles touching only
   objects Teovo wrote.
+- The newest PDF shared earlier in a conversation goes to the model again with later questions
+  (`attachments.earlierPdfs`, default 1, 0 for none), while it fits in `maxTotalBytes` with the new message's own
+  files, so follow-ups about it work. Earlier pictures still go once.
+- `name` and `links.hosts` can be functions of the person, so each tenant gets its own (e.g. links to the tenant's
+  own website), as the app decides; hosts that aren't a host or '*.host' are dropped.
+- `auditAccepted: { rule | 'rule:kind': reason }`: an audit check the app has looked at is listed as accepted, with its
+  reason, and `teovo audit` shows it apart. A risk can't be accepted (createAssistant refuses it). Findings about one
+  card kind or tool now name it (`subject`).
+- Cached input tokens: usage records the input tokens a provider read from its cache as `cached_input_tokens` (part
+  of `input_tokens`, not on top); `replyLimits.prices` takes `cachedInput` to price them; the dashboard shows them.
+- The panel attaches a pasted file (a screenshot) or files dragged onto the message box, like picked ones; a type the
+  server doesn't take is refused with a sentence.
+- Tools get `ctx.runId`, `ctx.threadId` and `ctx.signal` (aborted on Stop); `instructions` as a function gets the
+  message's `text`, `runId` and `threadId`; done-checks get each tool call's `output` or `error`, and `runId` and
+  `threadId`.
+- Pictures and PDFs in one message may be at most 12 MB together (`attachments.maxTotalBytes`). Four 5 MB pictures
+  passed every check and then failed the whole reply at Gemini's 20 MB request cap. Word and text files don't count.
+
+### Fixes
+
 - A reply carried on by another server whose model refuses the replayed tool calls (a provider that won't take
   back another try's calls) is asked again with those steps told as a note, instead of failing. `on.error` hears it.
 - `memoryStorage`'s queue no longer sets a handed-back run's attempts back by one (Postgres and Supabase never did),
@@ -27,25 +58,10 @@
 - Stop pressed while the message was still on its way (before the server answered) let the reply run on with long
   runs: the panel dropped the request and never learned which reply to stop. Now the request goes on, and the reply
   is stopped as soon as the server answers (stream and poll).
-- `risk: 'none'` on a card applier, for harmless work with nothing to undo (re-run a check, refresh numbers): done
-  as the card is made, even after outside text, shown done with no Undo, at most `cardRules.harmlessPerReply` (3) per
-  reply. createAssistant refuses it with `reach: 'outside'`; `teovo audit` asks for a look at each such kind.
 - When `runs.enqueue` throws, the reply still waits (the error goes to `on.error`), and `sweep` hands a reply still
   waiting after `runs.requeueMs` (60 s) to the app's queue again. Key jobs by `runId` so repeats collapse.
-- Tools get `ctx.runId`, `ctx.threadId` and `ctx.signal` (aborted on Stop); `instructions` as a function gets the
-  message's `text`, `runId` and `threadId`; done-checks get each tool call's `output` or `error`, and `runId` and
-  `threadId`.
-- `ToolError`: a refusal the app wrote itself, thrown from a tool, reaches the model as it is and does not make the
-  conversation count as having read outside text. Other errors are still fenced.
-- Pictures and PDFs in one message may be at most 12 MB together (`attachments.maxTotalBytes`). Four 5 MB pictures
-  passed every check and then failed the whole reply at Gemini's 20 MB request cap. Word and text files don't count.
 - A tool that runs longer than 25 s (or a long wait in the queue) no longer makes the panel say "Connection lost.
   Reconnecting…": the server streaming or polling a reply says it is still going every 10 s (`runs.aliveMs`).
-- A document added to a running reply reached the model as the file as well as its fenced text, so its words were
-  not all fenced; now only the fenced text goes. A picture added to a running reply with a file store reached the
-  model as a stored id; now it is loaded back as the picture.
-- Every API answer says `cache-control: private, no-store` (the chat stream said `no-cache`, which a proxy may still
-  store).
 - A worker that lets a reply go (shutting down, or its lease ran out) no longer shows the person "could not finish"
   before another worker carries the reply on, and no longer reports it to `on.error`.
 
