@@ -118,6 +118,8 @@ function usageRows(run: Run, model: LanguageModelV4, u: { inputTokens?: number; 
   const base = { tenantId: run.identity.tenantId, userId: run.identity.userId, provider: model.provider, model: model.modelId }
   const rows: UsageRow[] = []
   if (u?.inputTokens) rows.push({ ...base, unit: 'input_tokens', amount: u.inputTokens })
+  const cached = Math.max(0, (u as { inputTokenDetails?: { cacheReadTokens?: number } } | undefined)?.inputTokenDetails?.cacheReadTokens ?? 0)
+  if (cached) rows.push({ ...base, unit: 'cached_input_tokens', amount: cached })
   if (u?.outputTokens) rows.push({ ...base, unit: 'output_tokens', amount: u.outputTokens })
   const neurons = Number((meta as { workersAi?: { neurons?: number } } | undefined)?.workersAi?.neurons)
   if (neurons > 0) rows.push({ ...base, unit: 'neurons', amount: neurons })

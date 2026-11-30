@@ -7,7 +7,7 @@ import { defaultViews } from './views.js'
 export interface DashboardData {
   from: string; to: string
   days: { day: string; replies: number; failed: number; people: number; tokens: number }[]
-  totals: { replies: number; failed: number; stopped: number; people: number; inputTokens: number; outputTokens: number; neurons: number }
+  totals: { replies: number; failed: number; stopped: number; people: number; inputTokens: number; cachedInputTokens?: number; outputTokens: number; neurons: number }
   models: { model: string; inputTokens: number; outputTokens: number; neurons: number }[]
   questions: { text: string; count: number }[]
   ratings: { up: number; down: number; notes: { runId: string; question?: string; note: string; at: string }[] }
@@ -68,7 +68,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
           <div className="tv-dash-tiles">
             <Tile label="Replies" value={n(t.replies)} sub={t.failed ? `${n(t.failed)} failed (${pct(t.failed, t.replies)})` : 'none failed'} />
             <Tile label="People" value={n(t.people)} sub={t.replies && t.people ? `${(t.replies / t.people).toFixed(1)} replies each` : ''} />
-            <Tile label="Tokens" value={short(t.inputTokens + t.outputTokens)} sub={`${short(t.inputTokens)} in · ${short(t.outputTokens)} out`} />
+            <Tile label="Tokens" value={short(t.inputTokens + t.outputTokens)} sub={`${short(t.inputTokens)} in${t.cachedInputTokens ? ` (${short(t.cachedInputTokens)} cached)` : ''} · ${short(t.outputTokens)} out`} />
             <Tile label="Rated" value={`${n(data.ratings.up)} 👍 · ${n(data.ratings.down)} 👎`} sub={data.ratings.up + data.ratings.down ? `${pct(data.ratings.up, data.ratings.up + data.ratings.down)} good` : 'no ratings yet'} />
             <Tile label="Changes" value={n(data.cards.proposed)} sub={decided ? `${pct(data.cards.confirmed, decided)} confirmed${data.cards.undone ? `, ${n(data.cards.undone)} undone` : ''}` : 'none decided yet'} />
           </div>

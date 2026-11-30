@@ -26,7 +26,7 @@ const rows: DashboardRows = {
 describe('dashboard', () => {
   it('adds up replies, people, tokens per model and per day, questions asked more than once, ratings and cards', () => {
     const d = dashboard(rows, { days: 7, timeZone: 'Asia/Kolkata', now })
-    expect(d.totals).toEqual({ replies: 4, failed: 1, stopped: 0, people: 2, inputTokens: 1050, outputTokens: 200, neurons: 0 })
+    expect(d.totals).toEqual({ replies: 4, failed: 1, stopped: 0, people: 2, inputTokens: 1050, cachedInputTokens: 0, outputTokens: 200, neurons: 0 })
     expect(d.days).toHaveLength(7)
     expect(d.days.at(-1)).toEqual({ day: '2026-11-28', replies: 2, failed: 1, people: 2, tokens: 1200 })
     expect(d.days.find((x) => x.day === '2026-11-26')).toMatchObject({ replies: 1, tokens: 50 })

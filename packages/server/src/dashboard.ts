@@ -18,7 +18,7 @@ export interface Dashboard {
   to: string
   /** One entry per day of the period, in the tenant's time zone, oldest first, days with nothing included. */
   days: { day: string; replies: number; failed: number; people: number; tokens: number }[]
-  totals: { replies: number; failed: number; stopped: number; people: number; inputTokens: number; outputTokens: number; neurons: number }
+  totals: { replies: number; failed: number; stopped: number; people: number; inputTokens: number; cachedInputTokens: number; outputTokens: number; neurons: number }
   /** Tokens per model, most used first. */
   models: { model: string; inputTokens: number; outputTokens: number; neurons: number }[]
   /** The questions asked most (same words, any case), with how many times. */
@@ -45,7 +45,7 @@ export function dashboard(rows: DashboardRows, opts: { days: number; timeZone?: 
   const day = (iso: string) => days.get(dayIn(iso, tz))
 
   const people = new Set<string>()
-  const totals = { replies: 0, failed: 0, stopped: 0, people: 0, inputTokens: 0, outputTokens: 0, neurons: 0 }
+  const totals = { replies: 0, failed: 0, stopped: 0, people: 0, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, neurons: 0 }
   const asked = new Map<string, { text: string; count: number }>()
   const ratings: Dashboard['ratings'] = { up: 0, down: 0, notes: [] }
   for (const r of rows.runs) {
@@ -77,6 +77,8 @@ export function dashboard(rows: DashboardRows, opts: { days: number; timeZone?: 
     if (u.unit === 'input_tokens') { m.inputTokens += amount; totals.inputTokens += amount }
     if (u.unit === 'output_tokens') { m.outputTokens += amount; totals.outputTokens += amount }
     if (u.unit === 'neurons') { m.neurons += amount; totals.neurons += amount }
+    // Cached tokens are part of the input tokens: counted apart, never added to the day's tokens again.
+    if (u.unit === 'cached_input_tokens') { totals.cachedInputTokens += amount; continue }
     models.set(u.model, m)
     const d = day(u.at)
     if (d && u.unit !== 'neurons') d.tokens += amount
