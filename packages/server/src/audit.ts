@@ -10,6 +10,10 @@ export interface AuditFinding {
   rule: string
   /** What was found and what to do, in one or two sentences. */
   message: string
+  /** The card kind or tool it is about, when it is about one. */
+  subject?: string
+  /** Why the app accepts this check (`auditAccepted`): it is still listed, but not as something to fix. */
+  accepted?: string
 }
 
 // Words in a read tool's name or description that suggest it returns text people outside the app wrote.
@@ -17,41 +21,41 @@ const OUTSIDE_WORDS = /\b(notes?|messages?|comments?|reviews?|emails?|replies|re
 
 export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
   const out: AuditFinding[] = []
-  const add = (level: AuditFinding['level'], rule: string, message: string) => out.push({ level, rule, message })
+  const add = (level: AuditFinding['level'], rule: string, message: string, subject?: string) => out.push({ level, rule, message, ...(subject ? { subject } : {}) })
   const cards = config.cards ?? {}
 
   for (const [kind, h] of Object.entries(cards)) {
     if ('inApp' in h) continue
-    if (!h.undo && !h.restore && h.risk !== 'none') add('risk', 'card-without-undo', `Cards of kind "${kind}" can't be undone: give the applier undo (or snapshot and restore).`)
-    if (h.snapshot && !h.restore) add('risk', 'snapshot-without-restore', `Cards of kind "${kind}" save a snapshot but have no restore to put it back.`)
-    if (!h.current) add('check', 'card-without-current', `Cards of kind "${kind}" have no current, so Confirm can't tell if the record changed since the card was made.`)
-    if (h.risk === 'low' && !h.undo && !h.restore) add('check', 'low-risk-without-undo', `Cards of kind "${kind}" are low risk but have no undo, so they always wait for Confirm.`)
+    if (!h.undo && !h.restore && h.risk !== 'none') add('risk', 'card-without-undo', `Cards of kind "${kind}" can't be undone: give the applier undo (or snapshot and restore).`, kind)
+    if (h.snapshot && !h.restore) add('risk', 'snapshot-without-restore', `Cards of kind "${kind}" save a snapshot but have no restore to put it back.`, kind)
+    if (!h.current) add('check', 'card-without-current', `Cards of kind "${kind}" have no current, so Confirm can't tell if the record changed since the card was made.`, kind)
+    if (h.risk === 'low' && !h.undo && !h.restore) add('check', 'low-risk-without-undo', `Cards of kind "${kind}" are low risk but have no undo, so they always wait for Confirm.`, kind)
     if (h.risk === 'gated') {
-      if (h.reach === 'outside') add('risk', 'gated-reaches-outside', `Cards of kind "${kind}" reach outside the app but are 'gated': after reading outside text they still go out without Confirm. Use 'low' or Confirm, unless apply really holds them for review.`)
-      else add('check', 'gated-change', `Cards of kind "${kind}" are 'gated': applied without Confirm even after outside text. Make sure apply holds the work for review when ctx.change.outside is set.`)
+      if (h.reach === 'outside') add('risk', 'gated-reaches-outside', `Cards of kind "${kind}" reach outside the app but are 'gated': after reading outside text they still go out without Confirm. Use 'low' or Confirm, unless apply really holds them for review.`, kind)
+      else add('check', 'gated-change', `Cards of kind "${kind}" are 'gated': applied without Confirm even after outside text. Make sure apply holds the work for review when ctx.change.outside is set.`, kind)
     }
     if (h.risk === 'none') {
-      add('check', 'harmless-change', `Cards of kind "${kind}" are 'none': done without Confirm even after outside text, with no Undo. Make sure they only add fresh results (a re-run, a refresh), change nothing people rely on, and cost little.`)
-      if (h.undo || h.restore) add('check', 'harmless-with-undo', `Cards of kind "${kind}" are 'none' but can be undone. If the change needs taking back, it isn't harmless: use 'low' (or 'gated').`)
+      add('check', 'harmless-change', `Cards of kind "${kind}" are 'none': done without Confirm even after outside text, with no Undo. Make sure they only add fresh results (a re-run, a refresh), change nothing people rely on, and cost little.`, kind)
+      if (h.undo || h.restore) add('check', 'harmless-with-undo', `Cards of kind "${kind}" are 'none' but can be undone. If the change needs taking back, it isn't harmless: use 'low' (or 'gated').`, kind)
     }
-    if (h.risk === 'low' && h.reach === 'outside') add('check', 'low-reaches-outside', `Cards of kind "${kind}" reach outside the app and are applied without Confirm when no outside text was read. Make sure Undo really takes them back.`)
+    if (h.risk === 'low' && h.reach === 'outside') add('check', 'low-reaches-outside', `Cards of kind "${kind}" reach outside the app and are applied without Confirm when no outside text was read. Make sure Undo really takes them back.`, kind)
   }
 
   const proposes = config.tools.filter((t) => t.kind === 'propose')
   for (const t of proposes) {
     if (!(t.name in cards) && !config.forms) {
-      add('check', 'propose-without-applier', `Propose tool "${t.name}" has no cards.${t.name} applier. Fine if its cards use another kind; otherwise Confirm has nothing to run.`)
+      add('check', 'propose-without-applier', `Propose tool "${t.name}" has no cards.${t.name} applier. Fine if its cards use another kind; otherwise Confirm has nothing to run.`, t.name)
     }
   }
 
   for (const t of config.tools.filter((x) => x.kind === 'read' && !x.browser)) {
     const marked = t.untrusted && (Array.isArray(t.untrusted) ? t.untrusted.length : Object.keys(t.untrusted).length)
     if (!marked && OUTSIDE_WORDS.test(`${t.name.replace(/_/g, ' ')} ${t.description}`)) {
-      add('check', 'read-tool-may-return-outside-text', `Read tool "${t.name}" looks like it returns text others wrote. List those fields in its untrusted option (or wrap them with ctx.untrusted) so they can't give orders.`)
+      add('check', 'read-tool-may-return-outside-text', `Read tool "${t.name}" looks like it returns text others wrote. List those fields in its untrusted option (or wrap them with ctx.untrusted) so they can't give orders.`, t.name)
     }
   }
   for (const t of config.tools.filter((x) => x.browser && !x.browser.untrusted)) {
-    add('check', 'browser-tool-trusted', `Browser tool "${t.name}" treats what the screen sends as trusted. Set untrusted if others can write what is open there.`)
+    add('check', 'browser-tool-trusted', `Browser tool "${t.name}" treats what the screen sends as trusted. Set untrusted if others can write what is open there.`, t.name)
   }
 
   if (config.links?.hosts === '*') add('risk', 'links-anywhere', 'links.hosts is \'*\': a reply can link anywhere, and a link can carry data out. List the hosts instead.')
@@ -65,6 +69,11 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
   if (!config.limits) add('check', 'no-limits', 'limits are not set: one person or tenant can send as many messages as they like.')
   if (proposes.length && !(config.checks ?? []).some((c) => c === noClaimedChanges || c.name === noClaimedChanges.name)) {
     add('check', 'no-claimed-changes-check', 'There are propose tools but no noClaimedChanges check: a reply can say a change is done while its card still waits.')
+  }
+  // Checks the app has looked at and accepts, with its reason: by rule, or by rule and subject ('rule:kind').
+  for (const f of out) {
+    const why = config.auditAccepted?.[f.subject ? `${f.rule}:${f.subject}` : f.rule] ?? config.auditAccepted?.[f.rule]
+    if (f.level === 'check' && typeof why === 'string' && why.trim()) f.accepted = why.trim()
   }
   return out
 }

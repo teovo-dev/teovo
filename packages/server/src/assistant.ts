@@ -183,6 +183,12 @@ export interface AssistantConfig<DB = unknown> {
    * the app decides them; names that aren't a host or '*.host' are dropped. In a reply that read outside text, only
    * the app's own links are drawn, whatever this says.
    */
+  /**
+   * Audit checks the app has looked at and accepts, each with its reason, by rule (`'no-limits'`) or by rule and the
+   * card kind or tool it names (`'gated-change:queue_work'`). `teovo.audit()` still lists them, marked `accepted`, and
+   * `teovo audit` shows them apart. Only checks: createAssistant refuses an accepted 'risk' (fix those instead).
+   */
+  auditAccepted?: Record<string, string>
   links?: { hosts?: readonly string[] | '*' | ((identity: Identity) => readonly string[] | Promise<readonly string[]>) }
   /**
    * Readers: one input (text, a picture or a recording) in, one answer in a fixed shape out, e.g. a WhatsApp order →
@@ -837,6 +843,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!('inApp' in h) && h.risk === 'gated' && !h.undo && !(h.snapshot && h.restore)) throw new Error(`createAssistant: cards.${kind} is 'gated' but can't be undone; give it undo (or snapshot and restore)`)
     // Harmless work only: something that reaches outside the app is never done without Confirm after outside text.
     if (!('inApp' in h) && h.risk === 'none' && h.reach === 'outside') throw new Error(`createAssistant: cards.${kind} reaches outside the app, so it can't be 'none'; use 'low' or Confirm`)
+  }
+  // A guard that is off can't be waved through: an accepted 'risk' is refused here.
+  for (const f of auditConfig(config)) {
+    const key = f.subject ? `${f.rule}:${f.subject}` : f.rule
+    if (f.level === 'risk' && (config.auditAccepted?.[key] !== undefined || config.auditAccepted?.[f.rule] !== undefined)) throw new Error(`createAssistant: auditAccepted can't accept the risk ${key}; fix it instead (${f.message})`)
   }
   /** The fingerprint of the record a new card changes, when its applier says how to read that record (`current`). */
   const recordVersionOf = async (p: Proposal, ctx: ToolContext<DB>): Promise<string | undefined> => {

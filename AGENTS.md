@@ -48,7 +48,7 @@ model, with its threats and tests, is `docs/security.md`. Don't loosen one to ma
   the page and the API are on different origins, list the page's origin in `allowedOrigins`, or every change is refused
   with 403. Don't set either to `'*'` to make a problem go away.
 - **Check the setup.** Run `npx teovo audit <file that exports the assistant>`, or assert in a test that
-  `teovo.audit()` has no `risk` findings. Fix risks; read the checks.
+  `teovo.audit()` has no `risk` findings. Fix risks; read the checks. A check you have looked at can go in `auditAccepted` with its reason; a risk can't.
 - **Every AI call goes through Teovo.** Don't call a model from the app's own code: use a reader (one input → one
   checked answer, e.g. a WhatsApp order → an order draft) or voice. They share the chat's models, fallback, limits,
   usage and untrusted-text rules. A reader only fills a form; the app saves after the user checks it.

@@ -22,7 +22,7 @@ export interface Io {
   load?: (path: string) => Promise<Record<string, unknown>>
 }
 
-interface Finding { level: 'risk' | 'check'; rule: string; message: string }
+interface Finding { level: 'risk' | 'check'; rule: string; message: string; subject?: string; accepted?: string }
 type Auditable = { audit: () => Finding[] }
 
 const HELP = `Usage: teovo <command> [options]
@@ -159,12 +159,17 @@ export async function main(argv: string[], io: Io): Promise<number> {
         if (!found.length) throw new UserError(`${file} exports no assistant. Export the result of createAssistant (e.g. export const teovo = createAssistant(…)).`)
         let risks = 0
         for (const [name, a] of found) {
-          const findings = a.audit()
+          const all = a.audit()
+          const findings = all.filter((f) => !f.accepted)
+          const accepted = all.filter((f) => f.accepted)
           risks += findings.filter((f) => f.level === 'risk').length
-          io.out(findings.length ? `${name}:` : `${name}: nothing to fix.`)
+          const also = accepted.length ? ` (${accepted.length} accepted)` : ''
+          io.out(findings.length ? `${name}:` : `${name}: nothing to fix.${also}`)
           for (const f of [...findings].sort((x, y) => (x.level === y.level ? 0 : x.level === 'risk' ? -1 : 1))) {
-            io.out(`  ${f.level === 'risk' ? 'RISK ' : 'check'}  ${f.rule}: ${f.message}`)
+            io.out(`  ${f.level === 'risk' ? 'RISK ' : 'check'}  ${f.rule}${f.subject ? ` (${f.subject})` : ''}: ${f.message}`)
           }
+          if (findings.length && accepted.length) io.out(`  ${accepted.length} accepted:`)
+          for (const f of accepted) io.out(`  ok     ${f.rule}${f.subject ? ` (${f.subject})` : ''}: ${f.accepted}`)
         }
         if (risks) io.out(`\n${risks} risk${risks === 1 ? '' : 's'}: a guard is off or a change can't be taken back. See docs/security.md.`)
         return risks ? 1 : 0
