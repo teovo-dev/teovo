@@ -4,6 +4,8 @@
 
 ### Fixes
 
+- Tool schemas go to the model without their `"$schema"` line (the AI SDK puts one on every tool): on an app with
+  80 tools that is about 4,000 characters less in every model call.
 - A change applied at once (`risk: 'low'` or `'none'`) told the model only "say it is done". What the applier's
   `note` says now reaches the model too, so work that was only started ("Started: results in a minute or two.")
   isn't called finished.
