@@ -15,6 +15,10 @@
 
 ### New
 
+- `replyRules`: the app's rules for how to write a reply go beside the user's last message instead of in the
+  system prompt (for the model only, never stored). Gemini thinks far less with them there: on Scobly's chat a
+  first call that thought for about 1,000 tokens in 4 or 5 tries of 10 did so in 0 to 1 of 10. Teovo's own rules
+  stay in the system prompt.
 - `replyTool: true`: the model answers by calling a `reply` tool (its words and follow-ups) instead of writing text,
   so a reply that shows a card or offers follow-ups takes one model turn instead of two. Gemini never writes words in
   a turn that calls a tool; on Scobly's chat this took the last step of a reply from two calls to one. The panel and
