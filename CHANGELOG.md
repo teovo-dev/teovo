@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- `replyTool: true`: the model answers by calling a `reply` tool (its words and follow-ups) instead of writing text,
+  so a reply that shows a card or offers follow-ups takes one model turn instead of two. Gemini never writes words in
+  a turn that calls a tool; on Scobly's chat this took the last step of a reply from two calls to one. The panel and
+  done-checks see an ordinary reply. A `reply` sent beside a tool that reads or changes data is dropped, and the model
+  answers after it. `withReplyTool(model)` does the same for one model.
+
 ## 0.2.1
 
 ### Upgrading from 0.2.0
