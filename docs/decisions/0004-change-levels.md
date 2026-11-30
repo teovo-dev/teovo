@@ -40,3 +40,14 @@ to name each kind it lets go further, and a tenant can always take it back to Co
 - "Nothing changes without a yes" is no longer true word for word for apps that use `gated`. security.md says so.
 - A gated kind is only as safe as the app's guard after it. Teovo can't check that guard; the audit asks for it to be
   looked at, and the attack suite covers the cap and the label.
+
+## Added 29 Nov 2026: harmless work (`'none'`)
+
+Scobly's owner asks for checks again all day ("re-run the audit on /pricing"). Such work adds a fresh result and changes
+nothing anyone relies on, so there is nothing to undo, and every level above needed an undo; it waited for Confirm.
+A fourth level, `risk: 'none'`, is done as the card is made, even after outside text, and the card shows it done with
+no Undo. The test for it: if outside text tricked the model into running it a few times, nothing is lost besides some
+work. So it is capped (`cardRules.harmlessPerReply`, 3), it can't be `reach: 'outside'` (createAssistant refuses it),
+the audit asks for each such kind to be looked at, and the other guards (a reply the app started, roles, `approval`,
+`allow`, the tenant's lower level) still mean Confirm. Falling back to Confirm after outside text, like `'low'`, was
+weighed and left out: Scobly reads web pages in almost every answer, so the level would almost never apply.

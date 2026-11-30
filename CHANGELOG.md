@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `risk: 'none'` on a card applier, for harmless work with nothing to undo (re-run a check, refresh numbers): done
+  as the card is made, even after outside text, shown done with no Undo, at most `cardRules.harmlessPerReply` (3) per
+  reply. createAssistant refuses it with `reach: 'outside'`; `teovo audit` asks for a look at each such kind.
 - When `runs.enqueue` throws, the reply still waits (the error goes to `on.error`), and `sweep` hands a reply still
   waiting after `runs.requeueMs` (60 s) to the app's queue again. Key jobs by `runId` so repeats collapse.
 - Tools get `ctx.runId`, `ctx.threadId` and `ctx.signal` (aborted on Stop); `instructions` as a function gets the

@@ -114,4 +114,69 @@ describe('change levels', () => {
     expect(rules({ a: queue([], 'low', 'outside') })).toContain('check:low-reaches-outside')
     expect(rules({ a: queue([], undefined, 'outside') }).filter((r) => r.includes('outside'))).toEqual([])
   })
+
+  describe("'none': harmless work with nothing to undo (a re-run, a refresh)", () => {
+    const recheck = (runs: Work[], extra: Partial<CardApplier> = {}): CardApplier => ({
+      risk: 'none',
+      apply: ({ what }: { what: string }, ctx: ToolContext) => { runs.push({ what, held: false, atOnce: ctx.change!.atOnce, outside: ctx.change!.outside }); return { note: 'Checked again' } },
+      ...extra,
+    })
+
+    it('is done at once even after outside text, shown done with no Undo, and the model is told so', async () => {
+      const runs: Work[] = []
+      const a = app(queueSteps(1), { queue_work: recheck(runs) })
+      const out = await chat(a.teovo, 'check what the page says again')
+      expect(out.cards[0]).toMatchObject({ status: 'confirmed', reversible: false, untrustedSources: ['web page'] })
+      expect(runs).toEqual([{ what: 'post 1', held: false, atOnce: true, outside: ['web page'] }])
+      const told = JSON.stringify(a.model.doStreamCalls.at(-1)!.prompt)
+      expect(told).toContain('There is nothing to undo')
+      const card = [...a.storage.cards.values()][0]!
+      expect((await a.teovo.fetch(new Request(`https://a.test/cards/${card.id}/undo`, { method: 'POST' }))).status).toBe(409)
+      expect(runs).toHaveLength(1)
+    })
+
+    it('at most harmlessPerReply at once in a reply (3 by default); the rest wait for Confirm', async () => {
+      const runs: Work[] = []
+      const a = app(queueSteps(5), { queue_work: recheck(runs) })
+      const out = await chat(a.teovo, 'check everything the page lists')
+      expect(out.cards.map((c) => (c as { status?: string }).status)).toEqual(['confirmed', 'confirmed', 'confirmed', 'shown', 'shown'])
+      const b = app(queueSteps(3), { queue_work: recheck([]) }, { cardRules: { harmlessPerReply: 1 } })
+      expect((await chat(b.teovo, 'go')).cards.map((c) => (c as { status?: string }).status)).toEqual(['confirmed', 'shown', 'shown'])
+    })
+
+    it('waits for Confirm in a reply the app started, for a role that may not confirm it, with approval, or when allow refuses', async () => {
+      const runs: Work[] = []
+      const a = app(queueSteps(1), { queue_work: recheck(runs) })
+      await a.teovo.start({ identity: owner, text: 'Daily check', label: 'Daily check', db: null })
+      expect([...a.storage.cards.values()].map((c) => c.status)).toEqual(['shown'])
+      for (const extra of [{ roles: ['admin'] }, { approval: { roles: ['admin'] } }, { allow: () => 'Not today.' as const }]) {
+        const b = app(queueSteps(1), { queue_work: recheck(runs, extra) })
+        expect((await chat(b.teovo, 'go')).cards[0]).toMatchObject({ status: 'shown' })
+      }
+      expect(runs).toEqual([])
+    })
+
+    it('a tenant can lower it to Confirm; lowered to low or gated it waits too, since it has no undo', async () => {
+      for (const level of ['confirm', 'low', 'gated']) {
+        const runs: Work[] = []
+        const a = app(queueSteps(1, false), { queue_work: recheck(runs) })
+        const put = await a.teovo.fetch(new Request('https://a.test/settings', { method: 'PUT', body: JSON.stringify({ changeLevels: { queue_work: level } }) }))
+        expect(put.status).toBe(200)
+        expect((await chat(a.teovo, 'check it again')).cards[0]).toMatchObject({ status: 'shown' })
+        expect(runs).toEqual([])
+      }
+      const b = app([], { queue_work: queue([], 'gated') })
+      const raise = await b.teovo.fetch(new Request('https://a.test/settings', { method: 'PUT', body: JSON.stringify({ changeLevels: { queue_work: 'none' } }) }))
+      expect((await raise.json()).error).toBe('queue_work can go at most to "gated" in this app.')
+    })
+
+    it('can not reach outside the app, and the audit asks for a look (and flags one with an undo)', () => {
+      expect(() => app([], { queue_work: recheck([], { reach: 'outside' }) })).toThrow("cards.queue_work reaches outside the app, so it can't be 'none'")
+      const rules = (cards: Record<string, CardHandler>) => auditConfig({ identify: () => owner, asUser: () => null, instructions: '', storage: memoryStorage(), tools: [], models: [scriptedModel([])], cards }).map((f) => `${f.level}:${f.rule}`)
+      const found = rules({ a: recheck([]) })
+      expect(found).toContain('check:harmless-change')
+      expect(found).not.toContain('risk:card-without-undo')
+      expect(rules({ a: recheck([], { undo: () => {} }) })).toContain('check:harmless-with-undo')
+    })
+  })
 })

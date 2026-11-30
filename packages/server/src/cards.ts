@@ -36,11 +36,17 @@ export interface CardApplier<P = any, DB = any> {
    *   and `apply` gets it in `ctx.change.outside`: hold the work for review when it is there. At most
    *   `cardRules.gatedPerReply` such changes per reply; the rest wait for Confirm. Needs `undo` (or snapshot and
    *   restore): createAssistant refuses a gated kind without one.
-   * Either way it waits for Confirm when the applier can't undo it, needs `approval`, its `allow` refuses it, the
+   * - 'none': harmless work with nothing to take back, such as re-running a check or refreshing numbers. It adds fresh
+   *   results and changes nothing anyone relies on, sends nothing out and costs little, so running it twice does no
+   *   harm. It is done as soon as the card is made, even after outside text, and the card shows it done, with no Undo.
+   *   At most `cardRules.harmlessPerReply` per reply; the rest wait for Confirm. createAssistant refuses it with
+   *   `reach: 'outside'`. The test: if outside text tricked the model into running it a few times, would anything be
+   *   lost besides some work? If so, it is not 'none'.
+   * Either way it waits for Confirm when the applier can't undo it (except 'none'), needs `approval`, its `allow` refuses it, the
    * person's role may not confirm it, or no one is at the screen (a reply the app started). A tenant can lower it in
    * its settings (`changeLevels`), never raise it.
    */
-  risk?: 'low' | 'gated'
+  risk?: 'low' | 'gated' | 'none'
   /**
    * 'outside': the change reaches the world beyond the app (publishes, posts, sends, spends money). Only a label: it
    * is shown to tenant admins with the levels, and `teovo audit` reports a risk when such a kind is 'gated' and a check
@@ -120,12 +126,14 @@ export interface CardRules {
   undoMs: number
   /** The most 'gated' changes applied without Confirm in one reply; the rest wait for Confirm. Default 3. */
   gatedPerReply?: number
+  /** The most 'none' (harmless) changes done without Confirm in one reply; the rest wait for Confirm. Default 3. */
+  harmlessPerReply?: number
 }
 
 /** How far a kind of change goes without Confirm: the app's `risk`, lowered (never raised) by the tenant's setting. */
-export type ChangeLevel = 'confirm' | 'low' | 'gated'
-const RANK: Record<ChangeLevel, number> = { confirm: 0, low: 1, gated: 2 }
-export function changeLevel(applier: { risk?: 'low' | 'gated' } | undefined, tenant?: ChangeLevel): ChangeLevel {
+export type ChangeLevel = 'confirm' | 'low' | 'gated' | 'none'
+const RANK: Record<ChangeLevel, number> = { confirm: 0, low: 1, gated: 2, none: 3 }
+export function changeLevel(applier: { risk?: ChangeLevel } | undefined, tenant?: ChangeLevel): ChangeLevel {
   const app: ChangeLevel = applier?.risk ?? 'confirm'
   return tenant && RANK[tenant] < RANK[app] ? tenant : app
 }

@@ -17,7 +17,7 @@ export interface TenantSettings {
   /** What people are told before they use the assistant, and whether pictures may be sent to the model. */
   privacy?: { notice?: string; pictures?: boolean; /** False turns long-term memory off for this tenant. */ memory?: boolean }
   /**
-   * How far each kind of change may go without Confirm in this tenant, by card kind: 'confirm', 'low' or 'gated'. It
+   * How far each kind of change may go without Confirm in this tenant, by card kind: 'confirm', 'low', 'gated' or 'none'. It
    * can only lower what the app allows (its applier's `risk`), never raise it.
    */
   changeLevels?: Record<string, ChangeLevel>
@@ -68,7 +68,7 @@ export function validateSettings(raw: unknown, tools: readonly TeovoTool[], card
     for (const [kind, v] of Object.entries(r.changeLevels as Record<string, unknown>)) {
       const h = cards[kind]
       if (!h || 'inApp' in h) throw new SettingsError(`Unknown kind of change: ${kind}.`)
-      if (v !== 'confirm' && v !== 'low' && v !== 'gated') throw new SettingsError(`The level for ${kind} must be confirm, low or gated.`)
+      if (v !== 'confirm' && v !== 'low' && v !== 'gated' && v !== 'none') throw new SettingsError(`The level for ${kind} must be confirm, low, gated or none.`)
       if (levelRank(v) > levelRank(changeLevel(h))) throw new SettingsError(`${kind} can go at most to "${changeLevel(h)}" in this app.`)
       levels[kind] = v
     }
