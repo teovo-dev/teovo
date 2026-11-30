@@ -562,7 +562,8 @@ export function memoryStorage() {
       },
       async release(id, worker) {
         const r = runs.get(id)
-        if (r && r.status === 'running' && r.worker === worker) Object.assign(r, { leaseUntil: 0, worker: undefined, attempts: Math.max(0, (r.attempts ?? 1) - 1) })
+        // As the Postgres and Supabase queues: attempts stay, so the next try finds this one's steps and writes its own.
+        if (r && r.status === 'running' && r.worker === worker) Object.assign(r, { leaseUntil: 0, worker: undefined })
       },
       async requestStop(tenantId, id, userId) {
         const r = runs.get(id)
