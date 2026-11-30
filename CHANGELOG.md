@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The panel attaches a pasted file (a screenshot) or files dragged onto the message box, like picked ones; a type the
+  server doesn't take is refused with a sentence.
 - Cached input tokens: usage records the input tokens a provider read from its cache as `cached_input_tokens` (part
   of `input_tokens`, not on top); `replyLimits.prices` takes `cachedInput` to price them; the dashboard shows them.
 - The newest PDF shared earlier in a conversation goes to the model again with later questions

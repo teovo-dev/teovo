@@ -2,7 +2,7 @@
 // The panel against the real server handler (createAssistant) with a scripted model: no network, no mocks of our own code.
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
 import { browserTool, builtinViews, createAssistant, defineReader, defineTool, memoryFiles, memoryStorage, type AssistantConfig, type CardApplier } from '@teovo/server'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -964,6 +964,26 @@ describe('AssistantPanel', () => {
     expect(file.url).toMatch(/^data:text\/markdown;base64,/)
     expect(screen.getByRole('button', { name: 'Download notes.md' })).toBeTruthy()
     expect(files.files.size).toBe(1)
+  })
+
+  it('attaches a pasted or dropped file like a picked one, and refuses a type the server does not take', async () => {
+    const s = server([say('It lists two tasks.')], true, {}, { attachments: { types: ['image/png', 'text/markdown'] } })
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantPanel attach /></AssistantProvider>)
+    const box = await screen.findByLabelText('Message')
+    await screen.findByLabelText('Attach files')
+    const md = new File(['# Tasks'], 'notes.md', { type: '' })
+    fireEvent.paste(box, { clipboardData: { files: [md], types: ['Files'], getData: () => '' } })
+    expect((await screen.findByTitle('notes.md')).textContent).toContain('notes.md')
+    const form = box.closest('form')!
+    fireEvent.dragOver(form, { dataTransfer: { types: ['Files'], files: [] } })
+    expect(form.className).toContain('tv-dropping')
+    fireEvent.drop(form, { dataTransfer: { types: ['Files'], files: [new File(['x'], 'plan.docx', { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })] } })
+    expect(await screen.findByText('“plan.docx” isn’t a type this assistant reads.')).toBeTruthy()
+    expect(form.className).not.toContain('tv-dropping')
+    expect(screen.queryByTitle('plan.docx')).toBeNull()
+    // Pasted words are not files: they go in the box as usual.
+    fireEvent.paste(box, { clipboardData: { files: [], types: ['text/plain'], getData: () => 'hi' } })
+    expect(screen.queryAllByTitle(/\.md$/)).toHaveLength(1)
   })
 
   it('shows a stored picture again after reopening, fetched with the app headers', async () => {

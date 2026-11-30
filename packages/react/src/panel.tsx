@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { MemoryList } from './memory.js'
 import { ReportView } from './report.js'
-import { acceptFor, readFile, useRecorder, useVoice, type PendingFile } from './input.js'
+import { acceptFor, readFile, typeOf, useRecorder, useVoice, type PendingFile } from './input.js'
 import { Markdown } from './markdown.js'
 import { SPARKLE } from './icons.js'
 import { themeStyle, type Theme } from './sheet.js'
@@ -151,6 +151,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
     stopReply()
   }
   const [fileError, setFileError] = useState<string>()
+  const [dropping, setDropping] = useState(false)
   const picker = useRef<HTMLInputElement>(null)
   const box = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {   // grow with the text, up to the CSS max-height
@@ -218,7 +219,13 @@ export function AssistantPanel(props: AssistantPanelProps) {
     if (!list || !attach) return
     setFileError(undefined)
     const max = attach.maxFiles ?? 4
-    const chosen = Array.from(list).slice(0, Math.max(0, max - files.length))
+    // Pasted and dropped files skip the picker's accept list, so the same types are checked here (a GIF goes as a PNG).
+    const types = policy.attachTypes ?? ['image/jpeg', 'image/png', 'image/webp']
+    const takes = (f: File) => types.includes(typeOf(f)) || (typeOf(f) === 'image/gif' && types.includes('image/png'))
+    const refused = Array.from(list).find((f) => !takes(f))
+    if (refused) setFileError(`“${refused.name || 'That file'}” isn’t a type this assistant reads.`)
+    const chosen = Array.from(list).filter(takes).slice(0, Math.max(0, max - files.length))
+    if (!chosen.length) return
     try {
       const read = await Promise.all(chosen.map(readFile))
       setFiles((f) => [...f, ...read])
@@ -322,7 +329,11 @@ export function AssistantPanel(props: AssistantPanelProps) {
         </div>
       ) : null}
       {low ? <div className="tv-allowance" role="status">{low}</div> : null}
-      <form className="tv-input" onSubmit={send} aria-disabled={Boolean(policy.notice && !noticeAccepted)}>
+      <form className={`tv-input${dropping ? ' tv-dropping' : ''}`} onSubmit={send} aria-disabled={Boolean(policy.notice && !noticeAccepted)}
+        // Files dragged onto the message box are attached like picked ones.
+        onDragOver={(e) => { if (attach && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true) } }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false) }}
+        onDrop={(e) => { if (!attach || !e.dataTransfer.files.length) return; e.preventDefault(); setDropping(false); void pick(e.dataTransfer.files) }}>
         {page && props.pageLabel !== false && (page.title || page.path) ? (
           <div className="tv-page" title="The assistant sees this page and answers about it">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -348,6 +359,8 @@ export function AssistantPanel(props: AssistantPanelProps) {
         <div className="tv-composer">
           <textarea
             ref={box}
+            // A pasted picture or file (a screenshot) is attached; pasted words go in the box as usual.
+            onPaste={(e) => { if (attach && e.clipboardData.files.length) { e.preventDefault(); void pick(e.clipboardData.files) } }}
             aria-label="Message"
             value={text}
             placeholder={hint ? `${hint}  (Tab)` : (suggestions.placeholder ?? props.placeholder ?? 'Ask anything')}
