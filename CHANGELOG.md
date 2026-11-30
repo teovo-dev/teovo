@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `auditAccepted: { rule | 'rule:kind': reason }`: an audit check the app has looked at is listed as accepted, with its
+  reason, and `teovo audit` shows it apart. A risk can't be accepted (createAssistant refuses it). Findings about one
+  card kind or tool now name it (`subject`).
 - `name` and `links.hosts` can be functions of the person, so each tenant gets its own (e.g. links to the tenant's
   own website), as the app decides; hosts that aren't a host or '*.host' are dropped.
 - More files in the chat: PowerPoint (.pptx), Excel (.xlsx), OpenDocument (.odt, .ods, .odp), RTF, HTML and TSV are

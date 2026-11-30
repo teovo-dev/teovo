@@ -115,6 +115,17 @@ describe('change levels', () => {
     expect(rules({ a: queue([], undefined, 'outside') }).filter((r) => r.includes('outside'))).toEqual([])
   })
 
+  it('an app can accept a check with its reason, by rule or by rule and kind; never a risk', () => {
+    const cfg = (auditAccepted: Record<string, string>, cards: Record<string, CardHandler> = { a: queue([], 'gated'), b: queue([], 'gated') }) =>
+      ({ identify: () => owner, asUser: () => null, instructions: '', storage: memoryStorage(), tools: [], models: [scriptedModel([])], cards, auditAccepted })
+    const gated = (found: ReturnType<typeof auditConfig>) => found.filter((f) => f.rule === 'gated-change').map((f) => [f.subject, f.accepted])
+    expect(gated(auditConfig(cfg({ 'gated-change:a': 'Held on the desk for review.' })))).toEqual([['a', 'Held on the desk for review.'], ['b', undefined]])
+    expect(gated(auditConfig(cfg({ 'gated-change': 'All held for review.' })))).toEqual([['a', 'All held for review.'], ['b', 'All held for review.']])
+    expect(gated(auditConfig(cfg({ 'gated-change': '  ' })))).toEqual([['a', undefined], ['b', undefined]])
+    expect(() => createAssistant(cfg({ 'gated-reaches-outside:a': 'trust me' }, { a: queue([], 'gated', 'outside') }))).toThrow("auditAccepted can't accept the risk gated-reaches-outside:a")
+    expect(() => createAssistant(cfg({ 'links-anywhere': 'fine' }))).not.toThrow()   // no such risk here: nothing to refuse
+  })
+
   describe("'none': harmless work with nothing to undo (a re-run, a refresh)", () => {
     const recheck = (runs: Work[], extra: Partial<CardApplier> = {}): CardApplier => ({
       risk: 'none',

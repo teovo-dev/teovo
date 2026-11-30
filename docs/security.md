@@ -213,6 +213,10 @@ forgotten: no `redact`, no `limits`, no `noClaimedChanges`, a card with no `curr
 returns outside text without `untrusted` fields). The command exits 1 on a risk, so it can run in CI. An app can also
 put `expect(teovo.audit().filter((f) => f.level === 'risk')).toEqual([])` in its own tests.
 
+A check the app has looked at can be accepted with its reason (`auditAccepted: { 'no-limits': 'why' }`, or
+`'rule:kind'` for one card kind or tool): it is still listed, marked `accepted`, and the command shows it apart. A risk
+can't be accepted: createAssistant refuses it, so a guard that is off has to be fixed.
+
 ## The internal review (29 Nov 2026)
 
 The first gaps above came from one quick read. The internal review then went area by area. It was done by the team
