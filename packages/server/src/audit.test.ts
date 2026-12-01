@@ -19,7 +19,7 @@ describe('audit', () => {
         defineTool({ name: 'get_review', kind: 'read', description: 'A customer review', input: z.object({}), untrusted: ['body'], run: () => ({}) }),
         defineTool({ name: 'refund', kind: 'propose', description: 'Refund', input: z.object({}), run: () => ({ kind: 'refund', title: 'Refund', payload: {} }) }),
       ],
-      cards: { refund: { current: () => 1, apply: () => ({ undo: {} }), undo: () => {} } },
+      cards: { refund: { current: () => 1, describe: () => ({ title: 'Refund' }), apply: () => ({ undo: {} }), undo: () => {} } },
       links: { hosts: ['docs.shop.test'] }, trustProxy: 'cloudflare',
     })).toEqual([])
   })
@@ -35,7 +35,7 @@ describe('audit', () => {
       cards: { delete_order: { apply: () => {} } },
       links: { hosts: '*' }, allowedOrigins: '*',
     })).toEqual([
-      'check:browser-tool-trusted', 'check:card-without-current', 'check:no-claimed-changes-check', 'check:no-limits', 'check:no-redact',
+      'check:browser-tool-trusted', 'check:card-without-current', 'check:card-without-describe', 'check:no-claimed-changes-check', 'check:no-limits', 'check:no-redact',
       'check:propose-without-applier', 'check:read-tool-may-return-outside-text', 'check:sign-in-brake-off',
       'risk:card-without-undo', 'risk:links-anywhere', 'risk:origins-anywhere',
     ])

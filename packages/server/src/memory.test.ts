@@ -102,6 +102,10 @@ describe('memory', () => {
     expect(JSON.stringify(learn.doGenerateCalls[0]!.prompt)).toContain('Too long')
     await a.teovo.fetch(new Request(`https://a.test/runs/${runId}/rating`, { method: 'POST', body: JSON.stringify({ value: 'down', note: 'Still too long' }) }))
     expect((await a.get()).memories.map((m) => m.text)).toEqual(['Use short answers'])
+    // Rating the same reply again, or taking it back and rating it down again, asks the model nothing more.
+    await a.teovo.fetch(new Request(`https://a.test/runs/${runId}/rating`, { method: 'POST', body: JSON.stringify({ value: null }) }))
+    for (let i = 0; i < 5; i++) await a.teovo.fetch(new Request(`https://a.test/runs/${runId}/rating`, { method: 'POST', body: JSON.stringify({ value: 'down', note: `Wrong ${i}` }) }))
+    expect(learn.doGenerateCalls).toHaveLength(1)
   })
 
   it('a person edits their own; business ones only admins; another person\'s are not there', async () => {

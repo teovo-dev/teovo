@@ -2,11 +2,27 @@
 
 ## Unreleased
 
-### Upgrading
-
-- Run `npx teovo migrate`: two small migrations add a `seal` column (0036 on `tv_memories`, 0037 on `tv_proposals`).
-  Nothing in `@teovo/server` reads it; it is for stores an app doesn't run itself (`@teovo/cloud`). An app that
-  hasn't run them yet keeps working.
+- **A reply no longer fails when the model calls a tool with tools off.** gemini-3.8-flash sometimes calls
+  `suggest_follow_ups` on the last step of a reply; the call is dropped and its words are the answer.
+- **Cards built from their payload.** `cards[kind].describe(payload, ctx)` returns what the card shows (title, before,
+  after, lines, items). Teovo uses it for every card of that kind and drops what the tool wrote, so a card can't show
+  one amount and apply another. `teovo audit` lists a new check, `card-without-describe`, for kinds without it.
+- **Load and abuse.** A hostile HTML or Office file no longer holds the server for minutes: tags are read in one
+  pass. Readers and voice run at most `limits.maxRunning` at once per person; a thumbs-down note asks the model for a
+  lesson once per reply; a running reply takes at most 10 added messages; renaming a conversation and choosing a reply
+  version go through the same sign-in checks as every route, with a 4 KB body. Nothing to change in apps.
+- **Load and abuse, part 2.** Refused requests and admin views go on the audit trail once a minute per person, so it
+  can't be flooded; at most 6 live streams or long polls per person on a server; suggestions (15 s), completions (60 s),
+  view refreshes (5 s) and the audit-trail check (60 s) are kept briefly per person. Dependabot no longer proposes
+  major versions.
+- **Supply chain.** CI and the release build install with no install scripts, check that every dependency comes from
+  the npm registry with a hash and a registry signature, fail on high advisories, and fail a release that would
+  publish a test, fixture or `.env` file. GitHub Actions are pinned to commits; Dependabot proposes updates once a
+  release is a week old. The test runner moves to vitest 4 (its old version had critical advisories). Nothing changes
+  for apps.
+- **A migration: run `npx teovo migrate`.** Two small migrations add a `seal` column (0036 on `tv_memories`, 0037 on
+  `tv_proposals`). Nothing in `@teovo/server` reads it; it is for stores an app doesn't run itself (`@teovo/cloud`).
+  An app that hasn't run them yet keeps working.
 
 ## 0.2.2
 
