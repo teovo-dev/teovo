@@ -1,4 +1,4 @@
-import { generateSql, postgresFiles, postgresStorage, type Query } from '@teovo/db'
+import { generateSql, migrate, postgresFiles, postgresStorage, type Query } from '@teovo/db'
 import type { Project } from './endpoint.js'
 
 // The projects behind a data endpoint, on one Postgres. Each project gets a schema of its own, holding its own copy
@@ -26,6 +26,19 @@ export interface ProjectsOptions {
   connect: (project: { id: string; schema: string; role: string }) => Query
   /** Called when a project is removed, to close what `connect` opened for it. */
   close?: (project: { id: string; schema: string; role: string }) => void | Promise<void>
+  /**
+   * For `upgrade`: runs `work` with a query function on one connection of its own, as the owner, with `schema` as its
+   * search path (migrations use transactions, so a pool won't do), then gives the connection back.
+   */
+  ownerIn?: <T>(schema: string, work: (query: Query) => Promise<T>) => Promise<T>
+}
+
+/** What a project used in one calendar month (UTC). */
+export interface ProjectUsage {
+  /** People who sent at least one message. */
+  activeUsers: number
+  /** Messages answered. */
+  replies: number
 }
 
 export interface ProjectInfo { id: string; name: string; schema: string; role: string; createdAt: string }
@@ -41,6 +54,20 @@ create table if not exists teovo_cloud.keys (
   hash text not null unique, created_at timestamptz not null default now(), last_used_at timestamptz, revoked_at timestamptz
 );
 create index if not exists keys_project on teovo_cloud.keys (project_id);`
+
+/** Every project gets every feature's tables. */
+const FEATURES = { proposals: true, files: true }
+/** What a project's role may do in its schema. Run after the tables are made, and again after an upgrade adds some. */
+const grants = (n: string) => `
+grant usage on schema ${n} to ${n};
+grant select, insert, update, delete on all tables in schema ${n} to ${n};
+grant usage, select on all sequences in schema ${n} to ${n};
+-- The project's role never touches the migration ledger, and the audit trail stays append-only for it.
+revoke insert, update, delete on ${n}.tv_migrations from ${n};
+revoke update, delete on ${n}.tv_audit from ${n};
+revoke execute on function ${n}.tv_prune_audit(int) from public;`
+/** The first and last day of a month (UTC), as dates. */
+const monthOf = (at: Date) => [new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1)).toISOString().slice(0, 10), new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).toISOString().slice(0, 10)]
 
 const enc = new TextEncoder()
 async function sha256(text: string): Promise<string> {
@@ -91,14 +118,8 @@ create schema ${n};
 create role ${n} nologin;
 grant ${n} to current_user;
 select set_config('search_path', '${n}', true);
-${generateSql({ features: { proposals: true, files: true } })}
-grant usage on schema ${n} to ${n};
-grant select, insert, update, delete on all tables in schema ${n} to ${n};
-grant usage, select on all sequences in schema ${n} to ${n};
--- The project's role never touches the migration ledger, and the audit trail stays append-only for it.
-revoke insert, update, delete on ${n}.tv_migrations from ${n};
-revoke update, delete on ${n}.tv_audit from ${n};
-revoke execute on function ${n}.tv_prune_audit(int) from public;
+${generateSql({ features: FEATURES })}
+${grants(n)}
 insert into teovo_cloud.projects (id, name, schema_name, role_name) values ('${id}', '${label}', '${n}', '${n}');`)
       const { key } = await addKey(id)
       const row = (await o.admin('select * from teovo_cloud.projects where id = $1', [id])).rows[0]
@@ -137,6 +158,44 @@ insert into teovo_cloud.projects (id, name, schema_name, role_name) values ('${i
       return (await o.admin('select * from teovo_cloud.keys where project_id = $1 order by created_at', [projectId])).rows.map(keyInfo)
     },
     async list(): Promise<ProjectInfo[]> { return (await o.admin('select * from teovo_cloud.projects order by created_at')).rows.map(info) },
+
+    async get(projectId: string): Promise<ProjectInfo | null> {
+      if (!UUID.test(projectId)) return null
+      const row = (await o.admin('select * from teovo_cloud.projects where id = $1', [projectId])).rows[0]
+      return row ? info(row) : null
+    },
+
+    /**
+     * What a project used in the month `at` falls in (default: now), from its daily totals, which a wipe or a prune
+     * leaves in place. Replies the app started itself are counted with the person they were for.
+     */
+    async usage(projectId: string, at = new Date()): Promise<ProjectUsage | null> {
+      const p = await this.get(projectId)
+      if (!p || p.schema !== nameOf(p.id)) return null
+      const r = (await o.admin(
+        `select count(distinct (tenant_id, user_id)) filter (where user_id <> '') as people, coalesce(sum(amount) filter (where user_id = ''), 0) as replies
+         from ${p.schema}.tv_usage_daily where unit = 'messages' and day between $1 and $2`, monthOf(at))).rows[0]
+      return { activeUsers: Number(r.people), replies: Number(r.replies) }
+    },
+    /** Whether this person already sent a message in the month `at` falls in. */
+    async isActive(projectId: string, tenantId: string, userId: string, at = new Date()): Promise<boolean> {
+      const p = await this.get(projectId)
+      if (!p || p.schema !== nameOf(p.id)) return false
+      return (await o.admin(`select 1 from ${p.schema}.tv_usage_daily where unit = 'messages' and tenant_id = $1 and user_id = $2 and day between $3 and $4 limit 1`, [tenantId, userId, ...monthOf(at)])).rows.length > 0
+    },
+
+    /**
+     * Bring a project's tables up to this version of Teovo (after an update that adds a migration), and give its role
+     * its rights on any new table. Needs `ownerIn`. Returns the migrations applied; none when it was up to date.
+     */
+    async upgrade(projectId: string): Promise<string[]> {
+      if (!o.ownerIn) throw new Error('teovo cloud: upgrade needs the ownerIn option')
+      const p = await this.get(projectId)
+      if (!p || p.schema !== nameOf(p.id)) throw new Error('teovo cloud: no such project')
+      const applied = await o.ownerIn(p.schema, (query) => migrate(query, { features: FEATURES }))
+      if (applied.length) await o.admin(grants(p.schema))
+      return applied
+    },
 
     /** Delete a project and everything it holds: its schema, its role and its keys. Can't be undone. False when there is no such project. */
     async remove(projectId: string): Promise<boolean> {

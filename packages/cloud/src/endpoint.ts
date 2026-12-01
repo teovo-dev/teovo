@@ -17,6 +17,11 @@ export interface DataEndpointOptions {
   project: (key: string) => Project | null | Promise<Project | null>
   /** The largest request body read, in bytes. Default 25 MB (a picture is sent inside the call). */
   maxBytes?: number
+  /**
+   * Asked before a call is passed on, with its arguments already checked: return a refusal to stop it (e.g. a plan's
+   * limit, on 'storage.startRun'), or nothing to let it through. If it throws, the call is refused as a failure.
+   */
+  guard?: (call: { projectId: string; method: MethodName; args: unknown[] }) => void | { status: number; code: string; message: string } | Promise<void | { status: number; code: string; message: string }>
   /** Called after every call a project made, for counting and timing. */
   onCall?: (call: { projectId: string; method: MethodName; ms: number; ok: boolean }) => void
   /** Called with the real error when a storage call failed. The caller is told only a fixed sentence and `ref`. */
@@ -85,6 +90,17 @@ export function dataEndpoint(options: DataEndpointOptions): (req: Request) => Pr
     const target: object | undefined = group === 'storage' ? project.storage : group === 'queue' ? project.storage.queue : project.files
     const fn = target ? (target as Record<string, unknown>)[name] : undefined
     if (typeof fn !== 'function') return refuse(501, 'not_supported', 'This project\'s store does not support that call.')
+
+    if (options.guard) {
+      try {
+        const no = await options.guard({ projectId: project.id, method, args })
+        if (no) return refuse(no.status, no.code, no.message)
+      } catch (error) {
+        const ref = crypto.randomUUID()
+        try { options.onError?.(error, { projectId: project.id, method, ref }) } catch { /* as below */ }
+        return refuse(500, 'failed', 'The data service could not do that.', { ref })
+      }
+    }
 
     const started = Date.now()
     // Counting must never change the answer.

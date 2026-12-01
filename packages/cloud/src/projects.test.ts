@@ -30,6 +30,10 @@ suite('projects on Postgres: a schema and a role each', () => {
         return (text, params) => pool.query(text, params as unknown[])
       },
       close: async (p) => { await pools.get(p.id)?.end(); pools.delete(p.id) },
+      ownerIn: async (schema, work) => {
+        const c = await admin.connect()
+        try { await c.query(`set search_path to ${schema}`); return await work((text, params) => c.query(text, params as unknown[])) } finally { await c.query('reset search_path').catch(() => {}); c.release() }
+      },
     })
     await all.setup()
     await all.setup()   // safe to run again
@@ -173,6 +177,40 @@ suite('projects on Postgres: a schema and a role each', () => {
     expect(await files.get('shop-2', fileId)).toBeNull()
     expect(await s.wipe('shop-1')).toMatchObject({ threads: 1 })
     expect(errors).toEqual([])
+  })
+
+  it('counts a month\'s active users and replies, lets a guard refuse a call, and upgrades a project\'s tables', async () => {
+    const a = await project('A')
+    const refused: string[] = []
+    const guarded = dataEndpoint({ project: all.find, guard: async (c) => {
+      if (c.method !== 'storage.startRun') return
+      const run = c.args[0] as { tenantId: string; userId: string }
+      const used = (await all.usage(c.projectId))!
+      if (used.activeUsers >= 2 && !(await all.isActive(c.projectId, run.tenantId, run.userId))) { refused.push(run.userId); return { status: 402, code: 'plan_limit', message: 'This plan includes 2 active users a month.' } }
+    } })
+    const s = cloudStorage({ key: a.key, url, secret, fetch: guarded })
+    const ask = async (userId: string) => {
+      const t = await s.createThread('shop-1', userId)
+      await s.startRun({ id: crypto.randomUUID(), threadId: t.id, tenantId: 'shop-1', userId })
+      await s.addUsage([{ tenantId: 'shop-1', userId, provider: 'p', model: 'm', unit: 'messages', amount: 1 }])
+    }
+    await ask('u1'); await ask('u1'); await ask('u2')
+    expect(await all.usage(a.project.id)).toEqual({ activeUsers: 2, replies: 3 })
+    await expect(ask('u3')).rejects.toMatchObject({ code: 'plan_limit', status: 402 })   // a third person is over the plan
+    await ask('u1')                                                                         // people already active carry on
+    expect(refused).toEqual(['u3'])
+    expect(await all.usage(a.project.id)).toEqual({ activeUsers: 2, replies: 4 })
+    expect(await all.usage(a.project.id, new Date(Date.UTC(2020, 0, 15)))).toEqual({ activeUsers: 0, replies: 0 })
+    // A wipe removes the conversations; the month's count stays.
+    await s.wipe('shop-1')
+    expect(await all.usage(a.project.id)).toEqual({ activeUsers: 2, replies: 4 })
+
+    // Up to date: nothing to apply. With a migration missing from the ledger, it is applied again and the role keeps its rights.
+    expect(await all.upgrade(a.project.id)).toEqual([])
+    const last = (await admin.query(`delete from ${a.project.schema}.tv_migrations where id like '0040_access_%' returning id`)).rows[0].id
+    expect(await all.upgrade(a.project.id)).toEqual([last])
+    await ask('u2')
+    await expect(pools.get(a.project.id)!.query(`insert into tv_migrations (id) values ('9999_fake')`)).rejects.toThrow(/permission denied/)
   })
 
   it('removes a project whole: schema, role and keys', async () => {
