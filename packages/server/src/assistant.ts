@@ -5,7 +5,7 @@ import { runTrace } from './trace.js'
 import { fallbackModel } from './fallback.js'
 import { REPLY_TOOL_RULE, withReplyTool } from './reply-tool.js'
 import { withLeanTools } from './lean-tools.js'
-import { approveCard, CardError, cardForModel, changeLevel, decide, publicCard, type CardApplier, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
+import { approveCard, CardError, cardForModel, described, changeLevel, decide, publicCard, type CardApplier, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
 import type { ClaimedRun, Memory, RunStatus, Storage, StoredCard, Thread, ThreadSummary, Totals, UsageRow } from './storage.js'
@@ -1492,7 +1492,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 await storage.saveStep({ ...step, input: logged.value, output: result.value, truncated: logged.truncated || result.truncated, durationMs: Date.now() - started })
                 happened.tools.push({ name: t.name, input: logged.value, ok: true })
                 if (t.kind === 'propose') {
-                  const p = out as Proposal
+                  // With the applier's describe, the card shows what its payload says, not what the tool wrote.
+                  let p: Proposal
+                  try { p = await described(out as Proposal, config.cards?.[(out as Proposal).kind], ctx) } catch (e) {
+                    if (e instanceof CardError && e.status === 422) throw new ToolError(e.message)
+                    throw e
+                  }
                   const recordVersion = await recordVersionOf(p, ctx)
                   const card: StoredCard = { ...p, source: `tool:${t.name}`, ...(t.version ? { version: t.version } : {}), id: crypto.randomUUID(), threadId: thread.id, runId, status: 'shown', ...(seen.size ? { untrustedSources: [...seen] } : {}), ...(recordVersion !== undefined ? { recordVersion } : {}) }
                   await storage.saveCard(card)
@@ -2673,7 +2678,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!handler) return json(501, { error: 'This app can’t take this form yet.' })
     const ctx: ToolContext<DB> = { identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)) }
     let proposal: Proposal
-    try { proposal = await handler(checked.values, ctx) } catch (e) { return json(422, { error: e instanceof Error ? e.message : String(e) }) }
+    try { const p = await handler(checked.values, ctx); proposal = await described(p, config.cards?.[p.kind], ctx) } catch (e) { return json(e instanceof CardError ? e.status : 422, { error: e instanceof Error ? e.message : String(e) }) }
     const runId = (message.metadata as { runId?: string } | undefined)?.runId ?? crypto.randomUUID()
     // The card shows the form's fields, labels and order, unless the app's handler chose its own.
     const fields = proposal.fields ?? part.data.data.fields.map((f) => ({ key: f.name, label: f.label, format: f.type === 'date' ? 'date' as const : f.type === 'number' ? 'number' as const : 'text' as const }))
@@ -2711,7 +2716,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const picked = [...new Set((at as number[]).sort((a, b) => a - b).map((i) => rows[i]![spec.key] as string | number))]
     const ctx: ToolContext<DB> = { identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)) }
     let proposal: Proposal
-    try { proposal = await spec.handle(picked, ctx) } catch (e) { return json(422, { error: e instanceof Error ? e.message : String(e) }) }
+    try { const p = await spec.handle(picked, ctx); proposal = await described(p, config.cards?.[p.kind], ctx) } catch (e) { return json(e instanceof CardError ? e.status : 422, { error: e instanceof Error ? e.message : String(e) }) }
     const runId = (message.metadata as { runId?: string } | undefined)?.runId ?? crypto.randomUUID()
     const recordVersion = await recordVersionOf(proposal, ctx)
     const outside = untrustedIn(await storage.listMessages(threadId))

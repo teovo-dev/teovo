@@ -292,8 +292,9 @@ The audit also asked for permissions an app needs: rules on the change itself, a
 - **EP-8** (an app's error sentence reaches the user): `apply` and form handlers are documented to throw a sentence
   for the user. That is the contract.
 - **RN-8** (a removed tenant key is cached for up to 30 s on other servers): accepted and documented.
-- **CA-12, CA-13, UI-7** (an `apply` that fails halfway; a card's display not bound to its payload): documented rules
-  for apps in AGENTS.md; a signed card is a possible later step.
+- **CA-12** (an `apply` that fails halfway): the app's own transaction; a documented rule in AGENTS.md.
+- **CA-13, UI-7** (a card's display not bound to its payload): closed by `describe` on the applier, which builds the
+  card from the payload `apply` gets; `teovo audit` lists a check for a kind without it (`card-describe.test.ts`).
 
 ### What the audit didn't cover
 
