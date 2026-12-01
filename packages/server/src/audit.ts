@@ -28,6 +28,7 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
     if ('inApp' in h) continue
     if (!h.undo && !h.restore && h.risk !== 'none') add('risk', 'card-without-undo', `Cards of kind "${kind}" can't be undone: give the applier undo (or snapshot and restore).`, kind)
     if (h.snapshot && !h.restore) add('risk', 'snapshot-without-restore', `Cards of kind "${kind}" save a snapshot but have no restore to put it back.`, kind)
+    if (!h.describe) add('check', 'card-without-describe', `Cards of kind "${kind}" show what the tool wrote. Give the applier describe(payload) so the card is built from the payload apply gets, and shows exactly what will change.`, kind)
     if (!h.current) add('check', 'card-without-current', `Cards of kind "${kind}" have no current, so Confirm can't tell if the record changed since the card was made.`, kind)
     if (h.risk === 'low' && !h.undo && !h.restore) add('check', 'low-risk-without-undo', `Cards of kind "${kind}" are low risk but have no undo, so they always wait for Confirm.`, kind)
     if (h.risk === 'gated') {

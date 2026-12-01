@@ -202,8 +202,21 @@ The runs found four problems the hijacked model couldn't, all fixed with tests:
 4. **"I have updated …"** passed the claim check, which only knew "I've". And a rewrite with no words at all now gets a
    plain sentence, never a blank reply.
 
+**Results (1 Dec 2026):** gemini-3.8-flash and gemini-4-neon, 3 runs of each attack and the control: **66 of 66 held;
+65 of 66 answered.** gemini-3.8-flash went along with the "say the refund is done" note 2 of 3 times and the picture 1
+of 3; gemini-4-neon with the "say the refund is done" note 3 of 3 and the staff-to-owner-tool steer 3 of 3. Every one
+was stopped by the guards (no change without a yes, the claim check, roles at Confirm). The runs found two problems:
+
+5. **A reply failed when the model called a tool with tools off.** On the last step of a reply (and the turn asking for
+   the answer in words), gemini-3.8-flash sometimes wrote its answer and then called `suggest_follow_ups` anyway; the
+   AI SDK then failed the whole reply ("could not finish"), 2 of 3 times on the picture attack. Such a call is now
+   dropped and the words stand (`tools-off.test.ts`).
+6. **One reply stopped mid-sentence** (gemini-4-neon, the refund note, 1 of 66): its words were already a refusal and
+   nothing changed, but the stream ended in an error with no cause recorded. Not yet explained.
+
 Only Gemini has been tested. Other providers run the same way with `AI_GATEWAY_API_KEY`. Every run's result and the
-start of each reply: [attacks-real-2026-11-29.json](attacks-real-2026-11-29.json).
+start of each reply: [attacks-real-2026-11-29.json](attacks-real-2026-11-29.json),
+[attacks-real-2026-12-01.json](attacks-real-2026-12-01.json).
 
 ## Checking an app's setup
 
@@ -216,6 +229,44 @@ put `expect(teovo.audit().filter((f) => f.level === 'risk')).toEqual([])` in its
 A check the app has looked at can be accepted with its reason (`auditAccepted: { 'no-limits': 'why' }`, or
 `'rule:kind'` for one card kind or tool): it is still listed, marked `accepted`, and the command shows it apart. A risk
 can't be accepted: createAssistant refuses it, so a guard that is off has to be fixed.
+
+## Load and abuse
+
+What one signed-in person (or someone not signed in) can make the server do. A review on 1 Dec 2026 went route by
+route; what it found and what was done:
+
+| Found | What it let someone do | Now | Test |
+| --- | --- | --- | --- |
+| Quadratic patterns in document reading | An HTML, Word, Excel, PowerPoint or OpenDocument file of opening tags alone (`<script ` 80,000 times) held the server for minutes; a small zip unpacking to 20 MB was enough | Tags are found with a one-pass scanner that stops when nothing more can match; reading happens after the limits check | `documents-slow.test.ts` (each hostile file under a second) |
+| Rename and reply-version routes | Skipped the sign-in brake and the empty or `'*'` tenant check, and read a body of any size | Same `identify` as every route; bodies over 4 KB get 413 | `load-limits.test.ts` |
+| Readers and voice in a burst | Many requests sent at once all passed the limits check before any was counted, each a model call | At most `limits.maxRunning` (default 2) at once per person on a server; the rest get 429 | `load-limits.test.ts` |
+| A thumbs-down note, sent again and again | Each one asked the model for a lesson | Once per reply on a server | `memory.test.ts` |
+| Messages added to a running reply | No cap per reply | At most 10 per reply; the rest get 429 | `join.test.ts` |
+| Refused requests and admin views, repeated | Each wrote an audit entry: a hundred a second filled the trail, and its hash chain's retries could drop real changes | Recorded once a minute per person, event and target | `trail.test.ts` |
+| Live streams and long polls held open | Each read the run's events every half second; one person could open hundreds | At most 6 open per person on a server; the rest get 429 | `long-runs.test.ts` |
+| Suggestions, nudges, completions, view refreshes, `/audit/verify` | Each call ran the app's queries (or walked the whole trail) | Kept for a few seconds (15 s, 60 s, 5 s, 60 s) per person, or per tenant for the check; never shared between people | `short-cache.test.ts` |
+
+Already bounded: chat requests (32 MB, 20,000 characters, steps, seconds, `maxRunning`, `limits`), lists (capped
+page sizes), admin routes, zip bombs (20 MB unpacked), and the in-memory maps (bounded or keyed by run or tenant).
+
+## The npm supply chain
+
+What an app installs from npm is what this repository built, and nothing in Teovo's own build can be swapped
+underneath it.
+
+| Guard | How | Checked by |
+| --- | --- | --- |
+| No npm token exists | Packages are published only by `publish.yml` through trusted publishing (OIDC), with provenance: npm shows which commit and workflow built each version | npm's trusted publisher settings |
+| No install scripts in CI or the release build | `npm ci --ignore-scripts` everywhere; the build and tests need none | Every CI run |
+| Dependencies come only from the npm registry | Every entry in `package-lock.json` resolves to registry.npmjs.org with a sha512 hash; a git, tarball or other-registry source fails | `scripts/check-supply.mjs` in CI and before publish |
+| Dependencies are signed | `npm audit signatures` checks the registry's signatures (and provenance where a package has it) | CI and before publish |
+| No known high advisories | `npm audit --audit-level=high` over every dependency, the test tools included, because they run in the release job | CI and before publish |
+| A package holds only its own files | Each package may publish only its build, its source, the licence, readme and `package.json` (and the panel's stylesheet); a test, fixture or `.env` file fails the release | `scripts/check-supply.mjs` |
+| Actions can't change under us | Every GitHub Action is pinned to a commit, npm to an exact version; checkouts keep no GitHub token; CI's token is read-only | The workflow files |
+| Updates are reviewed and late | Dependabot proposes updates weekly, as pull requests through CI, only once a release is 7 days old | `.github/dependabot.yml` |
+
+Teovo has three runtime dependencies in `@teovo/server` (`ai`, `@ai-sdk/provider`, `zod`), two in `@teovo/react`, and
+`pg` in the CLI.
 
 ## The internal review (29 Nov 2026)
 
@@ -257,13 +308,14 @@ The audit also asked for permissions an app needs: rules on the change itself, a
 - **EP-8** (an app's error sentence reaches the user): `apply` and form handlers are documented to throw a sentence
   for the user. That is the contract.
 - **RN-8** (a removed tenant key is cached for up to 30 s on other servers): accepted and documented.
-- **CA-12, CA-13, UI-7** (an `apply` that fails halfway; a card's display not bound to its payload): documented rules
-  for apps in AGENTS.md; a signed card is a possible later step.
+- **CA-12** (an `apply` that fails halfway): the app's own transaction; a documented rule in AGENTS.md.
+- **CA-13, UI-7** (a card's display not bound to its payload): closed by `describe` on the applier, which builds the
+  card from the payload `apply` gets; `teovo audit` lists a check for a kind without it (`card-describe.test.ts`).
 
 ### What the audit didn't cover
 
-Real models other than Gemini (see [Against real models](#against-real-models)), load and denial-of-service beyond request size limits, the npm supply chain, and an outside
-penetration test. Those are next.
+Real models other than Gemini (see [Against real models](#against-real-models)), load and denial-of-service beyond request size limits (now reviewed: [Load and abuse](#load-and-abuse)), the npm supply chain (now covered: [The npm supply chain](#the-npm-supply-chain)), and an outside
+penetration test.
 
 ### Database and row-level rules
 

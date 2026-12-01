@@ -361,6 +361,22 @@ describe('long-poll transport', () => {
     expect(await poll(teovo, runId, `after=${after}&attempt=${attempt}`)).toMatchObject({ events: [], done: true })
   })
 
+  it('holds at most 6 requests open per person: a seventh poll is refused, and one frees up when another ends', async () => {
+    const storage = memoryStorage()
+    const slow = gate()
+    const { teovo } = server(storage, [callTool('add_up', {}), say('It comes to 250.')], { slow: slow.p })
+    const { runId } = (await (await sendPoll(teovo, 'add it up')).json()) as { runId: string }
+    await until(async () => (await storage.queue.events(runId, 1, -1)).some((e) => (e.chunks as { type: string }[]).some((c) => c.type === 'data-step')))
+    const first = await poll(teovo, runId, 'after=-1')
+    const after = first.events.at(-1)!.seq
+    const held = Array.from({ length: 6 }, () => get(teovo, `/runs/${runId}/poll?after=${after}&attempt=1&wait=300`))
+    await new Promise((r) => setTimeout(r, 30))
+    expect((await get(teovo, `/runs/${runId}/poll?after=${after}&attempt=1&wait=0`)).status).toBe(429)
+    expect((await Promise.all(held)).map((r) => r.status)).toEqual([200, 200, 200, 200, 200, 200])
+    expect((await get(teovo, `/runs/${runId}/poll?after=${after}&attempt=1&wait=0`)).status).toBe(200)
+    slow.open()
+  })
+
   it('waits for more instead of answering empty at once, up to the wait asked for', async () => {
     const storage = memoryStorage()
     const slow = gate()
