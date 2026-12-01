@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Supply chain.** CI and the release build install with no install scripts, check that every dependency comes from
+  the npm registry with a hash and a registry signature, fail on high advisories, and fail a release that would
+  publish a test, fixture or `.env` file. GitHub Actions are pinned to commits; Dependabot proposes updates once a
+  release is a week old. The test runner moves to vitest 4 (its old version had critical advisories). Nothing changes
+  for apps.
+
 ## 0.2.2
 
 ### Upgrading from 0.2.1

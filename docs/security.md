@@ -217,6 +217,25 @@ A check the app has looked at can be accepted with its reason (`auditAccepted: {
 `'rule:kind'` for one card kind or tool): it is still listed, marked `accepted`, and the command shows it apart. A risk
 can't be accepted: createAssistant refuses it, so a guard that is off has to be fixed.
 
+## The npm supply chain
+
+What an app installs from npm is what this repository built, and nothing in Teovo's own build can be swapped
+underneath it.
+
+| Guard | How | Checked by |
+| --- | --- | --- |
+| No npm token exists | Packages are published only by `publish.yml` through trusted publishing (OIDC), with provenance: npm shows which commit and workflow built each version | npm's trusted publisher settings |
+| No install scripts in CI or the release build | `npm ci --ignore-scripts` everywhere; the build and tests need none | Every CI run |
+| Dependencies come only from the npm registry | Every entry in `package-lock.json` resolves to registry.npmjs.org with a sha512 hash; a git, tarball or other-registry source fails | `scripts/check-supply.mjs` in CI and before publish |
+| Dependencies are signed | `npm audit signatures` checks the registry's signatures (and provenance where a package has it) | CI and before publish |
+| No known high advisories | `npm audit --audit-level=high` over every dependency, the test tools included, because they run in the release job | CI and before publish |
+| A package holds only its own files | Each package may publish only its build, its source, the licence, readme and `package.json` (and the panel's stylesheet); a test, fixture or `.env` file fails the release | `scripts/check-supply.mjs` |
+| Actions can't change under us | Every GitHub Action is pinned to a commit, npm to an exact version; checkouts keep no GitHub token; CI's token is read-only | The workflow files |
+| Updates are reviewed and late | Dependabot proposes updates weekly, as pull requests through CI, only once a release is 7 days old | `.github/dependabot.yml` |
+
+Teovo has three runtime dependencies in `@teovo/server` (`ai`, `@ai-sdk/provider`, `zod`), two in `@teovo/react`, and
+`pg` in the CLI.
+
 ## The internal review (29 Nov 2026)
 
 The first gaps above came from one quick read. The internal review then went area by area. It was done by the team
@@ -262,8 +281,8 @@ The audit also asked for permissions an app needs: rules on the change itself, a
 
 ### What the audit didn't cover
 
-Real models other than Gemini (see [Against real models](#against-real-models)), load and denial-of-service beyond request size limits, the npm supply chain, and an outside
-penetration test. Those are next.
+Real models other than Gemini (see [Against real models](#against-real-models)), load and denial-of-service beyond request size limits, the npm supply chain (now covered: [The npm supply chain](#the-npm-supply-chain)), and an outside
+penetration test.
 
 ### Database and row-level rules
 
