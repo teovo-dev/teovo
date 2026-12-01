@@ -1,6 +1,6 @@
 import type { CardStatus, Storage, StoredCard } from './storage.js'
 import { appLink } from './paths.js'
-import type { Identity, ToolContext } from './tools.js'
+import type { Identity, Proposal, ToolContext } from './tools.js'
 
 /** How the app applies (and maybe takes back) one kind of card. Keyed by the card's `kind`. */
 export interface CardApplier<P = any, DB = any> {
@@ -14,6 +14,14 @@ export interface CardApplier<P = any, DB = any> {
    * fingerprint, e.g. one made before an upgrade, is checked field by field against `before`, as before.)
    */
   current?: (payload: P, ctx: ToolContext<DB>) => unknown
+  /**
+   * What the card shows, written from its payload (and the database), never from other text the model passed. With
+   * it, Teovo builds every card of this kind from the payload `apply` will get: the propose tool's (or form's, or tick
+   * list's) own title, before, after, lines and items are dropped, so what the person confirms is exactly what is
+   * applied. Return at least `title`. Throw an Error with a sentence to refuse the card (the model is told). Without
+   * it, the card shows what the tool returned, and `teovo audit` lists a check.
+   */
+  describe?: (payload: P, ctx: ToolContext<DB>) => CardDisplay | Promise<CardDisplay>
   /** Make the change, as this user. Throw an Error with a sentence for the user to refuse it. */
   apply: (payload: P, ctx: ToolContext<DB>) => Promise<ApplyResult | void> | ApplyResult | void
   /** Take the change back, given what apply returned as `undo`. Without it (or `restore`) the card can't be undone. */
@@ -101,6 +109,27 @@ async function readCurrent<DB>(applier: CardApplier<any, DB>, payload: unknown, 
 }
 
 const OLD_CARD = 'This card was prepared by an earlier version of the app. Ask again and the assistant will prepare a fresh one.'
+
+/** What a card shows: see CardApplier.describe. */
+export type CardDisplay = Pick<Proposal, 'title'> & Partial<Pick<Proposal, 'before' | 'after' | 'lines' | 'items' | 'fields'>>
+
+/**
+ * The card as it will be shown: with the applier's describe, its display is rebuilt from the payload alone (the
+ * tool's own title, before, after, lines and items are dropped; its fields are kept unless describe gives some).
+ */
+export async function described<DB>(p: Proposal, handler: CardHandler<DB> | undefined, ctx: ToolContext<DB>): Promise<Proposal> {
+  if (!handler || isApp(handler) || !handler.describe) return p
+  let d: CardDisplay
+  try { d = await handler.describe(p.payload, ctx) } catch (e) { throw new CardError(422, e instanceof Error ? e.message : String(e)) }
+  if (!d || typeof d.title !== 'string' || !d.title.trim()) throw new CardError(500, `cards.${p.kind}.describe returned no title.`)
+  const fields = d.fields ?? p.fields
+  return {
+    kind: p.kind, payload: p.payload, title: d.title,
+    ...(d.before ? { before: d.before } : {}), ...(d.after ? { after: d.after } : {}),
+    ...(d.lines ? { lines: d.lines } : {}), ...(d.items ? { items: d.items } : {}),
+    ...(fields ? { fields } : {}), ...(p.version !== undefined ? { version: p.version } : {}),
+  }
+}
 
 export type CardHandler<DB = any> = CardApplier<any, DB> | AppCard
 const isApp = (h: CardHandler | undefined): h is AppCard => !!h && 'inApp' in h && h.inApp === true
