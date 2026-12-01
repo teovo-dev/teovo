@@ -229,6 +229,9 @@ route; what it found and what was done:
 | Readers and voice in a burst | Many requests sent at once all passed the limits check before any was counted, each a model call | At most `limits.maxRunning` (default 2) at once per person on a server; the rest get 429 | `load-limits.test.ts` |
 | A thumbs-down note, sent again and again | Each one asked the model for a lesson | Once per reply on a server | `memory.test.ts` |
 | Messages added to a running reply | No cap per reply | At most 10 per reply; the rest get 429 | `join.test.ts` |
+| Refused requests and admin views, repeated | Each wrote an audit entry: a hundred a second filled the trail, and its hash chain's retries could drop real changes | Recorded once a minute per person, event and target | `trail.test.ts` |
+| Live streams and long polls held open | Each read the run's events every half second; one person could open hundreds | At most 6 open per person on a server; the rest get 429 | `long-runs.test.ts` |
+| Suggestions, nudges, completions, view refreshes, `/audit/verify` | Each call ran the app's queries (or walked the whole trail) | Kept for a few seconds (15 s, 60 s, 5 s, 60 s) per person, or per tenant for the check; never shared between people | `short-cache.test.ts` |
 
 Already bounded: chat requests (32 MB, 20,000 characters, steps, seconds, `maxRunning`, `limits`), lists (capped
 page sizes), admin routes, zip bombs (20 MB unpacked), and the in-memory maps (bounded or keyed by run or tenant).

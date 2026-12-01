@@ -2440,9 +2440,36 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * the reply's next batches as soon as there are any (or after `wait` ms, at most 25 s, with none), `done` once the
    * reply has ended and everything was sent, and `reset` when another server picked it up again (read it afresh).
    */
+  /**
+   * Requests held open while a reply is written (its live stream, or a long poll): a few per person on a server. Each
+   * one reads the run's events from the database every half second.
+   */
+  const MAX_OPEN = 6
+  const openNow = new Map<string, number>()
+  const openKey = (i: Identity) => `${i.tenantId}\u0000${i.userId}`
+  function holdOpen(identity: Identity): (() => void) | null {
+    const key = openKey(identity), now = openNow.get(key) ?? 0
+    if (now >= MAX_OPEN) return null
+    openNow.set(key, now + 1)
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      const left = (openNow.get(key) ?? 1) - 1
+      if (left > 0) openNow.set(key, left); else openNow.delete(key)
+    }
+  }
+  const TOO_MANY_OPEN = 'This conversation is open in too many places. Close a few tabs and reload.'
+
   async function pollRoute(req: Request, runId: string): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!queue) return json(501, { error: 'Polling for replies needs long runs.' })
+    const release = holdOpen(identity)
+    if (!release) return json(429, { error: TOO_MANY_OPEN })
+    try { return await pollFor(req, identity, runId) } finally { release() }
+  }
+  async function pollFor(req: Request, identity: Identity, runId: string): Promise<Response> {
     if (!queue) return json(501, { error: 'Polling for replies needs long runs.' })
     const q = new URL(req.url).searchParams
     const asked = q.has('attempt') ? Number(q.get('attempt')) : undefined
@@ -2471,10 +2498,40 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!thread) return json(404, { error: 'That conversation was not found.' })
     const id = queue ? await queue.active(thread.id) : null
     if (!id) return new Response(null, { status: 204 })
-    return createUIMessageStreamResponse({ stream: tail(id), headers: { 'x-teovo-thread': thread.id } })
+    const release = holdOpen(identity)
+    if (!release) return json(429, { error: TOO_MANY_OPEN })
+    // Counted until it ends or the browser goes away.
+    const reader = tail(id).getReader()
+    const stream = new ReadableStream({
+      async pull(c) {
+        try {
+          const r = await reader.read()
+          if (r.done) { release(); c.close() } else c.enqueue(r.value)
+        } catch (e) { release(); c.error(e) }
+      },
+      cancel(why) { release(); return reader.cancel(why) },
+    })
+    return createUIMessageStreamResponse({ stream, headers: { 'x-teovo-thread': thread.id } })
   }
 
   const rules: CardRules = { ttlMs: 24 * 3600_000, undoMs: 10 * 60_000, ...config.cardRules }
+
+  /**
+   * A result kept for a few seconds per person (or tenant), so a page that asks again and again, or a script, doesn't
+   * run the app's own queries each time. Keys always name the person or tenant: nothing is shared between them.
+   */
+  const shortCache = new Map<string, { at: number; value: Promise<unknown> }>()
+  function cached<T>(key: string, ms: number, work: () => Promise<T>): Promise<T> {
+    const hit = shortCache.get(key)
+    if (hit && Date.now() - hit.at < ms) return hit.value as Promise<T>
+    const value = work()
+    shortCache.delete(key)
+    shortCache.set(key, { at: Date.now(), value })
+    if (shortCache.size > 10_000) shortCache.delete(shortCache.keys().next().value!)
+    value.catch(() => { if (shortCache.get(key)?.value === value) shortCache.delete(key) })
+    return value
+  }
+  const who = (i: Identity) => `${i.tenantId}\u0000${i.userId}`
 
   async function suggestions(req: Request): Promise<Response> {
     const identity = await identify(req)
@@ -2484,12 +2541,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const q = await paramsOf(req)
     const page = readPage({ path: q.get('path'), title: q.get('title'), record: { type: q.get('recordType'), id: q.get('recordId') } })
     const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: '' })
-    const db = await config.asUser(identity, req)
-    const [base, nudged] = await Promise.all([
-      config.suggestions ? Promise.resolve().then(() => config.suggestions!({ identity, page, db })).catch((e) => { report(e); return { suggestions: [] } as Suggestions }) : { suggestions: [] } as Suggestions,
-      nudgesFor(identity, db, page, report),
-    ])
-    return json(200, tidy({ ...base, ...(nudged.length ? { nudges: nudged } : {}) }))
+    // The same page asked again within 15 s gets the same chips: the app's checks run at most that often per person.
+    const key = ['suggestions', who(identity), page?.path ?? '', page?.record?.type ?? '', page?.record?.id ?? ''].join('\u0000')
+    const body = await cached(key, 15_000, async () => {
+      const db = await config.asUser(identity, req)
+      const [base, nudged] = await Promise.all([
+        config.suggestions ? Promise.resolve().then(() => config.suggestions!({ identity, page, db })).catch((e) => { report(e); return { suggestions: [] } as Suggestions }) : { suggestions: [] } as Suggestions,
+        nudgesFor(identity, db, page, report),
+      ])
+      return tidy({ ...base, ...(nudged.length ? { nudges: nudged } : {}) })
+    })
+    return json(200, body)
   }
 
   /** What the data checks found, and this person's repeated questions, as chips. */
@@ -2636,6 +2698,15 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const { storage } = config
     const thread = await storage.getThread(identity.tenantId, identity.userId, threadId)
     if (!thread) return json(404, { error: 'That conversation was not found.' })
+    // A view asked to refresh again within 5 s gets what the last refresh read (refreshSeconds is the panel's pace).
+    const answer = await cached(`refresh\u0000${who(identity)}\u0000${thread.id}\u0000${viewId}`, 5_000, () => readViewAgain(req, identity, thread.id, viewId))
+    return json(answer.status, answer.body)
+  }
+
+  async function readViewAgain(req: Request, identity: Identity, threadId: string, viewId: string): Promise<{ status: number; body: Record<string, unknown> }> {
+    const { storage } = config
+    const json = (status: number, body: Record<string, unknown>) => ({ status, body })
+    const thread = { id: threadId }   // already checked to be this person's
     const messages = await storage.listMessages(thread.id)
     const message = messages.find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'data-view' && 'id' in p && p.id === viewId))
     const part = message?.parts.find((p) => p.type === 'data-view' && 'id' in p && p.id === viewId) as { id: string; data: { view: string; data: unknown } } | undefined
@@ -2902,9 +2973,25 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       config.on?.auditFailed?.(input, err)
     }
   }
+  /**
+   * Add to the audit trail an event a person can repeat at will (a refused request, an admin view): once a minute per
+   * person, event and target. A hundred refused requests a second would otherwise fill the trail and crowd out the
+   * changes it is there to record.
+   */
+  const recentlyRecorded = new Map<string, number>()
+  async function recordOnce(input: Omit<AuditInput, 'request'>, req?: Request): Promise<void> {
+    const key = [input.tenantId, input.actor.userId, input.action, input.target?.id ?? '', (input.details as { decision?: string } | undefined)?.decision ?? ''].join('\u0000')
+    const now = Date.now()
+    const last = recentlyRecorded.get(key)
+    if (last !== undefined && now - last < 60_000) return
+    recentlyRecorded.delete(key)
+    recentlyRecorded.set(key, now)
+    if (recentlyRecorded.size > 10_000) recentlyRecorded.delete(recentlyRecorded.keys().next().value!)
+    await record(input, req)
+  }
   /** An admin-only route refused someone: that attempt is on the record too. */
   async function denied(identity: Identity, what: string, req: Request): Promise<Response> {
-    await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'access.denied', target: { type: 'route', id: what }, summary: `Refused: ${what}` }, req)
+    await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'access.denied', target: { type: 'route', id: what }, summary: `Refused: ${what}` }, req)
     return json(403, { error: 'Only an admin can see or change this.' })
   }
 
@@ -2929,12 +3016,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         ...(status === 'running' || status === 'done' || status === 'failed' || status === 'stopped' ? { status } : {}),
         ...(rating ? { rating } : {}),
       })
-      await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'runs.viewed', summary: `Listed replies${q.get('userId') ? ` of ${q.get('userId')}` : ''}` }, req)
+      await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'runs.viewed', summary: `Listed replies${q.get('userId') ? ` of ${q.get('userId')}` : ''}` }, req)
       return json(200, { runs })
     }
     const run = await storage.getRun(identity.tenantId, id)
     if (!run) return json(404, { error: 'That run was not found.' })
-    await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: trace ? 'run.exported' : 'runs.viewed', target: { type: 'run', id: run.id }, runId: run.id, summary: `${trace ? 'Downloaded the trace of' : 'Opened'} a reply by ${run.userId}` }, req)
+    await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: trace ? 'run.exported' : 'runs.viewed', target: { type: 'run', id: run.id }, runId: run.id, summary: `${trace ? 'Downloaded the trace of' : 'Opened'} a reply by ${run.userId}` }, req)
     if (trace) {
       return new Response(JSON.stringify(runTrace(run, { service: typeof config.name === 'string' && config.name.trim() ? config.name.trim() : 'teovo' }), null, 2), { headers: {
         'content-type': 'application/json', 'content-disposition': `attachment; filename="teovo-run-${run.id}.json"`,
@@ -3005,7 +3092,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const { settings } = await settingsOf(identity.tenantId)
     const timeZone = settings.formats?.timeZone ?? config.formats?.timeZone ?? 'UTC'
     const rows = await config.storage.dashboardRows(identity.tenantId, since, 20_000)
-    await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'dashboard.viewed', summary: `Viewed the usage dashboard (${days} days)` }, req)
+    await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'dashboard.viewed', summary: `Viewed the usage dashboard (${days} days)` }, req)
     return json(200, { dashboard: dashboard(rows, { days, timeZone, now }) })
   }
 
@@ -3019,7 +3106,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const before = q.get('before') && !Number.isNaN(Date.parse(q.get('before')!)) ? new Date(q.get('before')!).toISOString() : undefined
     if (what === 'misses') return json(200, { misses: await config.storage.listMisses(identity.tenantId, { limit, ...(before ? { before } : {}) }) })
     const userId = q.get('userId') || undefined
-    await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'audit.viewed', summary: 'Viewed the audit trail' }, req)
+    await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'audit.viewed', summary: 'Viewed the audit trail' }, req)
     const beforeSeq = Number(q.get('beforeSeq'))
     const action = q.get('action') || undefined
     const entries = trailStore ? await trailStore.listAudit(identity.tenantId, { limit, ...(Number.isInteger(beforeSeq) && beforeSeq > 0 ? { beforeSeq } : {}), ...(userId ? { actorId: userId } : {}), ...(action ? { action } : {}) }) : undefined
@@ -3032,7 +3119,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!isAdmin(identity, 'audit')) return denied(identity, 'audit/verify', req)
     if (!trailStore) return json(501, { error: 'This storage keeps no audit trail.' })
-    return json(200, { check: await verifyTrail(trailStore, identity.tenantId) })
+    // It reads the whole chain: once a minute per tenant is enough.
+    return json(200, { check: await cached(`verify\u0000${identity.tenantId}`, 60_000, () => verifyTrail(trailStore, identity.tenantId)) })
   }
 
   /** GET …/policy: the assistant's name, what this person must know before chatting (the tenant's notice and its id), and whether pictures are allowed. */
@@ -3176,8 +3264,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!config.completions) return json(200, { words: [] })
     try {
-      const raw = await config.completions({ identity, db: await config.asUser(identity, req) })
-      const words = [...new Set((raw ?? []).map((w) => String(w).replace(/\s+/g, ' ').trim()).filter((w) => w.length >= 2 && w.length <= 60))].slice(0, 500)
+      // Read at most once a minute per person: the list changes slowly, and each read may scan the app's tables.
+      const words = await cached(`completions\u0000${who(identity)}`, 60_000, async () => {
+        const raw = await config.completions!({ identity, db: await config.asUser(identity, req) })
+        return [...new Set((raw ?? []).map((w) => String(w).replace(/\s+/g, ' ').trim()).filter((w) => w.length >= 2 && w.length <= 60))].slice(0, 500)
+      })
       return json(200, { words })
     } catch (e) {
       config.on?.error?.(e, { identity, threadId: '' })
@@ -3264,7 +3355,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       return json(200, { card: publicCard(done) })
     } catch (e) {
       if (e instanceof CardError) {
-        if (existing) await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'card.refused', target: { type: 'card', id }, threadId: existing.threadId, summary: existing.title, details: { decision, status: e.status, reason: e.message } }, req)
+        if (existing) await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'card.refused', target: { type: 'card', id }, threadId: existing.threadId, summary: existing.title, details: { decision, status: e.status, reason: e.message } }, req)
         return json(e.status, { error: e.message })
       }
       throw e
@@ -3302,7 +3393,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const now = await config.storage.getCard(identity.tenantId, identity.userId, id)
         if (now) {
           if (now.status === 'expired' && (e.status === 409 || e.status === 410)) await logEvent(now, 'expired', identity, { req, reason: e.message })
-          else await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'card.refused', target: { type: 'card', id }, threadId: now.threadId, summary: now.title, details: { decision, status: e.status, reason: e.message } }, req)
+          else await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'card.refused', target: { type: 'card', id }, threadId: now.threadId, summary: now.title, details: { decision, status: e.status, reason: e.message } }, req)
         }
         return json(e.status, { error: e.message })
       }
