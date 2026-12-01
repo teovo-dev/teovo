@@ -217,6 +217,22 @@ A check the app has looked at can be accepted with its reason (`auditAccepted: {
 `'rule:kind'` for one card kind or tool): it is still listed, marked `accepted`, and the command shows it apart. A risk
 can't be accepted: createAssistant refuses it, so a guard that is off has to be fixed.
 
+## Load and abuse
+
+What one signed-in person (or someone not signed in) can make the server do. A review on 1 Dec 2026 went route by
+route; what it found and what was done:
+
+| Found | What it let someone do | Now | Test |
+| --- | --- | --- | --- |
+| Quadratic patterns in document reading | An HTML, Word, Excel, PowerPoint or OpenDocument file of opening tags alone (`<script ` 80,000 times) held the server for minutes; a small zip unpacking to 20 MB was enough | Tags are found with a one-pass scanner that stops when nothing more can match; reading happens after the limits check | `documents-slow.test.ts` (each hostile file under a second) |
+| Rename and reply-version routes | Skipped the sign-in brake and the empty or `'*'` tenant check, and read a body of any size | Same `identify` as every route; bodies over 4 KB get 413 | `load-limits.test.ts` |
+| Readers and voice in a burst | Many requests sent at once all passed the limits check before any was counted, each a model call | At most `limits.maxRunning` (default 2) at once per person on a server; the rest get 429 | `load-limits.test.ts` |
+| A thumbs-down note, sent again and again | Each one asked the model for a lesson | Once per reply on a server | `memory.test.ts` |
+| Messages added to a running reply | No cap per reply | At most 10 per reply; the rest get 429 | `join.test.ts` |
+
+Already bounded: chat requests (32 MB, 20,000 characters, steps, seconds, `maxRunning`, `limits`), lists (capped
+page sizes), admin routes, zip bombs (20 MB unpacked), and the in-memory maps (bounded or keyed by run or tenant).
+
 ## The npm supply chain
 
 What an app installs from npm is what this repository built, and nothing in Teovo's own build can be swapped
@@ -282,7 +298,7 @@ The audit also asked for permissions an app needs: rules on the change itself, a
 
 ### What the audit didn't cover
 
-Real models other than Gemini (see [Against real models](#against-real-models)), load and denial-of-service beyond request size limits, the npm supply chain (now covered: [The npm supply chain](#the-npm-supply-chain)), and an outside
+Real models other than Gemini (see [Against real models](#against-real-models)), load and denial-of-service beyond request size limits (now reviewed: [Load and abuse](#load-and-abuse)), the npm supply chain (now covered: [The npm supply chain](#the-npm-supply-chain)), and an outside
 penetration test.
 
 ### Database and row-level rules
