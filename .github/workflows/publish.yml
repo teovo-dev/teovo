@@ -20,13 +20,14 @@ jobs:
     env:
       TEOVO_TEST_DATABASE_URL: postgres://postgres:teovo@127.0.0.1:5432/teovo_test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }   # no GitHub token left in .git for later steps
       # Node 24 ships npm 11 (trusted publishing needs npm 11.5.1+). No cache in a release build.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: 24, registry-url: 'https://registry.npmjs.org' }
-      # The newest npm 11: trusted publishing needs a recent one.
-      - run: npm install -g npm@11
-      - run: npm ci
+      # A fixed npm 11 (trusted publishing needs 11.5.1 or newer); Dependabot does not move it, so raise it by hand.
+      - run: npm install -g npm@11.21.3 --ignore-scripts
+      - run: npm ci --ignore-scripts
       - name: The tag matches every package's version
         run: |
           tag="${GITHUB_REF_NAME#v}"
@@ -34,6 +35,9 @@ jobs:
             v=$(node -p "require('./packages/$p/package.json').version")
             [ "$v" = "$tag" ] || { echo "packages/$p is $v, the tag is $tag"; exit 1; }
           done
+      - run: npm audit --audit-level=high
+      - run: npm audit signatures
+      - run: node scripts/check-supply.mjs
       - run: npm run typecheck
       - run: npm test
       # Public straight away: pushing the tag is the approval. In order, because db needs server and the CLI needs db.
