@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Cards built from their payload.** `cards[kind].describe(payload, ctx)` returns what the card shows (title, before,
+  after, lines, items). Teovo uses it for every card of that kind and drops what the tool wrote, so a card can't show
+  one amount and apply another. `teovo audit` lists a new check, `card-without-describe`, for kinds without it.
 - **Supply chain.** CI and the release build install with no install scripts, check that every dependency comes from
   the npm registry with a hash and a registry signature, fail on high advisories, and fail a release that would
   publish a test, fixture or `.env` file. GitHub Actions are pinned to commits; Dependabot proposes updates once a

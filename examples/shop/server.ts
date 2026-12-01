@@ -403,6 +403,11 @@ const teovo = createAssistant({
   cards: {
     record_payment: {
       current: ({ no }: { no: number }, ctx) => ({ paid: paid(sh(ctx).order(no)) }),
+      // The card is written from the payload apply gets, so it can't say one amount and record another.
+      describe: ({ no, amount, method = 'Cash' }: { no: number; amount: number; method?: Method }, ctx) => {
+        const o = sh(ctx).order(no)
+        return { title: `Payment ₹${amount} by ${method} for order #${no} (${sh(ctx).customerOf(o).name})`, before: { paid: paid(o) }, after: { paid: paid(o) + amount } }
+      },
       apply: ({ no, amount, method = 'Cash' }: { no: number; amount: number; method?: Method }, ctx) => {
         const id = sh(ctx).nextPayment()
         sh(ctx).order(no).payments.push({ id, amount, date: today(), method })
