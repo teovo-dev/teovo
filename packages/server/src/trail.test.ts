@@ -122,6 +122,11 @@ describe('what the assistant records', () => {
     expect(actions(a.storage)).toEqual(['settings.changed', 'audit.viewed', 'access.denied'])
     expect(a.storage.auditEntries[0]!.details).toMatchObject({ changed: ['instructions'] })
     expect(a.storage.auditEntries[2]).toMatchObject({ actor: { userId: 'ravi', role: 'staff' }, target: { type: 'route', id: 'runs' } })
+    // Refused a hundred times in a row: on the record once a minute, so the trail can't be flooded.
+    for (let i = 0; i < 100; i++) await a.call('/runs')
+    await a.call('/dashboard')
+    expect(actions(a.storage)).toEqual(['settings.changed', 'audit.viewed', 'access.denied', 'access.denied'])
+    expect(a.storage.auditEntries[3]).toMatchObject({ target: { id: 'dashboard' } })
   })
 
   it("a person's wipe erases what the trail says about them, keeps that it happened, and records the wipe", async () => {

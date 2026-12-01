@@ -11,6 +11,10 @@
   pass. Readers and voice run at most `limits.maxRunning` at once per person; a thumbs-down note asks the model for a
   lesson once per reply; a running reply takes at most 10 added messages; renaming a conversation and choosing a reply
   version go through the same sign-in checks as every route, with a 4 KB body. Nothing to change in apps.
+- **Load and abuse, part 2.** Refused requests and admin views go on the audit trail once a minute per person, so it
+  can't be flooded; at most 6 live streams or long polls per person on a server; suggestions (15 s), completions (60 s),
+  view refreshes (5 s) and the audit-trail check (60 s) are kept briefly per person. Dependabot no longer proposes
+  major versions.
 - **Supply chain.** CI and the release build install with no install scripts, check that every dependency comes from
   the npm registry with a hash and a registry signature, fail on high advisories, and fail a release that would
   publish a test, fixture or `.env` file. GitHub Actions are pinned to commits; Dependabot proposes updates once a

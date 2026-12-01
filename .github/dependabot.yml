@@ -8,8 +8,15 @@ updates:
     cooldown: { default-days: 7 }
     groups:
       all: { patterns: ['*'], update-types: [minor, patch] }
+    # A new major version (TypeScript 7, vitest 5) is a piece of work of its own, not a weekly update. Security fixes
+    # still come through Dependabot's security updates.
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
+    groups:
+      actions: { patterns: ['*'] }
