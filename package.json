@@ -17,7 +17,7 @@
     "test:attacks:real": "TEOVO_ATTACK_REAL=1 vitest run packages/server/src/attacks-real.test.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^26.6.6",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
   }
