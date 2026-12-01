@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Money in views stays the tools' own numbers.** A memory like "show money in lakhs" made a model write ₹3,150 as
+  0.0315 in a money column, shown as ₹0.03. The table, record, chart and tiles views now refuse money with more than 2
+  decimal places, telling the model why, and their descriptions say never to divide numbers into lakhs or thousands.
 - **A reply no longer fails when the model calls a tool with tools off.** gemini-3.8-flash sometimes calls
   `suggest_follow_ups` on the last step of a reply; the call is dropped and its words are the answer.
 - **Cards built from their payload.** `cards[kind].describe(payload, ctx)` returns what the card shows (title, before,
