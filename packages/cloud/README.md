@@ -45,3 +45,19 @@ const data = dataEndpoint({
 })
 // POST /v1/data → data(request)
 ```
+
+On Postgres, `@teovo/cloud/projects` gives each project a schema and a database role of its own, and keeps keys only
+as hashes:
+
+```ts
+import { projects } from '@teovo/cloud/projects'
+
+const all = projects({
+  admin: (text, params) => (params ? adminPool.query(text, params) : adminPool.query(text)),
+  // Every statement for a project runs as its role, in its schema.
+  connect: (p) => { const pool = new Pool({ connectionString, options: `-c role=${p.role} -c search_path=${p.schema}` }); return (t, a) => pool.query(t, a) },
+})
+await all.setup()
+const { project, key } = await all.create('Little Oven')   // the key is shown once
+const data = dataEndpoint({ project: all.find })
+```

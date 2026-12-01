@@ -43,6 +43,11 @@ Each phase ends with a test in a real app.
    2. **Cloud data, private beta, free.** A private `teovo-cloud` repository (organisations, projects, API keys, one
       Postgres with a schema and a database role of its own per project, the dashboard). Here: a `@teovo/cloud` package with `cloudStorage` and
       `cloudFiles`, and `teovo login` and `teovo link` in the CLI.
+      - Status: the client, the endpoint, signing by the app's own secret and the per-project schemas (`projects`)
+        are built and tested on Postgres. Measured on the way: a reply makes about 23 storage calls, nearly all in
+        sequence and about 12 before the model starts, so the latency to fix is those start-up reads in
+        `@teovo/server`, not batching. Left: the private repository (sign-up, dashboard), upgrading projects'
+        tables, the CLI commands, and the gaps in security.md.
       - Ends when: the example shop and scobly run on it with no `tv_` tables of their own, and a long run resumes
         after its server is killed.
    3. **Billing.** Plans, the count of active users, the Free cap, the fair-use cap and invoices for extra users.

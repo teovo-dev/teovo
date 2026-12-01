@@ -1,15 +1,18 @@
+import type { UIMessage } from 'ai'
 import { canonical, type CardPatch, type ClaimedRun, type RunJob, type RunQueue, type Storage, type StoredCard, type TenantSettings } from '@teovo/server'
 
 // A store the app doesn't run itself must not be able to change what the app then acts on. The app signs, with a
-// secret only it holds, the three things its server acts on straight from the store:
+// secret only it holds, what its server acts on straight from the store:
 //
 //   - a card: what `apply` gets (kind, payload), what the user was shown, and after Confirm what `undo` gets
 //   - a queued reply's job: who a worker runs it as
 //   - a tenant's settings: its notes for the model, the tools it switched off, how far its changes may go
+//   - each message of a conversation: what the model reads as its own history
 //
 // Each signature is kept inside a JSON field the store already has, so no table changes. A value whose signature
 // doesn't check is refused (SealError), never used. What this can't stop: the store handing back an older value that
-// was truly signed, or none at all. Conversations, memory and usage are not signed.
+// was truly signed, or none at all, or leaving messages out. Memory, summaries (already given to the model as
+// outside text), who decided a card and usage are not signed.
 
 const SEAL = '~seal'
 const enc = new TextEncoder()
@@ -47,6 +50,7 @@ const cardBody = (c: StoredCard, payload: unknown, firstVersion: unknown) =>
   ['card', c.id, c.threadId, c.runId, c.kind, c.title, n(c.before), n(c.after), payload ?? null, n(c.untrustedSources), n(c.fields), n(c.items), c.version ?? null, n(c.lines), n(c.source), n(firstVersion)]
 /** What a decision added: the undo data, and (when the decision set them) the record's fingerprint and whether it can be undone. */
 const decisionBody = (id: string, d: { u?: unknown; v?: unknown; r?: unknown }) => ['decision', id, d.u ?? null, 'v' in d, n(d.v), 'r' in d, d.r ?? null]
+const messageBody = (threadId: string, m: UIMessage, metadata: Record<string, unknown>) => ['message', threadId, m.id, m.role, m.parts, Object.keys(metadata).length ? metadata : null]
 const settingsBody = (tenantId: string, s: Record<string, unknown>) => ['settings', tenantId, Object.fromEntries(Object.entries(s).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(isObject(v) && !Object.keys(v).length)))]
 
 /**
@@ -123,6 +127,22 @@ export function sealedStorage<S extends Storage>(storage: S, secret: string | re
       }
       const c = await storage.updateCard(id, from, p)
       return c && open(c)
+    },
+    // A conversation is what the model reads as its own history, so each message is signed with its conversation:
+    // the store can't add one, change one, or move one in from elsewhere. It can still leave some out.
+    async saveMessages(threadId, messages) {
+      await storage.saveMessages(threadId, await Promise.all(messages.map(async (m) => {
+        const { [SEAL]: _, ...metadata } = (isObject(m.metadata) ? m.metadata : {}) as Record<string, unknown>
+        return { ...m, metadata: { ...metadata, [SEAL]: await sign(messageBody(threadId, m, metadata)) } }
+      })))
+    },
+    async listMessages(threadId) {
+      return Promise.all((await storage.listMessages(threadId)).map(async (m) => {
+        const { [SEAL]: mac, ...metadata } = (isObject(m.metadata) ? m.metadata : {}) as Record<string, unknown>
+        if (!(await check(messageBody(threadId, m, metadata), mac))) throw new SealError(`message ${m.id}`)
+        const { metadata: _, ...rest } = m
+        return (Object.keys(metadata).length ? { ...rest, metadata } : rest) as UIMessage
+      }))
     },
     async saveTenantSettings(tenantId, s) {
       await storage.saveTenantSettings(tenantId, { ...s, privacy: { ...s.privacy, [SEAL]: await sign(settingsBody(tenantId, { ...s })) } as TenantSettings['privacy'] })
