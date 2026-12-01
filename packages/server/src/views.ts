@@ -29,6 +29,14 @@ export function defineView<D>(view: TeovoView<D>): TeovoView<D> {
 
 const cell = z.union([z.string(), z.number(), z.boolean(), z.null()])
 
+/** Told with every view that shows numbers. A person's "show amounts in lakhs" is how they are written, not the data. */
+const RAW = ' Numbers exactly as the tools gave them, money in whole currency units (880 for ₹880, 120000 for ₹1.2 lakh): ' +
+  'never divide them into lakhs, thousands or crores, even when the person asked to see amounts that way. The screen writes them in their format.'
+
+/** Money has at most 2 decimal places: 0.0315 is ₹3,150 divided into lakhs, not an amount. */
+const isMoney = (v: unknown) => typeof v !== 'number' || Math.abs(v * 100 - Math.round(v * 100)) < 1e-6
+const SCALED = 'A money value has more than 2 decimal places, so it was divided (into lakhs or thousands, say). Give money exactly as the tools returned it, in whole currency units.'
+
 export const choicesView = defineView({
   name: 'choices',
   description: 'Ask the user to pick one option when the request is unclear, e.g. which of two customers named Riya. Their pick comes back as their next message.',
@@ -37,7 +45,7 @@ export const choicesView = defineView({
 
 export const tableView = defineView({
   name: 'table',
-  description: 'Show rows the user may want to scan or sort, e.g. unpaid orders. Use the keys of each row as column keys. Give money columns format "money" with plain numbers, and dates as YYYY-MM-DD with format "date". ' +
+  description: 'Show rows the user may want to scan or sort, e.g. unpaid orders. Use the keys of each row as column keys. Give money columns format "money" with plain numbers, and dates as YYYY-MM-DD with format "date".' + RAW + ' ' +
     'When the user wants to do one thing to several of the rows (mark these paid, remind these customers), add `pick` with one of the app\'s pick kinds: they tick the rows and get one card.',
   data: z.object({
     title: z.string().max(120).optional(),
@@ -45,13 +53,14 @@ export const tableView = defineView({
     rows: z.array(z.record(z.string(), cell)).max(50),
     /** Tick boxes on the rows; the ticked ones become one card through the app's pick of this kind. */
     pick: z.object({ kind: z.string() }).optional(),
-  }),
+  }).refine((d) => d.rows.every((r) => d.columns.every((c) => c.format !== 'money' || isMoney(r[c.key]))), { message: SCALED }),
 })
 
 export const recordView = defineView({
   name: 'record',
-  description: 'Show one record, e.g. an order with its items, total and status.',
-  data: z.object({ title: z.string().max(120), fields: z.array(z.object({ label: z.string().max(40), value: cell, format: z.enum(['text', 'number', 'money', 'date']).optional() })).min(1).max(20) }),
+  description: 'Show one record, e.g. an order with its items, total and status.' + RAW,
+  data: z.object({ title: z.string().max(120), fields: z.array(z.object({ label: z.string().max(40), value: cell, format: z.enum(['text', 'number', 'money', 'date']).optional() })).min(1).max(20) })
+    .refine((d) => d.fields.every((f) => f.format !== 'money' || isMoney(f.value)), { message: SCALED }),
 })
 
 export const formView = defineView({
@@ -74,7 +83,7 @@ export const chartView = defineView({
   name: 'chart',
   description: 'Show how numbers change over time or compare across a few things, e.g. sales per day this week (line) or sales per product (bar). ' +
     'One row per point, in order; `x` is the row key for the labels (dates as YYYY-MM-DD with format "date"); `series` are the number keys, at most 3, ' +
-    'money with format "money" and plain numbers. Use a table instead when the user needs exact values for many rows.',
+    'money with format "money" and plain numbers. Use a table instead when the user needs exact values for many rows.' + RAW,
   data: z.object({
     title: z.string().max(120).optional(),
     type: z.enum(['bar', 'line']),
@@ -83,13 +92,13 @@ export const chartView = defineView({
     rows: z.array(z.record(z.string(), cell)).min(1).max(60),
   }).refine((d) => d.rows.every((r) => d.series.every((s) => r[s.key] === null || r[s.key] === undefined || typeof r[s.key] === 'number')), {
     message: 'Every series value must be a plain number (or null)',
-  }),
+  }).refine((d) => d.rows.every((r) => d.series.every((s) => s.format !== 'money' || isMoney(r[s.key]))), { message: SCALED }),
 })
 
 export const tilesView = defineView({
   name: 'tiles',
   description: 'Show 1 to 4 key numbers as tiles, e.g. sales this week, orders, money to collect. Give money as plain numbers with format "money"; ' +
-    '`change` is the percent change on the period before (12.5 for up 12.5%, -4 for down 4%). For a quick summary; use a table for many values.',
+    '`change` is the percent change on the period before (12.5 for up 12.5%, -4 for down 4%). For a quick summary; use a table for many values.' + RAW,
   data: z.object({
     title: z.string().max(120).optional(),
     tiles: z.array(z.object({
@@ -99,7 +108,7 @@ export const tilesView = defineView({
       change: z.number().optional(),
       note: z.string().max(60).optional(),
     })).min(1).max(4),
-  }),
+  }).refine((d) => d.tiles.every((t) => t.format !== 'money' || isMoney(t.value)), { message: SCALED }),
 })
 
 /** The views every app gets: `views: builtinViews`, or add your own with `[...builtinViews, myView]`. */
