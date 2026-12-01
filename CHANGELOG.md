@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Load and abuse.** A hostile HTML or Office file no longer holds the server for minutes: tags are read in one
+  pass. Readers and voice run at most `limits.maxRunning` at once per person; a thumbs-down note asks the model for a
+  lesson once per reply; a running reply takes at most 10 added messages; renaming a conversation and choosing a reply
+  version go through the same sign-in checks as every route, with a 4 KB body. Nothing to change in apps.
+
 - **Supply chain.** CI and the release build install with no install scripts, check that every dependency comes from
   the npm registry with a hash and a registry signature, fail on high advisories, and fail a release that would
   publish a test, fixture or `.env` file. GitHub Actions are pinned to commits; Dependabot proposes updates once a

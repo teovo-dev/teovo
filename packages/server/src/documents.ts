@@ -62,34 +62,127 @@ export async function documentText(mediaType: string, bytes: Uint8Array): Promis
   return null
 }
 
+// Reading untrusted files must take time in proportion to their size. A regular expression like `<b>([\s\S]*?)</b>`
+// tries every `<b>` to the end of the text when no `</b>` follows, so a file of opening tags alone takes minutes
+// (quadratic). These helpers find tags with indexOf and stop as soon as nothing more can match.
+
+const isWord = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95
+/** ASCII lower case, the same length as the text, so places found in it hold in the original. */
+const lowerAscii = (s: string) => s.replace(/[A-Z]+/g, (m) => m.toLowerCase())
+
+/** Every `<` that has no `>` before the next `<` becomes `&lt;`, so the tag patterns below can't run on. */
+export function closeStray(s: string): string {
+  let out = '', from = 0, gt = -1
+  for (let i = s.indexOf('<'); i >= 0;) {
+    if (gt !== Infinity && gt < i) { gt = s.indexOf('>', i + 1); if (gt < 0) gt = Infinity }
+    const next = s.indexOf('<', i + 1)
+    if (gt === Infinity || (next >= 0 && next < gt)) { out += s.slice(from, i) + '&lt;'; from = i + 1 }
+    i = next
+  }
+  return out + s.slice(from)
+}
+
+/** The elements named `tag` (`<tag …>inner</tag>`, or `<tag …/>` with no inner), in order. Not nested. */
+export function elements(s: string, tag: string, ignoreCase = false): { attrs: string; inner: string }[] {
+  const hay = ignoreCase ? lowerAscii(s) : s
+  const name = ignoreCase ? tag.toLowerCase() : tag
+  const open = `<${name}`, close = `</${name}>`
+  const out: { attrs: string; inner: string }[] = []
+  for (let i = 0; ;) {
+    const a = hay.indexOf(open, i)
+    if (a < 0) break
+    const end = a + open.length
+    if (isWord(hay.charCodeAt(end))) { i = end; continue }
+    const gt = hay.indexOf('>', end)
+    if (gt < 0) break
+    if (s[gt - 1] === '/') { out.push({ attrs: s.slice(end, gt - 1), inner: '' }); i = gt + 1; continue }
+    const c = hay.indexOf(close, gt + 1)
+    if (c < 0) break   // no closing tag after this one, so none after a later one either
+    out.push({ attrs: s.slice(end, gt), inner: s.slice(gt + 1, c) })
+    i = c + close.length
+  }
+  return out
+}
+
+/** The text with every `<tag …>…</tag>` (any of `tags`) replaced by `by`. */
+function strip(s: string, tags: readonly string[], by: string, ignoreCase = false): string {
+  for (const tag of tags) {
+    const hay = ignoreCase ? lowerAscii(s) : s
+    const name = ignoreCase ? tag.toLowerCase() : tag
+    const open = `<${name}`, close = `</${name}>`
+    let out = '', from = 0
+    for (let i = 0; ;) {
+      const a = hay.indexOf(open, i)
+      if (a < 0) break
+      const end = a + open.length
+      if (isWord(hay.charCodeAt(end))) { i = end; continue }
+      const c = hay.indexOf(close, end)
+      if (c < 0) break
+      out += s.slice(from, a) + by
+      from = i = c + close.length
+    }
+    s = out + s.slice(from)
+  }
+  return s
+}
+
+/** The text with everything from each `open` to the next `close` replaced by `by`. */
+function stripBetween(s: string, open: string, close: string, by: string): string {
+  let out = '', from = 0
+  for (let i = 0; ;) {
+    const a = s.indexOf(open, i)
+    if (a < 0) break
+    const c = s.indexOf(close, a + open.length)
+    if (c < 0) break
+    out += s.slice(from, a) + by
+    from = i = c + close.length
+  }
+  return out + s.slice(from)
+}
+
+/** An attribute's value in a tag (`name="value"`), or undefined. */
+function attr(tag: string, name: string): string | undefined {
+  const key = `${name}="`
+  for (let i = 0; ;) {
+    const a = tag.indexOf(key, i)
+    if (a < 0) return undefined
+    if (a > 0 && isWord(tag.charCodeAt(a - 1))) { i = a + key.length; continue }
+    const q = tag.indexOf('"', a + key.length)
+    return q < 0 ? undefined : tag.slice(a + key.length, q)
+  }
+}
+
+/** Spaces and tabs at the ends of lines dropped (a pattern like / +\n/ is quadratic on a long run of spaces). */
+const trimLines = (s: string) => s.split('\n').map((l) => l.trimEnd()).join('\n')
+
 const broken = (): never => { throw new DocumentError('broken') }
 const byNumber = (a: string, b: string) => Number(/(\d+)\.xml$/.exec(a)?.[1] ?? 0) - Number(/(\d+)\.xml$/.exec(b)?.[1] ?? 0)
-const tidy = (s: string) => s.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-const runs = (xml: string, tag: string) => [...xml.matchAll(new RegExp(`<${tag}\\b[^>]*>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => decodeEntities(m[1]!.replace(/<[^>]+>/g, ''))).join('')
+const tidy = (s: string) => trimLines(s.replace(/\r\n?/g, '\n')).replace(/\n{3,}/g, '\n\n').trim()
+const runs = (xml: string, tag: string) => elements(xml, tag).map((m) => decodeEntities(m.inner.replace(/<[^>]+>/g, ''))).join('')
 
 /** A slide's words: one line per paragraph (a:p), its text runs (a:t) joined. */
 function drawingText(xml: string): string {
-  return [...xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)].map((p) => runs(p[1]!, 'a:t')).filter((l) => l.trim()).join('\n')
+  return elements(closeStray(xml), 'a:p').map((p) => runs(p.inner, 'a:t')).filter((l) => l.trim()).join('\n')
 }
 
 /** A workbook's sheets, by name in the workbook's order, each row's cells split by tabs. */
-function sheetsText(parts: Map<string, string>): string {
-  const shared = [...(parts.get('xl/sharedStrings.xml') ?? '').matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)].map((m) => runs(m[1]!, 't'))
-  const rels = new Map([...(parts.get('xl/_rels/workbook.xml.rels') ?? '').matchAll(/<Relationship\b[^>]*>/g)].map((m) => [/\bId="([^"]+)"/.exec(m[0])?.[1], /\bTarget="([^"]+)"/.exec(m[0])?.[1]?.replace(/^\/?(xl\/)?/, 'xl/')]))
-  const named = [...(parts.get('xl/workbook.xml') ?? '').matchAll(/<sheet\b[^>]*>/g)].map((m) => ({ name: decodeEntities(/\bname="([^"]*)"/.exec(m[0])?.[1] ?? ''), path: rels.get(/\br:id="([^"]+)"/.exec(m[0])?.[1]) }))
+function sheetsText(raw: Map<string, string>): string {
+  const parts = new Map([...raw].map(([k, v]) => [k, closeStray(v)]))
+  const shared = elements(parts.get('xl/sharedStrings.xml') ?? '', 'si').map((m) => runs(m.inner, 't'))
+  const rels = new Map(elements(parts.get('xl/_rels/workbook.xml.rels') ?? '', 'Relationship').map((m) => [attr(m.attrs, 'Id'), attr(m.attrs, 'Target')?.replace(/^\/?(xl\/)?/, 'xl/')]))
+  const named = elements(parts.get('xl/workbook.xml') ?? '', 'sheet').map((m) => ({ name: decodeEntities(attr(m.attrs, 'name') ?? ''), path: rels.get(attr(m.attrs, 'r:id')) }))
   const sheets = named.filter((s) => s.path && parts.has(s.path)).length ? named.filter((s) => s.path && parts.has(s.path))
     : [...parts.keys()].filter((k) => /^xl\/worksheets\//.test(k)).sort(byNumber).map((path, i) => ({ name: `Sheet ${i + 1}`, path }))
   if (!sheets.length) broken()
   const col = (ref: string) => [.../^[A-Z]+/.exec(ref)?.[0] ?? 'A'].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1
   return sheets.map(({ name, path }) => {
-    const rows = [...parts.get(path!)!.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)].map((r) => {
+    const rows = elements(parts.get(path!)!, 'row').map((r) => {
       const cells: string[] = []
-      for (const c of r[1]!.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-        const attrs = c[1] ?? '', inner = c[2] ?? ''
-        const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1]
-        const t = /\bt="(\w+)"/.exec(attrs)?.[1]
+      for (const { attrs, inner } of elements(r.inner, 'c')) {
+        const v = elements(inner, 'v')[0]?.inner
+        const t = attr(attrs, 't')
         const value = t === 's' ? shared[Number(v)] ?? '' : t === 'inlineStr' ? runs(inner, 't') : t === 'b' ? (v === '1' ? 'TRUE' : 'FALSE') : v !== undefined ? decodeEntities(v) : ''
-        const at = col(/\br="([A-Z]+)\d+"/.exec(attrs)?.[1] ?? '')
+        const at = col(/^[A-Z]+/.exec(attr(attrs, 'r') ?? '')?.[0] ?? '')
         if (at >= 0 && at < 1000) cells[at] = value
       }
       return Array.from(cells, (x) => x ?? '').join('\t').replace(/\t+$/, '')
@@ -100,16 +193,14 @@ function sheetsText(parts: Map<string, string>): string {
 
 /** An OpenDocument file's words (content.xml): paragraphs and headings, a table's cells split by tabs. */
 function openDocumentText(xml: string): string {
-  return tidy(decodeEntities(xml
-    .replace(/<office:(?:font-face-decls|automatic-styles)\b[\s\S]*?<\/office:(?:font-face-decls|automatic-styles)>/g, '')
+  return tidy(decodeEntities(strip(closeStray(xml), ['office:font-face-decls', 'office:automatic-styles'], '')
     .replace(/<text:tab\/>/g, '\t')
     .replace(/<text:s(?:\s+text:c="(\d+)")?\s*\/>/g, (_m, n?: string) => ' '.repeat(Math.min(Number(n ?? 1), 100)))
     .replace(/<text:line-break\/>/g, '\n')
     .replace(/<\/text:p>\s*<\/table:table-cell>/g, '</table:table-cell>')   // a cell's last paragraph ends with the cell
     .replace(/<\/table:table-cell>/g, '\t')
     .replace(/<\/(?:text:p|text:h|table:table-row)>/g, '\n')
-    .replace(/<[^>]+>/g, ''))
-    .replace(/\t+\n/g, '\n'))
+    .replace(/<[^>]+>/g, '')))
 }
 
 /** An RTF file's words: groups that hold no text (fonts, colours, pictures) dropped, escapes decoded. */
@@ -126,9 +217,7 @@ export function rtfText(rtf: string): string {
 
 /** An HTML page's words: scripts, styles and comments dropped, block elements as line breaks. */
 export function htmlText(html: string): string {
-  return tidy(decodeEntities(html
-    .replace(/<(script|style|noscript|svg|template|head)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
+  return tidy(decodeEntities(closeStray(strip(stripBetween(html, '<!--', '-->', ' '), ['script', 'style', 'noscript', 'svg', 'template', 'head'], ' ', true))
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/?(p|div|section|article|li|tr|h[1-6]|ul|ol|table|blockquote|pre|header|footer|main|nav)\b[^>]*>/gi, '\n')
     .replace(/<\/t[dh]>/gi, '\t')
@@ -138,13 +227,11 @@ export function htmlText(html: string): string {
 
 /** The paragraphs of a Word document's XML, as plain text. Deleted (tracked) words and field codes are left out. */
 export function wordText(xml: string): string {
-  return decodeEntities(xml
-    .replace(/<w:(delText|instrText)\b[^>]*>[\s\S]*?<\/w:\1>/g, '')
+  return trimLines(decodeEntities(closeStray(strip(xml, ['w:delText', 'w:instrText'], ''))
     .replace(/<w:tab\/>/g, '\t')
     .replace(/<w:(br|cr)\b[^>]*\/>/g, '\n')
     .replace(/<\/w:p>/g, '\n')
-    .replace(/<[^>]+>/g, ''))
-    .replace(/[ \t]+\n/g, '\n')
+    .replace(/<[^>]+>/g, '')))
     .replace(/\n{3,}/g, '\n\n')
     .trim()
 }

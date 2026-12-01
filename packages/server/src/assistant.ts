@@ -541,6 +541,9 @@ async function readBody(req: Request, max: number): Promise<Uint8Array> {
 }
 
 /** A JSON body, at most `max` bytes (default 1 MB; a message with pictures gets more). */
+/** Messages that may join one running reply (midReply 'join'). */
+const MAX_JOINED = 10
+
 async function readJson(req: Request, max = 1024 * 1024): Promise<unknown> {
   return JSON.parse(new TextDecoder().decode(await readBody(req, max)))
 }
@@ -1096,7 +1099,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const since = new Date(Date.now() - { ...DEFAULT_TIMEOUTS, ...config.timeouts }.totalMs * 2)
     const runId = await storage.threadRun(thread.id, since)
     if (!runId) return null
-    if ((await storage.listMessages(thread.id)).some((m) => m.id === message.id)) return null   // sent again: an edit
+    const had = await storage.listMessages(thread.id)
+    if (had.some((m) => m.id === message.id)) return null   // sent again: an edit
+    // A reply takes a few messages added to it, not a flood: each one is more for the model to read.
+    if (had.filter((m) => (m.metadata as { joined?: string } | undefined)?.joined === runId).length >= MAX_JOINED) {
+      return json(429, { error: 'That is a lot to add to one reply. Wait for it to finish, then send the rest.' })
+    }
     if (config.midReply === 'queue') return json(409, { error: 'A reply is still being written here. Send this when it ends.', busy: true })
     // Anything begin would refuse (switched off, the notice, pictures, limits) is left to it.
     const { settings, switches } = await settingsOf(identity.tenantId)
@@ -1142,13 +1150,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     Promise<{ rc: Omit<ReplyCtx<DB>, 'signal' | 'end'> } | { refused: { status: number; body: Record<string, unknown> } }> {
     const { identity, page } = p
     const no = (status: number, body: Record<string, unknown>) => ({ refused: { status, body } })
-    // Documents are read into text once, here: the text is kept with the message (a data-document part).
-    const read = p.message.parts.some((x) => x.type === 'file' && !x.mediaType.startsWith('image/'))
-      ? await readDocuments(p.message, { ...(config.attachments?.maxTextChars ? { maxChars: config.attachments.maxTextChars } : {}), ...(config.attachments?.readText ? { readText: config.attachments.readText } : {}) })
-      : p.message
-    if ('problem' in read) return no(400, { error: read.problem })
-    const message = read
     const { storage } = config
+    let message = p.message
     const { settings, switches } = await settingsOf(identity.tenantId)
     if (switches && !switches.enabled) return no(503, { error: 'The assistant is paused for everyone at the moment. Try again later.' })
     if (!settings.enabled) return no(403, { error: 'The assistant is turned off for your team. An admin can turn it on in settings.' })
@@ -1166,6 +1169,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (hit) {
       config.on?.limit?.(hit, identity)
       return no(429, { error: limitMessage(hit), limit: hit })
+    }
+    // Documents are read into text once, here, after the limits: the text is kept with the message (a data-document part).
+    if (message.parts.some((x) => x.type === 'file' && !x.mediaType.startsWith('image/'))) {
+      const read = await readDocuments(message, { ...(config.attachments?.maxTextChars ? { maxChars: config.attachments.maxTextChars } : {}), ...(config.attachments?.readText ? { readText: config.attachments.readText } : {}) })
+      if ('problem' in read) return no(400, { error: read.problem })
+      message = read
     }
 
     const thread = p.threadId
@@ -2546,12 +2555,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * conversation continues from.
    */
   async function chooseVersion(req: Request, threadId: string, messageId: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     const thread = await config.storage.getThread(identity.tenantId, identity.userId, threadId)
     if (!thread) return json(404, { error: 'That conversation was not found.' })
     let body: { index?: unknown }
-    try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    try { body = (await readJson(req, 4096)) as typeof body } catch (e) { if (e instanceof TooLarge) throw e; return json(400, { error: 'The request was not valid JSON.' }) }
     const messages = await config.storage.listMessages(thread.id)
     const last = messages.at(-1)
     if (!last || last.id !== messageId || last.role !== 'assistant') return json(409, { error: 'Only the latest reply can be switched.' })
@@ -2566,11 +2575,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
   /** PATCH …/threads/:id { title?, pinned? }: the person renames or pins one of their conversations. */
   async function renameOrPin(req: Request, id: string): Promise<Response> {
-    const identity = await config.identify(req)
+    const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
     if (!config.storage.updateThread) return json(501, { error: 'This storage can’t rename or pin conversations.' })
     let body: { title?: unknown; pinned?: unknown }
-    try { body = (await req.json()) as typeof body } catch { return json(400, { error: 'The request was not valid JSON.' }) }
+    try { body = (await readJson(req, 4096)) as typeof body } catch (e) { if (e instanceof TooLarge) throw e; return json(400, { error: 'The request was not valid JSON.' }) }
     const patch: { title?: string; pinned?: boolean } = {}
     if (body.title !== undefined) {
       const title = typeof body.title === 'string' ? body.title.replace(/\s+/g, ' ').trim().slice(0, 80) : ''
@@ -2815,6 +2824,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     return json(200, { report: r, versions: versions.map((v) => ({ id: v.id, version: v.version, createdAt: v.createdAt })), formats })
   }
 
+  /** Replies whose thumbs-down note has been read for a lesson (the newest 10,000, on this server). */
+  const learnedFrom = new Set<string>()
   async function rate(req: Request, runId: string): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -2827,7 +2838,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!ok) return json(404, { error: 'That reply was not found.' })
     config.on?.rating?.({ runId, value, note }, identity)
     // A thumbs-down that says what was wrong: a lesson may be in it.
-    if (value === -1 && note && memOpts && config.storage.getRun) {
+    // Once per reply: rating it again (or down, back, and down again) asks the model nothing more.
+    if (value === -1 && note && memOpts && config.storage.getRun && !learnedFrom.has(runId)) {
+      learnedFrom.add(runId)
+      if (learnedFrom.size > 10_000) learnedFrom.delete(learnedFrom.values().next().value!)
       const run = await config.storage.getRun(identity.tenantId, runId).catch(() => null)
       const settings = (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS
       if (run?.threadId && memoryOn(settings)) await learn(identity, run.threadId, `The person marked the last answer as wrong and said: "${note}"`).catch((e) => config.on?.error?.(e, { identity, threadId: run.threadId }))
@@ -3081,6 +3095,22 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   /** POST …/read/:name with JSON { text?, image?: { data, mediaType }, audio?: { data, mediaType } }. */
+  /**
+   * Readers and voice from the browser, a few at a time per person (limits.maxRunning, default 2) on this server: each
+   * is a model call, and a burst sent at once would otherwise all pass the limits check before any is counted.
+   */
+  const readingNow = new Map<string, number>()
+  async function oneAtATime<T>(identity: Identity, work: () => Promise<T>): Promise<T> {
+    const key = `${identity.tenantId}\u0000${identity.userId}`
+    const now = readingNow.get(key) ?? 0
+    if (now >= (config.limits?.maxRunning ?? 2)) throw new ReaderError(429, 'Still reading the last one. Try again in a moment.')
+    readingNow.set(key, now + 1)
+    try { return await work() } finally {
+      const left = (readingNow.get(key) ?? 1) - 1
+      if (left > 0) readingNow.set(key, left); else readingNow.delete(key)
+    }
+  }
+
   async function readRoute(req: Request, name: string): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -3092,7 +3122,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       ...(body.audio && typeof body.audio.data === 'string' ? { audio: { data: body.audio.data, mediaType: String(body.audio.mediaType) } } : {}),
     }
     try {
-      return json(200, { result: await runReader(name, input, identity, await config.asUser(identity, req), req.signal) })
+      return json(200, { result: await oneAtATime(identity, async () => runReader(name, input, identity, await config.asUser(identity, req), req.signal)) })
     } catch (e) {
       if (e instanceof ReaderError) return json(e.status, { error: e.message })
       return json(500, { error: 'Something went wrong. Try again.' })
@@ -3106,7 +3136,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const audio = await readBody(req, 25 * 1024 * 1024)
     const mediaType = (req.headers.get('content-type') ?? 'audio/webm').split(';')[0]!.trim()
     try {
-      return json(200, { text: await hear(identity, audio, mediaType, req.signal) })
+      return json(200, { text: await oneAtATime(identity, () => hear(identity, audio, mediaType, req.signal)) })
     } catch (e) {
       if (e instanceof ReaderError) return json(e.status, { error: e.message })
       config.on?.error?.(e, { identity, threadId: '' })
