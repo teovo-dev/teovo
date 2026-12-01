@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A reply no longer fails when the model calls a tool with tools off.** gemini-3.8-flash sometimes calls
+  `suggest_follow_ups` on the last step of a reply; the call is dropped and its words are the answer.
 - **Cards built from their payload.** `cards[kind].describe(payload, ctx)` returns what the card shows (title, before,
   after, lines, items). Teovo uses it for every card of that kind and drops what the tool wrote, so a card can't show
   one amount and apply another. `teovo audit` lists a new check, `card-without-describe`, for kinds without it.
