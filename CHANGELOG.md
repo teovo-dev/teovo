@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Upgrading
+
+- Run `npx teovo migrate`: two small migrations add a `seal` column (0036 on `tv_memories`, 0037 on `tv_proposals`).
+  Nothing in `@teovo/server` reads it; it is for stores an app doesn't run itself (`@teovo/cloud`). An app that
+  hasn't run them yet keeps working.
+
 ## 0.2.2
 
 ### Upgrading from 0.2.1
