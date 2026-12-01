@@ -1,28 +1,52 @@
 # Changelog
 
-## Unreleased
+## 0.2.3
 
-- **A reply no longer fails when the model calls a tool with tools off.** gemini-3.8-flash sometimes calls
-  `suggest_follow_ups` on the last step of a reply; the call is dropped and its words are the answer.
+A security release. Upgrade if your app takes documents in the chat (`attachments` with `DOCUMENT_TYPES`): a crafted
+HTML or Office file could hold the server for minutes.
+
+### Upgrading from 0.2.2
+
+- No migration and no breaking change.
+- `teovo audit` lists a new check, `card-without-describe`, for each card kind without `describe` (see below). It is a
+  check, not a risk: a test that asserts no risks still passes. Add `describe`, or accept it in `auditAccepted`.
+- A few new refusals, all 429 with a sentence the panel shows: more than `limits.maxRunning` readers or recordings at
+  once per person, more than 6 live streams or long polls per person on a server, and more than 10 messages added to
+  one running reply.
+
+### Security
+
+- **Hostile documents.** The HTML, Word, Excel, PowerPoint and OpenDocument readers used patterns that took quadratic
+  time on a file of opening tags with no closing ones (`<script ` 80,000 times took minutes; a small zip unpacking to
+  20 MB was enough). Tags are now read in one pass, and documents are read after the limits check.
+- **Two routes skipped the sign-in checks.** Renaming a conversation and choosing a reply version called `identify`
+  directly (no failed-sign-in brake, no refusal of an identity with no tenant or tenant `'*'`) and read a body of any
+  size. Both now go through the same checks as every route, with a 4 KB body.
 - **Cards built from their payload.** `cards[kind].describe(payload, ctx)` returns what the card shows (title, before,
-  after, lines, items). Teovo uses it for every card of that kind and drops what the tool wrote, so a card can't show
-  one amount and apply another. `teovo audit` lists a new check, `card-without-describe`, for kinds without it.
-- **Load and abuse.** A hostile HTML or Office file no longer holds the server for minutes: tags are read in one
-  pass. Readers and voice run at most `limits.maxRunning` at once per person; a thumbs-down note asks the model for a
-  lesson once per reply; a running reply takes at most 10 added messages; renaming a conversation and choosing a reply
-  version go through the same sign-in checks as every route, with a 4 KB body. Nothing to change in apps.
-- **Load and abuse, part 2.** Refused requests and admin views go on the audit trail once a minute per person, so it
-  can't be flooded; at most 6 live streams or long polls per person on a server; suggestions (15 s), completions (60 s),
-  view refreshes (5 s) and the audit-trail check (60 s) are kept briefly per person. Dependabot no longer proposes
-  major versions.
+  after, lines, items). Teovo uses it for every card of that kind, from a tool, form or tick list, and drops what the
+  tool wrote, so a card can't show one amount and apply another.
+- **Bursts and floods.** Readers and voice run at most `limits.maxRunning` at once per person; a thumbs-down note asks
+  the model for a lesson once per reply; refused requests and admin views go on the audit trail once a minute per
+  person, so it can't be flooded; suggestions (15 s), completions (60 s), view refreshes (5 s) and the audit-trail check
+  (60 s) are kept briefly per person, never shared.
 - **Supply chain.** CI and the release build install with no install scripts, check that every dependency comes from
   the npm registry with a hash and a registry signature, fail on high advisories, and fail a release that would
-  publish a test, fixture or `.env` file. GitHub Actions are pinned to commits; Dependabot proposes updates once a
-  release is a week old. The test runner moves to vitest 4 (its old version had critical advisories). Nothing changes
-  for apps.
+  publish a test, fixture or `.env` file. GitHub Actions are pinned to commits. cross-spawn (through `@ai-sdk/react`) is
+  7.1.2 in the lock file (critical advisory GHSA-ghv9-86vm-4v8m); apps get it on a fresh install.
+- **Real models.** The attack suite ran on gemini-3.8-flash and gemini-4-neon: 66 of 66 held. Results in
+  `docs/security.md`.
 - **A migration: run `npx teovo migrate`.** Two small migrations add a `seal` column (0036 on `tv_memories`, 0037 on
   `tv_proposals`). Nothing in `@teovo/server` reads it; it is for stores an app doesn't run itself (`@teovo/cloud`).
   An app that hasn't run them yet keeps working.
+
+### Fixed
+
+- **A reply no longer fails when the model calls a tool with tools off.** gemini-3.8-flash sometimes called
+  `suggest_follow_ups` on the last step of a reply, and the whole reply failed ("could not finish"). The call is
+  dropped and its words are the answer.
+- **Money in views stays the tools' own numbers.** A memory like "show money in lakhs" made a model write ₹3,150 as
+  0.0315 in a money column, shown as ₹0.03. Table, record, chart and tiles views refuse money with more than 2 decimal
+  places, telling the model why.
 
 ## 0.2.2
 
