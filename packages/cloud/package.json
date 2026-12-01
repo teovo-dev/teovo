@@ -1,0 +1,39 @@
+{
+  "name": "@teovo/cloud",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Teovo Cloud: keep Teovo's conversations, cards, runs and files in a hosted store instead of your own tables",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/teovo-dev/teovo.git",
+    "directory": "packages/cloud"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./endpoint": {
+      "types": "./dist/endpoint.d.ts",
+      "import": "./dist/endpoint.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "node ../../scripts/prepack.mjs"
+  },
+  "dependencies": {
+    "@teovo/server": "^0.2.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
