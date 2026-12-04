@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Share and download.** Under each reply, a button makes a picture of it (its words, tables, charts, records and
+  tiles) and hands it to the phone's share sheet (WhatsApp), or saves it on a desktop. Under each table and chart:
+  CSV and PDF (the browser's own Save as PDF); under a record and tiles: PDF. Everything is made in the browser from
+  what the reply already shows. On by default; `<AssistantPanel share={false} />` turns it off. No migration.
+
 ## 0.2.3
 
 A security release. Upgrade if your app takes documents in the chat (`attachments` with `DOCUMENT_TYPES`): a crafted

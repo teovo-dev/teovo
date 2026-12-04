@@ -151,6 +151,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 |---|---|---|
 | Pictures | `attachments: {}` with `files: { store, keepDays }` | `<AssistantPanel attach />` |
 | Limits per reply (steps, seconds, model fees; the model is warned before its last step) | Defaults: 8 steps, 180 s; raise with `replyLimits: { steps, seconds, cost, prices }` or a function of `{ identity }` | Nothing: the run viewer shows a reached limit |
+| Share and download (a reply as a picture for WhatsApp; a table or chart as CSV or PDF) | Nothing: made in the browser from what the reply shows | Nothing: on by default; `<AssistantPanel share={false} />` turns it off |
 | Reports (documents to keep: text, tiles, charts, tables; versions; CSV) | `reports: true` (or `{ perReply, cost }`); run `npx teovo migrate` (0035) | Nothing: a card opens it in the panel; `<ReportView id />` for a page of its own |
 | Live views, tiles, model follow-ups | A view's `refresh(data, ctx)` (+ `refreshSeconds`) keeps it current; `tiles` is in `builtinViews`; follow-ups are on (`followUps: false` to turn off) | Nothing: live views re-read themselves; follow-ups show as chips |
 | Messages sent mid-reply | Nothing: they join the reply being written (`midReply: 'queue'` to answer them one by one instead) | Nothing: Send becomes Add to this reply |

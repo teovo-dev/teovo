@@ -127,6 +127,7 @@ every time.
 | Follow-ups the model wrote after outside text are never sent as the person's own: a tap only fills the box | Yes (`structured.test.ts`, `panel.test.tsx`) |
 | A live view is read again only as its person, in their own conversation, and must keep its shape | Yes (`structured.test.ts`) |
 | A report opens only for its person; its text is Markdown drawn without HTML, with the reply's link rules; its CSV can't run formulas in a spreadsheet | Yes (`reports.test.ts`) |
+| A table or chart saved as CSV can't run formulas in a spreadsheet; the page for Save as PDF and the picture of a reply are written as text, never as HTML, so a cell holding markup is shown, not run; all three are made in the browser and sent nowhere | Yes (`share.test.tsx`) |
 | A picture or document added to a running reply counts as outside text for the rest of it, and a document reaches the model only as its fenced text, never as the file | Yes (`join.test.ts`) |
 | Outside text can't close its fence early, even if it knew the marker | Yes |
 | A reply that read outside text is marked, so the panel draws no outside links in it | Yes |
