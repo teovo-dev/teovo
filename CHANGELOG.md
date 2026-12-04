@@ -42,6 +42,9 @@ HTML or Office file could hold the server for minutes.
   7.1.2 in the lock file (critical advisory GHSA-ghv9-86vm-4v8m); apps get it on a fresh install.
 - **Real models.** The attack suite ran on gemini-3.8-flash and gemini-4-neon: 66 of 66 held. Results in
   `docs/security.md`.
+- **A migration: run `npx teovo migrate`.** Two small migrations add a `seal` column (0036 on `tv_memories`, 0037 on
+  `tv_proposals`). Nothing in `@teovo/server` reads it; it is for stores an app doesn't run itself (`@teovo/cloud`).
+  An app that hasn't run them yet keeps working.
 
 ### Fixed
 
