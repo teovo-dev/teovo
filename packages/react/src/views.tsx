@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import type { Formats, TeovoMessage } from './types.js'
 
-type Cell = string | number | boolean | null
+export type Cell = string | number | boolean | null
 
 export interface ViewPart<D = any> { id: string; view: string; data: D; submitted?: string; values?: Record<string, Cell | number[]> }
 
@@ -47,7 +47,7 @@ function Choices({ part, current, ask }: ViewProps<{ question: string; options: 
   )
 }
 
-interface TableData { title?: string; columns: { key: string; label: string; format?: CellFormat }[]; rows: Record<string, Cell>[]; pick?: { kind: string; label?: string } }
+export interface TableData { title?: string; columns: { key: string; label: string; format?: CellFormat }[]; rows: Record<string, Cell>[]; pick?: { kind: string; label?: string } }
 
 function Table({ part, formats, submit }: ViewProps<TableData>) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null)
@@ -117,7 +117,7 @@ function Table({ part, formats, submit }: ViewProps<TableData>) {
   )
 }
 
-type Tile = { label: string; value: number | string; format?: 'number' | 'money' | 'percent' | 'text'; change?: number; note?: string }
+export type Tile = { label: string; value: number | string; format?: 'number' | 'money' | 'percent' | 'text'; change?: number; note?: string }
 function Tiles({ part, formats }: ViewProps<{ title?: string; tiles: Tile[] }>) {
   const value = (t: Tile) => (t.format === 'percent' && typeof t.value === 'number'
     ? `${new Intl.NumberFormat(formats?.locale, { maximumFractionDigits: 1 }).format(t.value)}%`
@@ -191,7 +191,7 @@ function Form({ part, submit }: ViewProps<{ title: string; fields: FormField[]; 
   )
 }
 
-interface ChartData {
+export interface ChartData {
   title?: string; type: 'bar' | 'line'
   x: { key: string; label?: string; format?: 'text' | 'date' }
   series: { key: string; label: string; format?: 'number' | 'money' }[]
@@ -199,14 +199,14 @@ interface ChartData {
 }
 
 /** A short number for an axis: ₹1.2K, 3.4M. */
-function compact(v: number, format: 'number' | 'money' | undefined, f: Formats | undefined): string {
+export function compact(v: number, format: 'number' | 'money' | undefined, f: Formats | undefined): string {
   try {
     return new Intl.NumberFormat(f?.locale, { notation: 'compact', maximumFractionDigits: 1, ...(format === 'money' ? { style: 'currency', currency: f?.currency ?? 'USD' } : {}) }).format(v)
   } catch { return String(v) }
 }
 
 /** Round axis steps (1, 2, 5 × 10ⁿ) from the lowest value (or 0) to the highest. */
-function ticks(lo: number, hi: number, count = 4): number[] {
+export function ticks(lo: number, hi: number, count = 4): number[] {
   if (lo === hi) hi = lo + 1
   const raw = (hi - lo) / count
   const mag = 10 ** Math.floor(Math.log10(raw))
@@ -218,7 +218,7 @@ function ticks(lo: number, hi: number, count = 4): number[] {
 }
 
 /** Short label for a date on the x axis: 27 Nov. */
-function shortDate(v: Cell, f: Formats | undefined): string {
+export function shortDate(v: Cell, f: Formats | undefined): string {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return String(v ?? '')
   try { return new Intl.DateTimeFormat(f?.locale, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${v}T00:00:00Z`)) } catch { return v }
 }

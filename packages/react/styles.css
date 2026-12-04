@@ -134,6 +134,9 @@
 .tv-choices-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .tv-chart { --tv-chart-1: var(--tv-accent); --tv-chart-2: #0f9d8a; --tv-chart-3: #8a63d2; }
 .tv-chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tv-view-export { display: flex; justify-content: flex-end; align-items: baseline; gap: 12px; margin-top: -4px; padding-right: 2px; }
+.tv-view-export button { background: none; border: 0; padding: 2px 0; font: inherit; font-size: 0.75em; font-weight: 600; letter-spacing: 0.03em; color: var(--tv-muted); cursor: pointer; }
+.tv-view-export button:hover, .tv-view-export button:focus-visible { color: var(--tv-accent); text-decoration: underline; }
 .tv-chart-switch { background: none; border: 0; padding: 0; font: inherit; font-size: 0.8em; color: var(--tv-muted); cursor: pointer; text-decoration: underline; }
 .tv-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
 .tv-chart-grid { stroke: var(--tv-border); stroke-width: 0.5; }

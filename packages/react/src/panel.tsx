@@ -11,6 +11,7 @@ import { isAppPath } from './paths.js'
 import { store } from './storage.js'
 import type { Action, AllowanceItem, Card, CardDecision, Formats, Page, Sources, Step, TeovoMessage, View } from './types.js'
 import { defaultViews, formatValue, isCurrent, type CellFormat, type ViewComponent } from './views.js'
+import { blocksPicture, fileName, printBlocks, replyBlocks, saveFile, shareFile, sharesFiles, sheetCsv, viewBlocks, viewSheet } from './share.js'
 
 export interface AssistantPanelProps {
   /** Shown before the first message. */
@@ -46,6 +47,12 @@ export interface AssistantPanelProps {
   showSuggestions?: boolean
   /** A Read aloud button under each reply, spoken by the browser's own voice in the tenant's language. Default true (shown where the browser can speak). */
   readAloud?: boolean
+  /**
+   * Taking a reply out of the chat: a Share button under each reply (the reply as a picture: the phone's share sheet,
+   * so WhatsApp, or a download on a desktop), and CSV and PDF under each table, chart, record and tiles (PDF is the
+   * browser's own Save as PDF). All made in the browser from what the reply shows. Default true.
+   */
+  share?: boolean
   /**
    * The line above the message box that says which page the assistant sees, e.g. "On Orders · filter: unpaid".
    * Default on, whenever the app reports a page with useAssistantContext. Pass false to hide it, or a function to word it.
@@ -468,8 +475,13 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
           const Draw = props.views?.[v.view] ?? defaultViews[v.view]
           if (!Draw) return null
           const id = p.id ?? String(i)
-          const draw = (data: unknown) => <Draw part={{ ...v, data, id }} current={isCurrent(chat.messages, message.id)} ask={ask} formats={message.metadata?.formats}
-            submit={(values) => submitForm(message.id, id, values)} />
+          const draw = (data: unknown) => (
+            <>
+              <Draw part={{ ...v, data, id }} current={isCurrent(chat.messages, message.id)} ask={ask} formats={message.metadata?.formats}
+                submit={(values) => submitForm(message.id, id, values)} />
+              {props.share !== false && !(busy && last) ? <ViewExport view={{ view: v.view, data }} formats={message.metadata?.formats} at={message.metadata?.at} /> : null}
+            </>
+          )
           const every = policy.liveViews?.[v.view]
           return every && threadId && p.id ? <LiveView key={id} threadId={threadId} viewId={id} data={v.data} seconds={every} draw={draw} /> : <Fragment key={id}>{draw(v.data)}</Fragment>
         }
@@ -509,7 +521,7 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
           <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" title="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button>
         </div>
       ) : null}
-      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} readAloud={props.readAloud !== false} /> : null}
+      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} readAloud={props.readAloud !== false} share={props.share !== false} /> : null}
     </div>
   )
 }
@@ -619,8 +631,25 @@ function StepRow({ step, label, details }: { step: StepView; label: string; deta
 }
 
 /** Under a finished reply: copy it, rate it, and (the latest one) ask for it again. */
-function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessage; last: boolean; text: string; readAloud: boolean }) {
-  const { chat, rate } = useAssistant()
+function ReplyActions({ message, last, text, readAloud, share }: { message: TeovoMessage; last: boolean; text: string; readAloud: boolean; share: boolean }) {
+  const { chat, rate, policy } = useAssistant()
+  // The reply as a picture: handed to the phone's share sheet (WhatsApp), or saved where there is none.
+  const [shared, setShared] = useState(false)
+  const [picturing, setPicturing] = useState(false)
+  const canPicture = share && (Boolean(text.trim()) || message.parts.some((p) => p.type === 'data-view' && viewBlocks(p.data as View, undefined).length > 0))
+  const toSheet = sharesFiles()
+  async function picture() {
+    setPicturing(true)
+    setError(undefined)
+    try {
+      const formats = message.metadata?.formats
+      const at = message.metadata?.at ?? new Date().toISOString()
+      const date = formatValue(at, 'date', formats)
+      const blob = await blocksPicture(replyBlocks(message), { name: policy.name, date, formats })
+      const did = await shareFile(blob, fileName(`${policy.name ?? 'reply'} ${date}`, 'png', 'reply'))
+      if (did !== 'cancelled') { setShared(true); setTimeout(() => setShared(false), 1500) }
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setPicturing(false) }
+  }
   const [speaking, setSpeaking] = useState(false)
   const canSpeak = readAloud && Boolean(text) && typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
   useEffect(() => () => { if (speakingNow === message.id) { window.speechSynthesis?.cancel(); speakingNow = undefined } }, [message.id])
@@ -672,6 +701,12 @@ function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessag
         <button type="button" className="tv-icon tv-icon-sm" aria-label={speaking ? 'Stop reading' : 'Read aloud'} title={speaking ? 'Stop reading' : 'Read aloud'}
           aria-pressed={speaking} onClick={speak}>{speaking ? icons.mute : icons.speak}</button>
       ) : null}
+      {canPicture ? (
+        <button type="button" className="tv-icon tv-icon-sm" disabled={picturing} aria-label={shared ? (toSheet ? 'Shared' : 'Saved') : toSheet ? 'Share as a picture' : 'Save as a picture'}
+          title={shared ? (toSheet ? 'Shared' : 'Saved') : toSheet ? 'Share as a picture' : 'Save as a picture'} onClick={() => void picture()}>
+          {shared ? icons.check : toSheet ? icons.share : icons.save}
+        </button>
+      ) : null}
       {runId ? (
         <>
           <button type="button" className="tv-icon tv-icon-sm" aria-label="Good answer" title="Good answer" aria-pressed={rating === 'up'} onClick={() => void give('up')}>{icons.up}</button>
@@ -698,6 +733,31 @@ function ReplyActions({ message, last, text, readAloud }: { message: TeovoMessag
     </div>
   )
 }
+
+/** Under a table or chart: its rows as a CSV file. Under those, a record and tiles: a page for the browser's Save as PDF. */
+function ViewExport({ view, formats, at }: { view: Pick<View, 'view' | 'data'>; formats: Formats | undefined; at: string | undefined }) {
+  const { policy } = useAssistant()
+  const [error, setError] = useState<string>()
+  const sheet = viewSheet(view)
+  const page = viewBlocks(view, formats, true)
+  if (!sheet && !page.length) return null
+  const title = sheet?.title ?? (isTitled(view.data) ? view.data.title : undefined)
+  const called = title ?? (view.view === 'chart' ? 'chart' : view.view === 'table' ? 'table' : 'this')
+  return (
+    <div className="tv-view-export">
+      {error ? <span className="tv-error" role="alert">{error}</span> : null}
+      {sheet ? (
+        <button type="button" aria-label={`Download ${called} as CSV`} title="Download as a CSV file, for a spreadsheet"
+          onClick={() => saveFile(new Blob([`\uFEFF${sheetCsv(sheet)}`], { type: 'text/csv;charset=utf-8' }), fileName(title, 'csv', view.view))}>CSV</button>
+      ) : null}
+      {page.length ? (
+        <button type="button" aria-label={`Save ${called} as PDF`} title="Print, or save as a PDF"
+          onClick={() => { setError(undefined); if (!printBlocks(page, { title: fileName(title, 'pdf', view.view).slice(0, -4), name: policy.name, date: formatValue(at ?? new Date().toISOString(), 'date', formats), formats })) setError('This browser can’t print.') }}>PDF</button>
+      ) : null}
+    </div>
+  )
+}
+const isTitled = (d: unknown): d is { title: string } => Boolean(d) && typeof d === 'object' && typeof (d as { title?: unknown }).title === 'string' && (d as { title: string }).title !== ''
 
 const WHY = ['Wrong numbers', 'Didn’t answer my question', 'Too long', 'Didn’t do what I asked']
 
@@ -958,6 +1018,8 @@ const icons = {
   cross: svg(<path d="M6 6l12 12M18 6L6 18" />),
   down2: svg(<path d="M12 5v14M5 12l7 7 7-7" />),
   speak: svg(<><path d="M11 5L6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></>),
+  share: svg(<><path d="M12 15V3M8 7l4-4 4 4" /><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" /></>),
+  save: svg(<><path d="M12 3v12M8 11l4 4 4-4" /><path d="M5 20h14" /></>),
   mute: svg(<><path d="M11 5L6 9H3v6h3l5 4z" /><path d="M16 9l5 6M21 9l-5 6" /></>),
 }
 

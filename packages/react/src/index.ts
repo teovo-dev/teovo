@@ -19,3 +19,4 @@ export { AssistantPanel, complete, pageText, type AssistantPanelProps, type Card
 export type { Action, AllowanceItem, Card, CardDecision, Formats, Nudged, View, Page, Policy, Sources, Suggestions, ThreadSummary, Step, TeovoData, TeovoMessage } from './types.js'
 export { MemoryList, type MemoryItem, type MemoryListProps } from './memory.js'
 export { ReportView, reportMarkdown, type ReportData, type ReportSectionData, type ReportViewProps } from './report.js'
+export { blocksPicture, fileName, fillPrintDoc, paintBlocks, printBlocks, replyBlocks, saveFile, shareFile, sharesFiles, sheetCsv, textBlocks, viewBlocks, viewSheet, PICTURE_ROWS, PICTURE_WIDTH, type Block, type PaintOptions, type Sheet } from './share.js'
