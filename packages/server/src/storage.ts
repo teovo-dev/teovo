@@ -56,6 +56,8 @@ export interface Memory {
   /** How many replies it was given to, and when last. */
   uses?: number
   lastUsedAt?: string
+  /** Always given to replies, before the ones picked for the question (its person pins their own, admins the business ones). */
+  pinned?: boolean
 }
 
 export interface StoredCard extends Proposal {
@@ -208,7 +210,7 @@ export interface Storage {
   /** Every active business memory in a tenant, for its admins. */
   listBusinessMemories?(tenantId: string): Promise<Memory[]>
   saveMemory?(m: Memory): Promise<void>
-  updateMemory?(tenantId: string, id: string, patch: { text?: string; status?: 'active' }): Promise<Memory | null>
+  updateMemory?(tenantId: string, id: string, patch: { text?: string; status?: 'active'; pinned?: boolean }): Promise<Memory | null>
   deleteMemory?(tenantId: string, id: string): Promise<Memory | null>
   /** These memories were given to a reply: count it. */
   usedMemories?(tenantId: string, ids: string[]): Promise<void>
@@ -425,7 +427,7 @@ export function memoryStorage() {
     async updateMemory(tenantId, id, patch) {
       const m = memories.get(id)
       if (!m || m.tenantId !== tenantId) return null
-      Object.assign(m, { ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), updatedAt: new Date().toISOString() })
+      Object.assign(m, { ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}), updatedAt: new Date().toISOString() })
       return { ...m }
     },
     async deleteMemory(tenantId, id) {

@@ -63,6 +63,13 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
     add('check', 'browser-tool-trusted', `Browser tool "${t.name}" treats what the screen sends as trusted. Set untrusted if others can write what is open there.`, t.name)
   }
 
+  // Memory: anyone in a tenant can write a rule every reply in it follows, unless the app says who may.
+  const mem = config.memory === true ? {} : config.memory || null
+  if (mem && mem.business !== false && !(typeof mem.business === 'object' && (mem.business.roles || mem.business.approval))) {
+    add('check', 'business-memory-open', 'memory.business has no roles and no approval: anyone in a tenant can save a rule that every reply in it follows from then on. Set memory.business to { roles } or { approval }, or false, unless everyone who uses the app may set its rules.')
+  }
+  if (mem?.recall) add('check', 'recall-on', 'memory.recall is on: text from a person\'s earlier conversations reaches later replies (fenced as outside text). Make sure `teovo prune` or a wipe removes conversations when your privacy notice says they go.')
+
   if (config.links?.hosts === '*') add('risk', 'links-anywhere', 'links.hosts is \'*\': a reply can link anywhere, and a link can carry data out. List the hosts instead.')
   if (config.allowedOrigins === '*') add('risk', 'origins-anywhere', 'allowedOrigins is \'*\': pages on any site can send changes. Safe only if identify never reads cookies; list the origins instead.')
   if (config.signIns !== false && !config.trustProxy && !(config.signIns && config.signIns.key)) {
