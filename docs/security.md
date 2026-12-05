@@ -78,6 +78,11 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   app, the app names the source in `untrusted`: the reply is then marked like one that read a fenced field, later
   cards in that conversation are labelled and wait for Confirm, and the model is told the reply quoted outside text
   (`ready.test.ts`).
+- **Tool results handed to the app's screen show things; they change nothing.** `onToolResult` and `useToolResult`
+  give the app what the browser already has: the tool's result as the model saw it, with `redact` applied and outside
+  text still fenced. Each call is handed over once and only for a reply written in that browser, so opening an old
+  conversation moves nothing. It is the app's code that acts on it: a result's customer or web text is shown as
+  text, never used as a link or a path, and a change to data still goes through a card (`tool-result.test.tsx`).
 - **Answers are checked before they ship.** Done-checks such as `noClaimedChanges` refuse a reply that says it changed
   something when no card was confirmed, including, after outside text, a reply that changed nothing.
 

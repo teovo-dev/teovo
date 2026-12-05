@@ -54,6 +54,22 @@ export type CardDecision = 'confirm' | 'skip' | 'undo'
 /** A button under the reply (an `action` tool's result). */
 export interface Action { label: string; action: string; args?: Record<string, unknown> }
 
+/**
+ * A tool call that finished during a reply (onToolResult, useToolResult). `output` is what the tool returned, as the
+ * model saw it: hidden fields are hidden, and outside text is marked as such.
+ */
+export interface ToolResult<Output = unknown, Input = unknown> {
+  /** The tool call's id: the same call is never handed over twice. */
+  id: string
+  /** The tool's name (defineTool's `name`). */
+  name: string
+  /** What the model asked the tool for. */
+  input: Input
+  output: Output
+  /** The reply it belongs to. */
+  messageId: string
+}
+
 /** A tool the assistant is running, shown as a short line while it works. */
 export interface Step {
   name: string

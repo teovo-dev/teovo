@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { readFile } from './input.js'
 import { isAppPath } from './paths.js'
 import { noteKey, scopedKey, store } from './storage.js'
-import type { Action, AllowanceItem, Card, CardDecision, Page, Policy, Suggestions, TeovoMessage, ThreadSummary } from './types.js'
+import type { Action, AllowanceItem, Card, CardDecision, Page, Policy, Suggestions, TeovoMessage, ThreadSummary, ToolResult } from './types.js'
 
 export interface AssistantProviderProps {
   /** Where the app mounted the server handler, e.g. '/api/assistant'. The panel posts to `${endpoint}/chat`. */
@@ -38,6 +38,15 @@ export interface AssistantProviderProps {
    * screens, since the reply may have changed things (a change applied at once, a report made).
    */
   onReply?: (reply: TeovoMessage, how: { stopped: boolean; failed: boolean }) => void
+  /**
+   * A tool finished during a reply being written in this browser, with what it returned: e.g. move the app's own
+   * screen (a map, a preview) as the assistant works, not only when the reply ends. Called once per tool call, for
+   * every tool; conversations opened from History, or loaded again after a reload, call nothing. The output is what
+   * the model saw: fields the server hides (`redact`) are hidden here too, and text from customers or the web is
+   * still theirs, so show it as text and never use it as a link or a path. For one tool on one screen, see
+   * useToolResult. Default: none.
+   */
+  onToolResult?: (result: ToolResult) => void
   /** Replace fetch, e.g. in tests or to call the handler in-process. */
   fetch?: typeof fetch
   /**
@@ -85,6 +94,8 @@ interface AssistantState {
   registerPage: (key: string, page: Page | undefined, fallback?: boolean) => void
   /** Register (or with null, remove) a browser tool's handler; useBrowserTool does this for a screen. */
   registerBrowserTool: (name: string, run: BrowserToolHandler | null) => void
+  /** Call `run` with each new result of the tool `name` (see onToolResult); returns how to stop. useToolResult does this for a screen. */
+  watchToolResults: (name: string, run: (result: ToolResult) => void) => () => void
   /** The page the assistant is told about with each message (set by useAssistantContext). */
   page: Page | undefined
   /** Chips and hint for now: the screen's when the chat is idle, the follow-ups after a reply. */
@@ -253,6 +264,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const reread = useRef<() => void>(() => {})
   // When the reply last showed signs of life: a change to it, or the server saying it is still being written.
   const lastActivity = useRef(Date.now())
+  const handResults = useRef((_messages: readonly TeovoMessage[]) => {})
   const chat = useChat<TeovoMessage>({
     transport,
     onData: (part) => {
@@ -264,6 +276,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
     onFinish: ({ message, isAbort, isError }) => {
       if (readAgain.current) { readAgain.current = false; reread.current(); return }
       afterReply.current()
+      // A quick reply can end before the screen has drawn its tools: their results still come before onReply.
+      if (message?.role === 'assistant') handResults.current([message])
       if (message?.role === 'assistant') latest.current.onReply?.(message, { stopped: Boolean(isAbort), failed: Boolean(isError) })
     },
     onError: (e) => {
@@ -323,6 +337,28 @@ export function AssistantProvider(props: AssistantProviderProps) {
     if (run) browserTools.current.set(name, run); else browserTools.current.delete(name)
   }, [])
 
+  // Tool results handed to the app (onToolResult, useToolResult): each tool call once, and only those that arrive
+  // while a reply is written here. A conversation loaded from the server is marked as seen, so opening an old one
+  // (or a reload) doesn't replay what its tools once showed.
+  const seenResults = useRef(new Set<string>())
+  const resultWatchers = useRef(new Set<{ name: string; run: (result: ToolResult) => void }>())
+  const watchToolResults = useCallback((name: string, run: (result: ToolResult) => void) => {
+    const w = { name, run }
+    resultWatchers.current.add(w)
+    return () => { resultWatchers.current.delete(w) }
+  }, [])
+  handResults.current = (messages) => {
+    for (const r of toolResults(messages)) {
+      if (seenResults.current.has(r.id)) continue
+      seenResults.current.add(r.id)
+      // One screen's handler that throws must not stop the others, or the reply.
+      const tell = (run: (result: ToolResult) => void) => { try { run(r) } catch (e) { console.error(e) } }
+      if (latest.current.onToolResult) tell(latest.current.onToolResult)
+      for (const w of [...resultWatchers.current]) if (w.name === r.name) tell(w.run)
+    }
+  }
+  useEffect(() => { handResults.current(chat.messages) }, [chat.messages])
+
   const openThread = useCallback(async (id: string) => {
     const res = await request(`/threads/${encodeURIComponent(id)}`)
     const body = (await res.json().catch(() => ({}))) as { messages?: TeovoMessage[]; running?: string; error?: string }
@@ -330,6 +366,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
     chat.stop()
     thread.current = id
     setThreadId(id)
+    for (const r of toolResults(body.messages)) seenResults.current.add(r.id)
     chat.setMessages(body.messages)
     // A reply still being written (long runs): carry on showing it.
     if (body.running) void chat.resumeStream()
@@ -608,9 +645,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
     return ((await res.json()) as { result: T }).result
   }, [request])
 
-  const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
+  const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, watchToolResults, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
     runAction, open, setOpen, view, setView, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
-    [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
+    [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, watchToolResults, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
       runAction, open, setOpen, view, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
@@ -711,6 +748,34 @@ export function useBrowserTool(name: string, run: BrowserToolHandler): void {
     registerBrowserTool(name, (input) => latestRun.current(input))
     return () => registerBrowserTool(name, null)
   }, [name, registerBrowserTool])
+}
+
+/** The finished tool calls in these messages, in order. A tool that failed has no result. */
+function toolResults(messages: readonly TeovoMessage[]): ToolResult[] {
+  const out: ToolResult[] = []
+  for (const m of messages) {
+    if (m.role !== 'assistant') continue
+    for (const p of m.parts) {
+      const t = p as unknown as { type: string; toolCallId?: string; toolName?: string; state?: string; input?: unknown; output?: unknown; preliminary?: boolean }
+      if (t.state !== 'output-available' || t.preliminary || typeof t.toolCallId !== 'string') continue
+      const name = t.type === 'dynamic-tool' ? t.toolName : t.type.startsWith('tool-') ? t.type.slice(5) : undefined
+      if (name) out.push({ id: t.toolCallId, name, input: t.input, output: t.output, messageId: m.id })
+    }
+  }
+  return out
+}
+
+/**
+ * Do something on this screen each time the assistant's tool `name` finishes, with what it returned: a map screen
+ * calls useToolResult('show_place', (r) => flyTo(r.output)) and moves while the reply is still being written. Only
+ * results that arrive during a reply in this browser, each once, and only while this screen is mounted (see
+ * onToolResult on the provider, which gets every tool's). It shows things; a change to data still goes through a card.
+ */
+export function useToolResult<Output = unknown, Input = unknown>(name: string, run: (result: ToolResult<Output, Input>) => void): void {
+  const { watchToolResults } = useAssistant()
+  const latestRun = useRef(run)
+  latestRun.current = run
+  useEffect(() => watchToolResults(name, (r) => latestRun.current(r as ToolResult<Output, Input>)), [name, watchToolResults])
 }
 
 export function useAssistantContext(page: Page, opts: { fallback?: boolean } = {}): void {
