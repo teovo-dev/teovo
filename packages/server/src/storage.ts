@@ -234,6 +234,10 @@ export interface RunJob {
   queuedAt?: string
   /** Higher goes first: 10 for a person waiting, 0 for a reply the app started (teovo.start). Default 0. */
   priority?: number
+  /** A reply that needs no model (the app's own answer, or a kept one): its parts, so any server can send it. */
+  ready?: unknown
+  /** Where the reply is kept once written, when it may be kept (cache). */
+  cacheKey?: string
 }
 export interface ClaimedRun { id: string; threadId: string; tenantId: string; userId: string; attempts: number; job: RunJob; stopRequested: boolean }
 export interface RunState { id: string; threadId: string; tenantId: string; userId: string; status: RunStatus; attempts: number; job?: RunJob; /** While running: until when its server holds it (ISO). */ leaseUntil?: string }

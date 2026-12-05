@@ -20,6 +20,8 @@ export function untrustedIn(messages: readonly { role: string; parts: readonly u
   const found = new Set<string>()
   for (const m of messages) {
     for (const p of m.parts) {
+      // An answer of the app's own that quoted outside text says so in a part of its own (AppAnswer.untrusted).
+      if ((p as { type?: string }).type === 'data-outside') { found.add(String((p as { data?: { source?: unknown } }).data?.source ?? '').replace(/[^\w .-]/g, '').slice(0, 40) || 'outside text'); continue }
       if (m.role === 'user' && (p as { type?: string }).type === 'file') { found.add(String((p as { mediaType?: string }).mediaType).startsWith('image/') ? 'picture' : 'document'); continue }
       for (const x of JSON.stringify(p).matchAll(FENCE)) found.add(x[1] || 'outside text')
     }
