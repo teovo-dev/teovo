@@ -253,7 +253,14 @@ const teovo = createAssistant({
   // Reports: documents the assistant writes and keeps (a weekly summary), opened from a card, with versions and CSV.
   reports: true,
   // Long-term memory: personal and bakery-wide; lessons it notices (a correction, a thumbs-down note) start as suggestions.
-  memory: true,
+  // Past 12 memories they are picked by meaning as well as words. Locally it can also look through earlier
+  // conversations (recall). DEMO_MEMORY_APPROVAL=1: what staff save for everyone waits for the owner (needs <Approvals />);
+  // DEMO_MEMORY_OWNERS=1: only the owner saves for everyone.
+  memory: {
+    embeddings: google.embeddingModel('gemini-embedding-001'),
+    ...(demo ? {} : { recall: true }),
+    ...(process.env.DEMO_MEMORY_APPROVAL ? { business: { approval: { roles: ['owner'] } } } : process.env.DEMO_MEMORY_OWNERS ? { business: { roles: ['owner'] } } : {}),
+  },
   // Pictures go to tv_files, not into the conversation; kept 30 days (call teovo.removeOldFiles() daily).
   ...(demo ? {} : { files: { store: postgresFiles(query), keepDays: 30 } }),
   redact: { fields: ['phone'], patterns: ['phone', 'email', 'upi'] },
