@@ -8,6 +8,7 @@ import { themeStyle, type Theme } from './sheet.js'
 import { ThreadList } from './threads.js'
 import { useAssistant } from './provider.js'
 import { isAppPath } from './paths.js'
+import { joinCarriedOn } from './carried.js'
 import { store } from './storage.js'
 import type { Action, AllowanceItem, Card, CardDecision, Formats, Page, Sources, Step, TeovoMessage, View } from './types.js'
 import { defaultViews, formatValue, isCurrent, type CellFormat, type ViewComponent } from './views.js'
@@ -279,7 +280,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
           return (
             <Fragment key={m.id}>
               {day && day !== before ? <div className="tv-day" role="separator" aria-label={day}><span>{day}</span></div> : null}
-              <Message message={m} ask={ask} stopped={stopped.has(m.id) || m.metadata?.stopped === true}
+              <Message message={joinCarriedOn(m)} ask={ask} stopped={stopped.has(m.id) || m.metadata?.stopped === true}
                 last={i === chat.messages.length - 1} busy={busy} onZoom={setZoom} {...props} />
             </Fragment>
           )
