@@ -30,7 +30,7 @@ Each phase ends with a test in a real app.
    ([decision 0002](decisions/0002-secure-by-default.md)). Every gap in [security](security.md) is closed, and the
    attack suite runs in CI with its pass rate published. Runs alongside phases 4 to 6; its gaps go before new v2 rows.
    - Ends when: security.md lists no gaps, and someone outside the team has tried to break it and reported back.
-   - Status: the first six gaps (from a quick read, not an audit) are closed and the attack suite (17 attacks against a
+   - Status: the first six gaps (from a quick read, not an audit) are closed and the attack suite (34 attacks against a
      hijacked model) holds in CI. An internal review (29 Nov 2026) found 63 issues; its results are in security.md.
      Since then (1 Dec 2026): the npm supply chain is locked down, cards can be built from their payload (`describe`),
      a load review fixed hostile-document parsing and capped bursts, and the attacks ran on five Gemini models (all held).
