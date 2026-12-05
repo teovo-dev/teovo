@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A reply cut off at the model's output limit is carried on.** When the provider reports that the last step ended
+  with finish reason `length`, the reply carries on once from where it stopped, with tools still on, and the words
+  that follow join the cut-off text as one piece (in the panel, and in the saved conversation). Nothing to set up. A
+  reply cut off a second time stays as it is. The carry-on is one more model step, counted in `replyLimits` and usage.
 - **Traces go to your collector.** `traces: { send: postTrace('https://…/v1/traces', { headers }) }` sends every
   reply's OpenTelemetry trace (OTLP JSON: a span for the reply, one per tool call and done-check) to a collector as
   the reply ends: an OpenTelemetry Collector, Grafana Tempo, Honeycomb, Langfuse. It is sent after the reply, so a
