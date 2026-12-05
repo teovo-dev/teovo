@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Traces go to your collector.** `traces: { send: postTrace('https://…/v1/traces', { headers }) }` sends every
+  reply's OpenTelemetry trace (OTLP JSON: a span for the reply, one per tool call and done-check) to a collector as
+  the reply ends: an OpenTelemetry Collector, Grafana Tempo, Honeycomb, Langfuse. It is sent after the reply, so a
+  slow or failing collector never holds one up; a failed send goes to `on.error`. By default the trace carries names,
+  timings, statuses, models, tokens and ids only; `content: true` adds tool inputs and results (as the run log has
+  them, after `redact`), refused replies, tool error text and rating notes, and `teovo audit` then lists
+  `traces-with-content`. `send` can be your own function (it also gets whose run it was, to skip some or pick a
+  destination per tenant). `runTrace(run, { content: false })` builds the same lean trace. On Workers pass the
+  ExecutionContext (`teovo.fetch(req, ctx)`). Server only: no migration, nothing to change in the panel.
 - **Read aloud says when the browser stays silent.** A browser whose speech is stuck takes the text and never starts
   or reports anything, so the button sat on Stop reading for good. Now, if reading has not started after 4 seconds,
   the panel tries once more in the browser's default voice, and after another 4 frees the button and says the

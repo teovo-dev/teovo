@@ -5,7 +5,7 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
 import { migrate, postgresFiles, postgresStorage, prune } from '@teovo/db'
-import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
+import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, postTrace, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { fileURLToPath } from 'node:url'
@@ -143,6 +143,10 @@ const teovo = createAssistant({
     secret: demo ? process.env.TEOVO_KEY_SECRET! : process.env.TEOVO_KEY_SECRET ?? 'little-oven-demo-only-secret-change-me-0123456789',
     providers: { google: { label: 'Google Gemini', models: (apiKey) => [createGoogleGenerativeAI({ apiKey })('gemini-2.5-flash-lite')] } },
   },
+  // For trying trace export by hand: DEMO_OTLP_URL=http://localhost:4318/v1/traces npm run server sends every reply's
+  // trace to that collector (never in the public demo). DEMO_OTLP_CONTENT=1 adds tool inputs and results; without it
+  // only names, timings, tokens and ids leave the shop.
+  ...(process.env.DEMO_OTLP_URL && !demo ? { traces: { send: postTrace(process.env.DEMO_OTLP_URL), content: process.env.DEMO_OTLP_CONTENT === '1' } } : {}),
   alerts: {
     send: process.env.ALERT_WEBHOOK ? postAlert(process.env.ALERT_WEBHOOK) : (a) => console.log(`[alert] ${a.text}`),
     ...(process.env.DEMO_MAIN_DOWN ? { minReplies: 2 } : {}),

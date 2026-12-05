@@ -187,6 +187,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Cheap model for simple questions | `route: (ctx) => models \| undefined` | Nothing needed |
 | The person picks how to answer (Quick / Thorough: other models, more or less thinking) | `modes: { name: { label, description?, models?, reasoning?, providerOptions?, roles?, replyLimits? } }`, `defaultMode`; run `npx teovo migrate` (0036). The browser sends a name only; give a costly mode `roles` | Nothing: a menu beside the message box (`<AssistantPanel modes={false} />` hides it); `useAssistant().ask(text, { mode })`, `mode`, `setMode` |
 | Alerts when the backup model takes over or replies fail | `alerts: { send: postAlert(webhookUrl) }` (or your own `send`) | Nothing needed |
+| Every reply's trace sent to an OpenTelemetry collector (Tempo, Honeycomb, Langfuse, a Collector) | `traces: { send: postTrace(url, { headers }) }`: names, timings, tokens and ids only; `content: true` adds tool inputs and results (redacted as in the run log). On Workers call `teovo.fetch(req, ctx)` | Nothing needed |
 | Monitoring | `on: { error, usage, miss, rating, … }`, `promptVersion` | Nothing needed |
 | Doing something when a reply ends (learn what the person asked for, analytics, follow-up work) | `on.reply(event)`: status, question, answer, tools, cards, reports, usage | `onReply(message)` on the provider, e.g. to reload the app's screens |
 

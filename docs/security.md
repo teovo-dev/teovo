@@ -97,6 +97,13 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   screens show. With long runs it is part of the reply's stored stream, like a card's payload, which only that person
   can read. One call sends at most 200,000 characters; a tool that fails after showing hands the app nothing; a reply
   that showed something is never kept by `cache` (`tool-result.test.tsx`, `ready.test.ts`).
+- **Traces sent out carry no content unless the app says so.** With `traces`, each reply's trace goes to the app's
+  own collector, a place outside the app. By default it holds names (tools, checks, models), timings, statuses,
+  token counts and the tenant, user, conversation and run ids. The question and the answer are never in a trace.
+  Tool inputs and results, refused replies, tool error text and rating notes are left out unless `content: true`;
+  they then come from the run log, so `redact` has already been applied, and `teovo audit` lists the check
+  `traces-with-content`. A failed reply's own error (the model's or the server's) is always sent. The collector's
+  address and key come from the app's config only, never from a tenant, a person or the model (`traces.test.ts`).
 - **Answers are checked before they ship.** Done-checks such as `noClaimedChanges` refuse a reply that says it changed
   something when no card was confirmed, including, after outside text, a reply that changed nothing.
 
@@ -257,8 +264,9 @@ start of each reply: [attacks-real-2026-11-29.json](attacks-real-2026-11-29.json
 
 `teovo.audit()` (or `npx teovo audit src/assistant.ts`) reads an assistant's config and lists **risks** (a guard
 turned off: `links.hosts: '*'`, `allowedOrigins: '*'`, a card that can't be undone) and **checks** (probably
-forgotten: no `redact`, no `limits`, no `noClaimedChanges`, a card with no `current`, a read tool that looks like it
-returns outside text without `untrusted` fields). The command exits 1 on a risk, so it can run in CI. An app can also
+forgotten: no `redact`, no `limits`, no `noClaimedChanges`, traces that carry content, a card with no `current`, a
+read tool that looks like it returns outside text without `untrusted` fields). The command exits 1 on a risk, so it
+can run in CI. An app can also
 put `expect(teovo.audit().filter((f) => f.level === 'risk')).toEqual([])` in its own tests.
 
 A check the app has looked at can be accepted with its reason (`auditAccepted: { 'no-limits': 'why' }`, or

@@ -6,7 +6,7 @@ export { alertWatch, postAlert, type Alert, type AlertRules, type ReplyOutcome }
 export { helpTool, rankByWords, splitHelp, words, type HelpDoc, type HelpSection, type HelpToolOptions } from './help.js'
 export { checkQuery, queryTool, QueryError, runRows, toSql, type CheckedQuery, type DataQuery, type QueryColumn, type QueryColumnType, type QueryStatement, type QueryTable, type QueryToolOptions } from './query.js'
 export { isAppPath } from './paths.js'
-export { runTrace, type OtlpTrace } from './trace.js'
+export { postTrace, runTrace, type OtlpTrace, type TraceExport } from './trace.js'
 export { CHECK_FAILED, defineCheck, noClaimedChanges, type DoneCheck, type ReplyToCheck } from './checks.js'
 export { findScreen, readPage, screenPath, tidy, type Nudge, type Nudged, type Page, type ScreenFn, type ScreenInfo, type Suggestions, type SuggestionsFn } from './screens.js'
 export { browserTool, defineTool, fenceFields, ToolError, toolsFor, type BrowserToolSpec, type Action, type CardField, type CardItem, type RecordLink, type Identity, type Proposal, type TeovoTool, type ToolContext, type ToolKind } from './tools.js'
