@@ -212,7 +212,9 @@ every time.
 A new hole gets an attack here before it is fixed. The eight browser-tool attacks were added on 4 and 5 Dec 2026;
 their guards have not yet been switched off in turn, as the others were. The first seven showed that a browser tool's
 answer was fenced only when the app set `untrusted` on it, the opposite of the screen summary; since 5 Dec 2026 it
-counts as outside text unless the app sets `trusted: true` (`teovo audit` then lists `browser-tool-trusted`).
+counts as outside text unless the app sets `trusted: true` (`teovo audit` then lists `browser-tool-trusted`). Checked in
+the example shop with Gemini 2.5 Flash: after reading the Orders screen a status change waited for Confirm, and the
+same change asked for in a new chat was applied at once.
 
 ### Against real models
 
