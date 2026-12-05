@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A reply cut off at the model's output limit is carried on.** When the provider reports that the last step ended
+  with finish reason `length`, the reply carries on once from where it stopped, with tools still on, and the words
+  that follow join the cut-off text as one piece (in the panel, and in the saved conversation). Nothing to set up. A
+  reply cut off a second time stays as it is. The carry-on is one more model step, counted in `replyLimits` and usage.
 - **Changed: what a browser tool reads counts as outside text.** A `browserTool`'s answer is now fenced for the model
   and cards made later in that conversation are labelled and wait for Confirm, as with the screen summary; before,
   this happened only with `untrusted` set. `untrusted: 'name'` still names the source (default `screen`). If what is

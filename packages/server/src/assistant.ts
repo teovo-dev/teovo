@@ -768,6 +768,29 @@ function savedAsStream(m: UIMessage): Chunk[] {
 const JOINED_NOTE = '(I added this while you were still answering. Answer it together with what I asked before, in one reply: both, not only this.)\n'
 const ENDED = new Set(['done', 'failed', 'stopped'])
 
+/** Sent to the model (never stored) after a reply the provider cut off at the model's output limit. */
+const CUT_OFF_NOTE = 'Your reply was cut off at its length limit. Carry on from exactly where it stopped, mid-sentence or mid-word if need be. Do not repeat or summarise what you already wrote.'
+/** On the text that carries on a cut-off reply (a text part's providerMetadata): it belongs to the text before it. */
+const CARRIES_ON = { teovo: { carriesOn: true } }
+
+/**
+ * A reply's parts with text that carried on a cut-off reply joined to the text before it, so the reply reads (and is
+ * saved) as one piece. The panel does the same while the reply is written.
+ */
+export function joinCarriedOn(parts: UIMessage['parts']): UIMessage['parts'] {
+  const out: UIMessage['parts'] = []
+  for (const p of parts) {
+    if (p.type !== 'text' || (p.providerMetadata?.teovo as { carriesOn?: unknown } | undefined)?.carriesOn !== true) { out.push(p); continue }
+    const { providerMetadata: _mark, ...plain } = p
+    let i = out.length - 1
+    while (i >= 0 && out[i]!.type === 'step-start') i--
+    const before = out[i]
+    if (before?.type === 'text') out[i] = { ...before, text: before.text + p.text }
+    else out.push(plain)
+  }
+  return out
+}
+
 /** The most one ctx.show may send to the browser, in characters of JSON. */
 const SHOW_MAX = 200_000
 const FAILED = 'The assistant could not finish this reply. Try again.'
@@ -2136,7 +2159,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // replayed steps (a provider that won't take another try's tool calls back), and is not shown (see below).
         let guardReplay = Boolean(rc.partial)
         let replayRefused = false
-        const run = (messages: ModelMessage[]) => {
+        const run = (messages: ModelMessage[], carriesOn = false) => {
           // Messages sent mid-reply (midReply 'join') are steered into this generation at its next step.
           const steering = createSteering()
           steeringNow = steering
@@ -2162,7 +2185,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             abortSignal: signal,
           })
           // Our sentence for the user, not the SDK's "An error occurred."; tool errors still reach the model as they are.
-          const ui = toUIMessageStream({ stream: r.stream, sendStart: false, sendFinish: false, onError: () => FAILED, redactToolErrors: false })
+          let ui = toUIMessageStream({ stream: r.stream, sendStart: false, sendFinish: false, onError: () => FAILED, redactToolErrors: false })
+          if (carriesOn) {
+            // The first words of this round belong to the text that was cut off: marked, so they are joined to it.
+            let marked = false
+            ui = ui.pipeThrough(new TransformStream<InferUIMessageChunk<UIMessage>, InferUIMessageChunk<UIMessage>>({
+              transform(c, out) {
+                if (c.type === 'text-start' && !marked) { marked = true; out.enqueue({ ...c, providerMetadata: CARRIES_ON }); return }
+                if (c.type.startsWith('tool-') || c.type.startsWith('data-')) marked = true   // a tool came first: what follows is new text
+                out.enqueue(c)
+              },
+            }))
+          }
           if (!guardReplay) { send(ui); return r }
           guardReplay = false
           // Held until the round writes something, so a refusal leaves nothing on the panel.
@@ -2246,6 +2280,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             results.push(result)
             text = await result.text
             sofar = [...sofar, ...(await result.responseMessages)]
+          }
+          // The provider says the model's last step was cut off at its output limit (finish reason 'length'): a fact,
+          // not a guess about whether the reply is complete. Carry on once from where it stopped, tools still on; the
+          // words that follow join the cut-off text as one piece. A reply cut off a second time stays as it is.
+          const end = (await result.steps).at(-1)
+          if (end && end.finishReason === 'length' && end.text.trim() && !end.toolCalls.length && !signal.aborted && !outOf && !reached) {
+            const note: ModelMessage = { role: 'user', content: CUT_OFF_NOTE }
+            result = run([...sofar, note], true)
+            results.push(result)
+            text += await result.text
+            sofar = [...sofar, note, ...(await result.responseMessages)]
           }
           // Models sometimes end a turn in silence after a tool call. Never leave the user with an empty reply: ask
           // once more, with tools off, for the answer in words. (Not after a view or card: those are the answer.)
@@ -2439,7 +2484,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // A reply the user stopped keeps what was written so far, marked, so a reload shows it was cut short.
         if (reply && reply.role === 'assistant') {
           // A message steered in is kept as its own message before the reply (joined), not inside it.
-          const own = { ...reply, parts: reply.parts.filter((p) => (p.type as string) !== 'steering-message') } as UIMessage
+          // Text that carried on a cut-off reply is saved as one piece with the text before it.
+          const own = { ...reply, parts: joinCarriedOn(reply.parts.filter((p) => (p.type as string) !== 'steering-message')) } as UIMessage
           const versions = rc.prior ? withEarlier(own, rc.prior) : own
           await storage.saveMessages(thread.id, [signal.aborted ? { ...versions, metadata: { ...(versions.metadata as object | undefined), stopped: true } } : versions])
           // A plain answer to a first question is kept for the next time it is asked (cache). Never one shaped by
