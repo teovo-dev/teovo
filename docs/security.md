@@ -83,6 +83,14 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   text still fenced. Each call is handed over once and only for a reply written in that browser, so opening an old
   conversation moves nothing. It is the app's code that acts on it: a result's customer or web text is shown as
   text, never used as a link or a path, and a change to data still goes through a card (`tool-result.test.tsx`).
+- **What a tool shows on the screen alone (`ctx.show`) never reaches the model.** It is sent to the browser of the
+  person the reply is for, as a part that is not saved with the conversation, not written to the run log, not given to
+  the model on this or any later step, and not handed to the app again when the conversation is reopened; so it can't
+  steer the model and adds no outside text to the conversation. `redact` does not apply to it (that guards the model
+  and the log, and this is neither): the tool must read it as the user (`ctx.db`), as for anything the app's own
+  screens show. With long runs it is part of the reply's stored stream, like a card's payload, which only that person
+  can read. One call sends at most 200,000 characters; a tool that fails after showing hands the app nothing; a reply
+  that showed something is never kept by `cache` (`tool-result.test.tsx`, `ready.test.ts`).
 - **Answers are checked before they ship.** Done-checks such as `noClaimedChanges` refuse a reply that says it changed
   something when no card was confirmed, including, after outside text, a reply that changed nothing.
 

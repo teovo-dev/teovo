@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Data for the screen that the model never reads.** In a tool's `run`, `ctx.show(data)` sends data to the app's own
+  screen (a place's outline for the map, a quiz's questions) while the tool returns only the short answer the model
+  needs: fewer tokens, and nothing for the model to read back. The app gets it as `shown` in `useToolResult` and
+  `onToolResult`, with that call's result. It goes to the person's own browser as it is (not through `redact`), is
+  not saved with the conversation or in the run log, and a reply that showed something is never kept by `cache`. At
+  most 200,000 characters of JSON. No migration.
 - **Tool results for the app's screen.** `onToolResult` on `AssistantProvider`, and `useToolResult(name, handler)`
   in a screen, hand the app each tool's result as the reply is written: a map moves or a preview opens while the
   assistant is still working. Each tool call is handed over once, before `onReply`, and only for a reply written in
