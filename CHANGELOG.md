@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Modes: a menu of ways to answer.** `modes` lets the person pick how the assistant answers from a menu beside the
+  message box, e.g. Quick and Thorough. Each mode names its `models`, how hard they think (`reasoning`: none to max,
+  or `providerOptions` for one provider), who may pick it (`roles`) and its own `replyLimits`. The browser sends only
+  the mode's name: the server looks it up, checks the role, and uses `defaultMode` for anything else. A tenant's own
+  key still answers on its own models; `modelsOff` holds in every mode; `cache` keeps an answer per mode. `route`,
+  `replyLimits` and `spend.hold` are told the mode; the run log, the trace (`teovo.mode`), the reply's metadata and
+  `on.reply` say which one answered. `teovo.start({ mode })` and `useAssistant().ask(text, { mode })` ask in a mode
+  from the app; `useAssistant()` has `mode` and `setMode`. The menu shows when a person has two or more modes;
+  `<AssistantPanel modes={false} />` hides it. `workersAi` now follows the call's reasoning level. `teovo audit` lists
+  a new check, `costly-mode-for-everyone`. Run `npx teovo migrate` (0036: `tv_runs.mode`) before turning `modes` on
+  with `postgresStorage` or `supabaseStorage`; apps without modes need nothing. A provider option that sets
+  thinking itself wins over `reasoning` (Google: a `thinkingBudget` in the mode's `providerOptions` or in the model's
+  default settings), so set the budget in the mode when the model already has one. The example shop now uses `modes`,
+  `answer`, `cache`, and `ctx.show` with `useToolResult` (its Orders screen shows the orders the assistant looked up).
 - **Data for the screen that the model never reads.** In a tool's `run`, `ctx.show(data)` sends data to the app's own
   screen (a place's outline for the map, a quiz's questions) while the tool returns only the short answer the model
   needs: fewer tokens, and nothing for the model to read back. The app gets it as `shown` in `useToolResult` and

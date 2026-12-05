@@ -31,7 +31,7 @@ suite('@teovo/db on Postgres', () => {
 
   it('creates core tables only, adds a feature later, and never repeats a migration', async () => {
     const { query, client } = await freshSchema()
-    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
+    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', '0036_run_mode', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
     expect(await missingTables(query, { proposals: true })).toEqual(['tv_proposals'])
     // A new table: the access migration runs again for it (its id carries a hash of the tables).
     expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
@@ -423,7 +423,7 @@ suite('@teovo/db on Postgres', () => {
     await s.finishRun(first, { status: 'done' })
     await s.rateRun('shop-1', 'u1', first, -1, 'wrong customer')
     await query(`update tv_runs set started_at = now() - interval '1 minute' where id = $1`, [first])
-    await s.startRun({ id: second, threadId: t.id, tenantId: 'shop-1', userId: 'u2' })
+    await s.startRun({ id: second, threadId: t.id, tenantId: 'shop-1', userId: 'u2', mode: 'thorough' })
     const t2 = await s.createThread('shop-2', 'u1')
     await s.startRun({ id: elsewhere, threadId: t2.id, tenantId: 'shop-2', userId: 'u1' })
 
@@ -433,6 +433,8 @@ suite('@teovo/db on Postgres', () => {
     expect(runs[1]!.finishedAt).toBeTruthy()
     expect(runs[0]).toMatchObject({ status: 'running', usage: {} })
     expect((await s.listRuns!('shop-1', { limit: 10, userId: 'u2' })).map((r) => r.id)).toEqual([second])
+    // The mode a reply answered in (migration 0036) is kept with its run; a run without one has none.
+    expect([(await s.getRun!('shop-1', second))!.mode, (await s.getRun!('shop-1', first))!.mode]).toEqual(['thorough', undefined])
     expect((await s.listRuns!('shop-1', { limit: 10, rating: -1 })).map((r) => r.id)).toEqual([first])
     expect((await s.listRuns!('shop-1', { limit: 10, status: 'running' })).map((r) => r.id)).toEqual([second])
     expect((await s.listRuns!('shop-1', { limit: 10, before: runs[0]!.startedAt })).map((r) => r.id)).toEqual([first])

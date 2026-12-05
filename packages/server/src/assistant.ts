@@ -1,4 +1,4 @@
-import type { LanguageModelV4 } from '@ai-sdk/provider'
+import type { LanguageModelV4, SharedV4ProviderOptions } from '@ai-sdk/provider'
 import { convertToModelMessages, experimental_createSteering as createSteering, hasToolCall, createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, readUIMessageStream, streamText, tool, toUIMessageStream, type ModelMessage, type Experimental_Steering as Steering, type ToolSet, type UserModelMessage, type InferUIMessageChunk, type UIMessage } from 'ai'
 import { CHECK_FAILED, firstProblem, refusedNote, type DoneCheck } from './checks.js'
 import { runTrace } from './trace.js'
@@ -102,7 +102,18 @@ export interface AssistantConfig<DB = unknown> {
    * Pick the models for one message, e.g. a cheap model for a quick lookup and a stronger one for a hard question.
    * Return undefined (or an empty list) to use `models`. The run log records which model actually answered.
    */
-  route?: (ctx: { identity: Identity; page?: Page; text: string; history: number }) => readonly LanguageModelV4[] | undefined | Promise<readonly LanguageModelV4[] | undefined>
+  route?: (ctx: { identity: Identity; page?: Page; text: string; history: number; mode?: string }) => readonly LanguageModelV4[] | undefined | Promise<readonly LanguageModelV4[] | undefined>
+  /**
+   * Ways of answering the person may pick from a menu beside the message box, e.g. Quick and Thorough: each names its
+   * models, how hard they think (`reasoning`), and how far a reply may go. The browser sends only the mode's name;
+   * the server looks it up, checks its `roles`, and uses `defaultMode` for a name it doesn't know or the person may
+   * not use. A tenant's own key (`tenantKeys`) still answers on its own models, with the mode's reasoning and limits.
+   * The run log, the trace and `on.reply` say which mode answered (the run log needs `npx teovo migrate`, 0036).
+   * Default: none (no menu).
+   */
+  modes?: Record<string, ModeSpec>
+  /** The mode used when the person hasn't picked one. Default: the first in `modes` they may use. */
+  defaultMode?: string
   /**
    * What the assistant is called in this app, e.g. 'Teovo' or 'Oven Help'. The model is told it, and the panel shows it
    * (GET …/policy) on its open button ("Ask Teovo") and as the chat's name. A function of the person gives each tenant
@@ -140,9 +151,9 @@ export interface AssistantConfig<DB = unknown> {
    * - `warn`: before the last step (the step limit, 80% of `cost`, or under 20% of `seconds` left), tell the model it
    *   is its last step: answer now, with no more tools. Default true.
    * When a limit is reached the reply stops after that step, answers in words with what it has, and the run log and
-   * `on.limit` (scope 'reply') say which limit it was.
+   * `on.limit` (scope 'reply') say which limit it was. A function also gets the `mode` the person picked (`modes`).
    */
-  replyLimits?: ReplyLimits | ((ctx: { identity: Identity }) => ReplyLimits | Promise<ReplyLimits>)
+  replyLimits?: ReplyLimits | ((ctx: { identity: Identity; mode?: string }) => ReplyLimits | Promise<ReplyLimits>)
   /**
    * Keep a summary of what a long conversation said once its oldest messages no longer fit in `historyMessages`, and
    * give it to the model with every message, so facts from early on aren't lost (a name, a preference, a decision).
@@ -442,9 +453,34 @@ export interface RoleSpec {
   takesOver?: (ctx: { text: string; toolCalls: string[]; step: number }) => boolean
 }
 
+/** One way of answering the person can pick in the panel (createAssistant `modes`). */
+export interface ModeSpec {
+  /** Its name in the menu, e.g. 'Quick'. Up to 40 characters. */
+  label: string
+  /** A line under the label, e.g. 'Slower, for hard questions'. Up to 120 characters. Default: none. */
+  description?: string
+  /** The models it answers on, in order (the next is tried if one fails). Default: `route`'s, else `models`. */
+  models?: readonly LanguageModelV4[]
+  /**
+   * How hard the model thinks before it answers, for models that reason: 'none' turns thinking off where the provider
+   * allows. A provider option that sets thinking itself wins over it, in this mode's `providerOptions` or in the
+   * model's own default settings (Google: `thinkingConfig.thinkingBudget` or `thinkingLevel`). Default: the provider's own.
+   */
+  reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  /**
+   * Options for one provider, sent with every model call of the reply, e.g.
+   * `{ google: { thinkingConfig: { thinkingBudget: 0 } } }`. A model of another provider ignores them. Default: none.
+   */
+  providerOptions?: SharedV4ProviderOptions
+  /** Who may pick it. Others don't see it, and get the default if they ask for it. Default: everyone. */
+  roles?: readonly string[]
+  /** Limits for replies in this mode, over `replyLimits` (e.g. more steps for a thorough one). Default: none. */
+  replyLimits?: ReplyLimits
+}
+
 export interface SpendRules<DB = unknown> {
-  /** What to set aside before a reply, in the app's unit. */
-  hold: number | ((ctx: { identity: Identity; text: string; db: DB }) => number | Promise<number>)
+  /** What to set aside before a reply, in the app's unit. A function also gets the `mode` the person picked (`modes`). */
+  hold: number | ((ctx: { identity: Identity; text: string; db: DB; mode?: string }) => number | Promise<number>)
   /**
    * Set `amount` aside for this reply: first (before it starts) or more (mid-reply). True when done; false or a
    * sentence for the user when there isn't enough. Key it by runId: a long run that resumes never asks again for the
@@ -477,6 +513,8 @@ interface ReplyCtx<DB> {
   models: readonly LanguageModelV4[]; settings: TenantSettings; db: DB; attempt: number; signal: AbortSignal
   /** What is set aside for this reply (spend). */
   held: number
+  /** The mode it answers in (`modes`), already checked against the person's role. */
+  mode?: string
   /** The tenant's own key answers this reply: the app's spend rules are skipped. */
   ownKey?: boolean
   /** The reply this one replaces (Try again): kept as an earlier version of it. */
@@ -519,6 +557,8 @@ export interface StartOptions<DB = unknown> {
   threadId?: string
   /** The screen to tell the model about, if any. */
   page?: Page
+  /** The mode to answer in (`modes`), if the person's role may use it. Default: `defaultMode`. */
+  mode?: string
   /** The database as this person. Default: runs.asUser(identity). */
   db?: DB
   /** Long runs: wait until the reply ends (default true), or return once it is running or queued. */
@@ -604,6 +644,8 @@ export interface ReplyEvent {
   outside: string[]
   /** Set when no model wrote the answer: 'app' the app's own (`answer`), 'cache' one kept for the same question (`cache`). */
   source?: 'app' | 'cache'
+  /** The mode it answered in (`modes`), if the app has any. */
+  mode?: string
   /** The models that answered, what it used, and how long it took. */
   models: string[]
   used: Totals
@@ -876,10 +918,30 @@ interface ChatBody {
   transport?: 'poll'
   /** Browser tools the open screen has (useBrowserTool); only these are offered to the model. */
   browserTools?: unknown
+  /** The mode the person picked (`modes`): a name only, looked up and checked here. */
+  mode?: unknown
 }
 
 export function createAssistant<DB>(config: AssistantConfig<DB>) {
   if (!config.models.length && !config.answer) throw new Error('createAssistant: at least one model is required (or answer, for an assistant that answers from the app alone)')
+  const modes = config.modes ?? {}
+  for (const [name, m] of Object.entries(modes)) {
+    if (!/^[a-z0-9_-]{1,40}$/i.test(name)) throw new Error(`createAssistant: mode name "${name}" must be 1 to 40 letters, digits, - or _`)
+    if (typeof m.label !== 'string' || !m.label.trim() || m.label.length > 40) throw new Error(`createAssistant: mode "${name}" needs a label of up to 40 characters`)
+    if (m.description !== undefined && (typeof m.description !== 'string' || m.description.length > 120)) throw new Error(`createAssistant: mode "${name}" has a description over 120 characters`)
+  }
+  if (config.defaultMode !== undefined && !Object.hasOwn(modes, config.defaultMode)) throw new Error(`createAssistant: defaultMode "${config.defaultMode}" is not in modes`)
+  /** The modes this role may pick, in the app's order. */
+  const modesFor = (role: string) => Object.entries(modes).filter(([, m]) => !m.roles || m.roles.includes(role))
+  /**
+   * The mode a reply runs in: the one asked for when this role may use it, else the default, else the first the role
+   * may use (none when the app has no modes, or none for this role). What the browser sent is only ever a name here.
+   */
+  const modeFor = (role: string, asked: unknown): string | undefined => {
+    const mine = modesFor(role).map(([n]) => n)
+    if (typeof asked === 'string' && mine.includes(asked)) return asked
+    return config.defaultMode !== undefined && mine.includes(config.defaultMode) ? config.defaultMode : mine[0]
+  }
   // Kept answers (cache): where they live, and for how long.
   const cacheOpts = config.cache
     ? { share: config.cache.share ?? 'person' as const, seconds: Math.max(1, config.cache.seconds ?? 86_400), store: config.cache.store ?? memoryAnswers(config.cache.max), key: config.cache.key }
@@ -1070,7 +1132,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       if (joined) return joined
     }
     const browserTools = Array.isArray(body.browserTools) ? body.browserTools.filter((n): n is string => typeof n === 'string').slice(0, 50) : undefined
-    const b = await begin({ identity, message, threadId: body.threadId, page: readPage(body.page), consent: body.consent, browserTools, db: () => config.asUser(identity, req) })
+    const b = await begin({ identity, message, threadId: body.threadId, page: readPage(body.page), consent: body.consent, browserTools, mode: body.mode, db: () => config.asUser(identity, req) })
     if ('refused' in b) return json(b.refused.status, b.refused.body)
     const { rc } = b
     const { storage } = config
@@ -1171,20 +1233,20 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    */
   async function launch(rc: Omit<ReplyCtx<DB>, 'signal' | 'end'>): Promise<{ done: Promise<void> } | null> {
     const priority = (rc.message.metadata as { from?: string } | undefined)?.from === 'app' ? 0 : 10
-    await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId), held: rc.held, ...(rc.ownKey ? { ownKey: true } : {}), queuedAt: new Date().toISOString(), priority, ...(rc.ready ? { ready: rc.ready } : {}), ...(rc.cacheKey ? { cacheKey: rc.cacheKey } : {}) })
+    await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId), held: rc.held, ...(rc.mode ? { mode: rc.mode } : {}), ...(rc.ownKey ? { ownKey: true } : {}), queuedAt: new Date().toISOString(), priority, ...(rc.ready ? { ready: rc.ready } : {}), ...(rc.cacheKey ? { cacheKey: rc.cacheKey } : {}) })
     // The app's queue may be down for a moment: the reply still waits, and sweep hands it over again.
     if (config.runs?.enqueue) await Promise.resolve().then(() => config.runs!.enqueue!({ runId: rc.runId, priority, again: false })).catch((e) => config.on?.error?.(e, { identity: rc.identity, threadId: rc.thread.id }))
     if (config.runs?.inline === false || (config.runs?.enqueue && config.runs.inline === undefined)) return null
     const claimed = await queue!.claim(rc.runId, worker, leaseMs)
-    const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey } = rc
-    return claimed ? { done: drive(claimed, { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey }) } : null
+    const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, mode } = rc
+    return claimed ? { done: drive(claimed, { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, mode }) } : null
   }
 
   /**
    * Everything before a reply, for a person's message (chat) and the app's own (teovo.start): the tenant's settings,
    * limits, the conversation, the run, the spend hold, and the message saved. A refusal leaves nothing behind.
    */
-  async function begin(p: { identity: Identity; message: UIMessage; threadId?: string; page?: Page; consent?: string; fromApp?: boolean; browserTools?: string[]; db: () => Promise<DB> | DB }):
+  async function begin(p: { identity: Identity; message: UIMessage; threadId?: string; page?: Page; consent?: string; fromApp?: boolean; browserTools?: string[]; mode?: unknown; db: () => Promise<DB> | DB }):
     Promise<{ rc: Omit<ReplyCtx<DB>, 'signal' | 'end'> } | { refused: { status: number; body: Record<string, unknown> } }> {
     const { identity, page } = p
     const no = (status: number, body: Record<string, unknown>) => ({ refused: { status, body } })
@@ -1239,11 +1301,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const before = again >= 0 ? earlier.slice(0, again) : earlier
     const runId = crypto.randomUUID()
     const text = message.parts.filter((x) => x.type === 'text').map((x) => (x as { text: string }).text).join(' ')
-    const routed = config.route ? await Promise.resolve().then(() => config.route!({ identity, page, text, history: before.length })).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return undefined }) : undefined
+    // The mode the person picked, if their role may use it: only its name came from the browser.
+    const mode = modeFor(identity.role, p.mode)
+    const modeModels = mode ? modes[mode]!.models : undefined
+    const routed = config.route && !modeModels?.length ? await Promise.resolve().then(() => config.route!({ identity, page, text, history: before.length, ...(mode ? { mode } : {}) })).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return undefined }) : undefined
     const offModels = new Set(switches?.modelsOff ?? [])
-    // The tenant's own key wins over the app's models (and its routing): the tenant pays for these replies.
+    // The tenant's own key wins over the app's models (its modes and its routing): the tenant pays for these replies.
     const own = await ownModels(identity.tenantId)
-    const models = (own ?? (routed?.length ? routed : config.models)).filter((m) => !offModels.has(m.modelId))
+    const models = (own ?? (modeModels?.length ? modeModels : routed?.length ? routed : config.models)).filter((m) => !offModels.has(m.modelId))
     // A reply that needs no model: the app's own answer first, then one kept for this question. Looked for before
     // anything is removed, saved or counted, so a refusal below still leaves nothing behind.
     let db: DB | undefined
@@ -1254,7 +1319,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const found = await readyFor({
         identity, page, db, text, history: before.length, threadId: thread.id, settings,
         when: hit ? 'limit' : models.length ? 'first' : 'unavailable',
-        plain: !message.parts.some((x) => x.type !== 'text'), lookup: !sameAgain,
+        plain: !message.parts.some((x) => x.type !== 'text'), lookup: !sameAgain, ...(mode ? { mode } : {}),
       })
       ready = found.ready
       if (!hit && models.length) cacheAt = found.cacheKey
@@ -1269,7 +1334,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     }
     const first = models[0]
     // A reply no model wrote is in the run log under 'app' (the app's own answer) or 'cache' (a kept one).
-    await storage.startRun({ id: runId, threadId: thread.id, tenantId: identity.tenantId, userId: identity.userId, model: ready ? ready.source : first!.modelId, promptVersion: config.promptVersion, ...(queue ? { status: 'queued' as const } : {}), question: (text.replace(/\s+/g, ' ').trim() || (message.parts.some((x) => x.type === 'file') ? 'Picture' : '')).slice(0, 300) })
+    await storage.startRun({ id: runId, threadId: thread.id, tenantId: identity.tenantId, userId: identity.userId, model: ready ? ready.source : first!.modelId, promptVersion: config.promptVersion, ...(mode ? { mode } : {}), ...(queue ? { status: 'queued' as const } : {}), question: (text.replace(/\s+/g, ' ').trim() || (message.parts.some((x) => x.type === 'file') ? 'Picture' : '')).slice(0, 300) })
     // Count again now that this reply is registered: two messages sent at the same moment both passed the check
     // above, and only now can one see the other. Nothing is saved or paid for yet, so backing off costs nothing.
     const maxRunning = config.limits?.maxRunning ?? 2
@@ -1286,7 +1351,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     db ??= await p.db()
     let held = 0
     if (config.spend && !own && !ready) {
-      held = await holdFor(identity, text, db)
+      held = await holdFor(identity, text, db, mode)
       const ok = await reserveFor({ identity, runId, threadId: thread.id, amount: held, first: true })
       if (ok !== true) {
         await storage.finishRun(runId, { status: 'failed', error: 'Not enough to spend' })
@@ -1309,7 +1374,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
     // A reply no model writes counts against no limit.
     if (!ready) await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first!.provider, model: first!.modelId, unit: 'messages', amount: 1 }])
-    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}), ...(prior ? { prior } : {}), ...(ready ? { ready } : {}), ...(cacheAt ? { cacheKey: cacheAt } : {}) } }
+    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(mode ? { mode } : {}), ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}), ...(prior ? { prior } : {}), ...(ready ? { ready } : {}), ...(cacheAt ? { cacheKey: cacheAt } : {}) } }
     } catch (e) {
       // Saving failed after the price was set aside: give it back and close the run, so neither is left hanging.
       await storage.finishRun(runId, { status: 'failed', error: 'Could not save the message' }).catch(() => {})
@@ -1335,14 +1400,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * `cacheKey` is where the model's answer may be kept afterwards. Only a conversation's first message, in words
    * alone, is looked up or kept: a follow-up's answer depends on what came before, a file's on the file.
    */
-  async function readyFor(q: { identity: Identity; page?: Page; db: DB; text: string; history: number; threadId: string; settings: TenantSettings; when: AnswerWhen; plain: boolean; lookup: boolean }): Promise<{ ready?: Ready; cacheKey?: string }> {
+  async function readyFor(q: { identity: Identity; page?: Page; db: DB; text: string; history: number; threadId: string; settings: TenantSettings; when: AnswerWhen; plain: boolean; lookup: boolean; mode?: string }): Promise<{ ready?: Ready; cacheKey?: string }> {
     const own = await appAnswer(q)
     if (own) return { ready: own }
     if (!cacheOpts || q.history > 0 || !q.plain || !q.text.trim()) return {}
     try {
       const extra = cacheOpts.key ? await cacheOpts.key({ identity: q.identity, ...(q.page ? { page: q.page } : {}), db: q.db, text: q.text }) : ''
       if (extra === null) return {}
-      const key = await cacheKey({ share: cacheOpts.share, identity: q.identity, text: q.text, ...(q.page ? { page: q.page } : {}), extra: extra ?? '', settings: q.settings, ...(config.promptVersion ? { version: config.promptVersion } : {}) })
+      const key = await cacheKey({ share: cacheOpts.share, identity: q.identity, text: q.text, ...(q.page ? { page: q.page } : {}), extra: `${extra ?? ''}${q.mode ? `\nmode:${q.mode}` : ''}`, settings: q.settings, ...(config.promptVersion ? { version: config.promptVersion } : {}) })
       const hit = q.lookup ? readCached(await cacheOpts.store.get(key)) : null
       return hit ? { ready: hit } : { cacheKey: key }
     } catch (e) {
@@ -1451,7 +1516,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const calledTools: string[] = []   // every tool the reply called so far, for roles' takesOver
     let steps = 0
     // How far this reply may go (replyLimits): steps, time and model fees, with a warning before the last step.
-    const lim = { warn: true, ...(typeof config.replyLimits === 'function' ? await config.replyLimits({ identity }) : config.replyLimits) }
+    const modeSpec = rc.mode ? modes[rc.mode] : undefined
+    const lim = { warn: true, ...(typeof config.replyLimits === 'function' ? await config.replyLimits({ identity, ...(rc.mode ? { mode: rc.mode } : {}) }) : config.replyLimits), ...modeSpec?.replyLimits }
+    // How hard the models think in this mode, and its provider options: sent with every model call of the reply.
+    const thinking = { ...(modeSpec?.reasoning ? { reasoning: modeSpec.reasoning } : {}), ...(modeSpec?.providerOptions ? { providerOptions: modeSpec.providerOptions } : {}) }
     const maxStepsNow = Math.max(1, lim.steps ?? config.maxSteps ?? 8)
     const endsAt = Date.now() + (lim.seconds ?? 180) * 1000
     let feesSoFar = 0
@@ -1629,7 +1697,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // The panel draws numbers and dates in views the same way.
         // A resumed run first sends again what the last try finished, then carries on from there.
         if (rc.replay?.length) for (const c of rc.replay) writer.write(c)
-        else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, at: new Date().toISOString(), ...(seen.size ? { outside: true } : {}), ...(rc.prior ? { earlier: [...earlierOf(rc.prior), asVersion(rc.prior)].slice(-4) } : {}) } as never })
+        else writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, at: new Date().toISOString(), ...(rc.mode ? { mode: rc.mode } : {}), ...(seen.size ? { outside: true } : {}), ...(rc.prior ? { earlier: [...earlierOf(rc.prior), asVersion(rc.prior)].slice(-4) } : {}) } as never })
         // Once this reply has read outside text, the panel draws only the app's own links in it (see `links`).
         let outsideSent = seen.size > 0
         const markOutside = () => { if (seen.size && !outsideSent) { outsideSent = true; writer.write({ type: 'message-metadata', messageMetadata: { outside: true } } as never) } }
@@ -2033,6 +2101,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             experimental_steering: steering,
             onError: ({ error }) => { streamError ??= error },
             model,
+            ...thinking,
             system,
             messages,
             tools,
@@ -2135,6 +2204,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           // once more, with tools off, for the answer in words. (Not after a view or card: those are the answer.)
           if (!(await said()) && !shown && !signal.aborted && !outOf) {
             const again = streamText({
+              ...thinking,
               model: current(), system: `${system}\n\nYou have what you need from the tools above. Now answer the user in words; do not call tools.`,
               // A short turn asking for the answer: Gemini (flash-lite most of all) often ends again in silence when only
               // the system prompt changes. It goes to the model only; nothing is stored.
@@ -2351,7 +2421,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             question: String(redact(text)), joined: happened.joined,
             answer: String(redact(reply && reply.role === 'assistant' ? wordsOf(reply) : '')),
             ...(page ? { page } : {}), tools: happened.tools, cards: happened.cards, reports: happened.reports,
-            outside: [...seen], ...(happened.source ? { source: happened.source } : {}), models: [...byModel.values()].map((m) => m.model), used: { ...used }, ms: Date.now() - happened.started,
+            outside: [...seen], ...(happened.source ? { source: happened.source } : {}), ...(rc.mode ? { mode: rc.mode } : {}), models: [...byModel.values()].map((m) => m.model), used: { ...used }, ms: Date.now() - happened.started,
           }
           await Promise.resolve().then(() => config.on!.reply!(event, identity)).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
         }
@@ -2360,9 +2430,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   /** Spend: what to set aside for a reply. */
-  async function holdFor(identity: Identity, text: string, db: DB): Promise<number> {
+  async function holdFor(identity: Identity, text: string, db: DB, mode?: string): Promise<number> {
     const h = config.spend!.hold
-    return typeof h === 'number' ? h : await h({ identity, text, db })
+    return typeof h === 'number' ? h : await h({ identity, text, db, ...(mode ? { mode } : {}) })
   }
   /** Spend: the app's reserve, with a refusal as a sentence for the user. A reserve that throws counts as a refusal. */
   async function reserveFor(r: Parameters<SpendRules<DB>['reserve']>[0]): Promise<true | string> {
@@ -2456,9 +2526,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (claim.job.queuedAt && Date.now() - Date.parse(claim.job.queuedAt) > (config.runs.maxWaitMs ?? 30 * 60_000)) return { error: 'It waited too long to run' }
     const off = new Set(switches?.modelsOff ?? [])
     const text = message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' ')
-    const routed = config.route ? await Promise.resolve().then(() => config.route!({ identity, page, text, history: earlier.length })).catch(() => undefined) : undefined
+    // The mode it was asked in, if the app still has it and the person may still use it; else it runs without one.
+    const mode = typeof claim.job.mode === 'string' && modesFor(identity.role).some(([n]) => n === claim.job.mode) ? claim.job.mode : undefined
+    const routed = config.route ? await Promise.resolve().then(() => config.route!({ identity, page, text, history: earlier.length, ...(mode ? { mode } : {}) })).catch(() => undefined) : undefined
     const own = await ownModels(identity.tenantId)
-    const known = [...(own ?? []), ...(routed ?? []), ...config.models]
+    const known = [...(own ?? []), ...(mode ? modes[mode]!.models ?? [] : []), ...(routed ?? []), ...config.models]
     let models = ids.map((id) => known.find((m) => m.modelId === id)).filter((m): m is LanguageModelV4 => Boolean(m) && !off.has(m!.modelId))
     if (!models.length) models = (own ?? config.models).filter((m) => !off.has(m.modelId))
     // A reply that was ready when it was queued (the app's own answer, or a kept one) needs no model.
@@ -2467,14 +2539,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const db = await config.runs.asUser(identity)
     // Settled with what was set aside when it was asked, never a fresh hold (RN-3); on the key it started on.
     const ownKey = claim.job.ownKey ?? Boolean(own)
-    return { identity, thread, runId: claim.id, message, saved: list[at]!, history, page, models, settings, db, older: plan, held: claim.job.held ?? 0, ...(ownKey ? { ownKey: true } : {}), ...(ready ? { ready } : {}), ...(claim.job.cacheKey ? { cacheKey: claim.job.cacheKey } : {}) }
+    return { identity, thread, runId: claim.id, message, saved: list[at]!, history, page, models, settings, db, older: plan, held: claim.job.held ?? 0, ...(mode ? { mode } : {}), ...(ownKey ? { ownKey: true } : {}), ...(ready ? { ready } : {}), ...(claim.job.cacheKey ? { cacheKey: claim.job.cacheKey } : {}) }
   }
 
   /**
    * Run a claimed reply to the end on this server: the stream goes to the log in batches (and straight to anyone this
    * server is sending it to), a heartbeat keeps the lease and listens for Stop, and the run is finished last.
    */
-  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools' | 'prior' | 'ready' | 'cacheKey'>): Promise<void> {
+  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools' | 'prior' | 'ready' | 'cacheKey' | 'mode'>): Promise<void> {
     const q = queue!
     const { identity } = claim.job
     const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: claim.threadId })
@@ -3493,6 +3565,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       ...(memOpts && p.memory !== false ? { memory: true } : {}),
       ...(queue ? { longRuns: true } : {}),
       readers: (config.readers ?? []).filter((r) => !r.roles || r.roles.includes(identity.role)).map((r) => r.name),
+      // The modes this person may pick: names and words only, never which models are behind them.
+      ...(modesFor(identity.role).length ? { modes: modesFor(identity.role).map(([name, m]) => ({ name, label: m.label, ...(m.description ? { description: m.description } : {}) })), mode: modeFor(identity.role, undefined) } : {}),
       ...await (async () => { const n = await nameFor(identity); return n ? { name: n } : {} })(),
       ...(config.formats?.locale ? { locale: config.formats.locale } : {}),
       ...await (async () => { const h = await hostsFor(identity); return h ? { linkHosts: h } : {} })(),
@@ -3780,7 +3854,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text: o.untrusted ? makeUntrusted(crypto.randomUUID().slice(0, 8))(o.text.trim(), o.untrusted) : o.text.trim() }],
         metadata: { from: 'app', ...(o.label?.trim() ? { label: o.label.replace(/[^\p{L}\p{N} .,:'()&/-]/gu, '').trim().slice(0, 60) } : {}) },
       }
-      const b = await begin({ identity: o.identity, message, threadId: o.threadId, page: o.page, fromApp: true, db })
+      const b = await begin({ identity: o.identity, message, threadId: o.threadId, page: o.page, fromApp: true, mode: o.mode, db })
       if ('refused' in b) throw new StartError(b.refused.status, String(b.refused.body.error))
       const { rc } = b
       const { storage } = config

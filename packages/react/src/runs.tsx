@@ -3,7 +3,7 @@ import { useAssistant } from './provider.js'
 
 /** A run as GET …/runs lists it. */
 export interface RunSummary {
-  id: string; threadId: string; userId: string; model?: string; promptVersion?: string
+  id: string; threadId: string; userId: string; model?: string; promptVersion?: string; /** The mode it answered in (the server's `modes`). */ mode?: string
   status: 'running' | 'done' | 'failed' | 'stopped'; startedAt: string; finishedAt?: string; error?: string
   rating?: 1 | -1 | null; ratingNote?: string
   /** The message it answers; older runs have only the conversation's title. */
@@ -162,7 +162,7 @@ function RunDetailView({ id, locale }: { id: string; locale?: string }) {
         {run.ratingNote ? <><dt>Feedback</dt><dd>{run.rating === -1 ? '👎 ' : '👍 '}{run.ratingNote}</dd></> : null}
         <dt>Used</dt>
         <dd>
-          {[ms !== undefined ? `${(ms / 1000).toFixed(1)} s` : null, run.model, run.usage.input_tokens ? `${num(run.usage.input_tokens)} tokens in` : null,
+          {[ms !== undefined ? `${(ms / 1000).toFixed(1)} s` : null, run.model, run.mode ? `${run.mode} mode` : null, run.usage.input_tokens ? `${num(run.usage.input_tokens)} tokens in` : null,
             run.usage.output_tokens ? `${num(run.usage.output_tokens)} out` : null, run.usage.neurons ? `${num(run.usage.neurons)} neurons` : null,
             run.promptVersion ? `instructions ${run.promptVersion}` : null].filter(Boolean).join(' · ')}
         </dd>

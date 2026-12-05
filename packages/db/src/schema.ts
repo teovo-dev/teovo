@@ -657,6 +657,12 @@ const reports: Migration = {
 create index if not exists tv_reports_person on tv_reports (tenant_id, user_id, first_id);`,
 }
 
+/** Runs: the mode a reply answered in (createAssistant \`modes\`), for the run viewer and traces. */
+const runMode: Migration = {
+  id: '0036_run_mode',
+  sql: `alter table tv_runs add column if not exists mode text check (mode is null or length(mode) <= 40);`,
+}
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -684,7 +690,7 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   if (options.features?.proposals) list.push(cardSource)
   list.push(threadPins)
   if (options.features?.files) list.push(filesOutliveThreads)
-  list.push(usageGuard, auditTrail, changeLevels, memories, reports)
+  list.push(usageGuard, auditTrail, changeLevels, memories, reports, runMode)
   // Last: who may do what, over every table above (its id changes when the tables or the rules do).
   const every = [...tables, ...later, 'tv_run_events', 'tv_audit', 'tv_memories', 'tv_reports']
   list.push(accessMigration(every, options.rls))

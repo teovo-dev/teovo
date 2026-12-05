@@ -28,7 +28,7 @@ const COLUMN: Record<keyof CardPatch, string> = { status: 'status', decidedBy: '
 /** A tv_runs row (with title and usage joined in) as the run viewer shows it. */
 export const runSummary = (r: any, usage: Totals): RunSummary => ({
   id: r.id, threadId: r.thread_id, tenantId: r.tenant_id, userId: r.user_id, status: r.status, startedAt: iso(r.started_at)!,
-  ...(r.model ? { model: r.model } : {}), ...(r.prompt_version ? { promptVersion: r.prompt_version } : {}), ...(r.question ? { question: r.question } : {}),
+  ...(r.model ? { model: r.model } : {}), ...(r.prompt_version ? { promptVersion: r.prompt_version } : {}), ...(r.mode ? { mode: r.mode } : {}), ...(r.question ? { question: r.question } : {}),
   ...(r.finished_at ? { finishedAt: iso(r.finished_at) } : {}), ...(r.error ? { error: r.error } : {}),
   ...(r.rating !== null && r.rating !== undefined ? { rating: Number(r.rating) as 1 | -1 } : {}), ...(r.rating_note ? { ratingNote: r.rating_note } : {}),
   title: r.title ?? null, usage,
@@ -228,8 +228,9 @@ export function postgresStorage(query: Query): Storage {
       }
     },
     async startRun(r) {
-      await query('insert into tv_runs (id, thread_id, tenant_id, user_id, model, prompt_version, question, status) values ($1, $2, $3, $4, $5, $6, $7, $8)',
-        [r.id, r.threadId, r.tenantId, r.userId, r.model ?? null, r.promptVersion ?? null, r.question ?? null, r.status ?? 'running'])
+      // The mode column (0036) is named only for a run that has a mode, so apps without modes need no migration.
+      await query(`insert into tv_runs (id, thread_id, tenant_id, user_id, model, prompt_version, question, status${r.mode ? ', mode' : ''}) values ($1, $2, $3, $4, $5, $6, $7, $8${r.mode ? ', $9' : ''})`,
+        [r.id, r.threadId, r.tenantId, r.userId, r.model ?? null, r.promptVersion ?? null, r.question ?? null, r.status ?? 'running', ...(r.mode ? [r.mode] : [])])
     },
     async finishRun(id, end) {
       await query('update tv_runs set status = $2, model = coalesce($3, model), error = $4, finished_at = now() where id = $1', [id, end.status, end.model ?? null, end.error ?? null])

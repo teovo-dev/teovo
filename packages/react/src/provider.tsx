@@ -139,8 +139,15 @@ interface AssistantState {
   memoryWaiting: number
   /** Read the waiting suggestions again (after a change under What I remember). */
   refreshMemory: () => void
-  /** Open the chat and send this, with pictures if given, e.g. from a button on a screen or a shared screenshot. */
-  ask: (text?: string, opts?: { files?: (File | Blob)[] }) => Promise<void>
+  /**
+   * Open the chat and send this, with pictures if given, e.g. from a button on a screen or a shared screenshot.
+   * `mode` answers this one message in that mode (the server's `modes`), whatever the menu says.
+   */
+  ask: (text?: string, opts?: { files?: (File | Blob)[]; mode?: string }) => Promise<void>
+  /** The mode replies are asked in (the server's `modes`): the person's pick, else the server's default. None when the app has no modes. */
+  mode: string | undefined
+  /** Pick a mode by name; it is remembered in this browser for this person. A name the server didn't offer is ignored. */
+  setMode: (name: string) => void
   /** Stop telling the assistant about the screen the user is on, until they move to another one. */
   leaveOutPage: () => void
   /** True while the user has left the current screen out. */
@@ -210,6 +217,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const [policy, setPolicy] = useState<Policy>({ pictures: true })
   const longRuns = useRef(false)
   longRuns.current = Boolean(policy.longRuns)
+  const latestModes = useRef(policy.modes)
+  latestModes.current = policy.modes
   const consent = useRef<string | undefined>(undefined)
   const [accepted, setAccepted] = useState(false)
   const [allowanceItems, setAllowance] = useState<AllowanceItem[]>([])
@@ -219,13 +228,28 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const isLeftOut = () => Boolean(page.current?.path && page.current.path === leftOutRef.current)
   // Browser tools the open screens have (useBrowserTool), by name.
   const browserTools = useRef(new Map<string, BrowserToolHandler>())
+  // The mode replies are asked in: the person's pick (kept in this browser), while the server still offers it.
+  const [picked, setPicked] = useState<string | null>(() => store.get('local', keyFor('teovo:mode')))
+  useEffect(() => { setPicked(store.get('local', keyFor('teovo:mode'))) }, [keyFor])
+  const mode = policy.modes?.some((m) => m.name === picked) ? picked! : policy.modes?.length ? policy.mode : undefined
+  const modeNow = useRef(mode)
+  modeNow.current = mode
+  /** A mode for one message only (ask's `mode`). */
+  const modeOnce = useRef<string | undefined>(undefined)
+  const setMode = useCallback((name: string) => {
+    if (!latestModes.current?.some((m) => m.name === name)) return
+    store.set('local', keyFor('teovo:mode'), name)
+    setPicked(name)
+  }, [keyFor])
   // Only the new message goes up: the server keeps the history and checks it belongs to this person.
   const bodyFor = (messages: TeovoMessage[]) => {
     const out = isLeftOut()
     const pg = out ? undefined : page.current
     // A screen the user left out tells the assistant nothing, its browser tools included.
     const tools = out ? [] : [...browserTools.current.keys()]
-    return { threadId: thread.current, message: messages.at(-1), page: pg, ...(consent.current ? { consent: consent.current } : {}), ...(tools.length ? { browserTools: tools } : {}) }
+    // Only the mode's name: the server looks it up and checks this person may use it.
+    const m = modeOnce.current ?? modeNow.current
+    return { threadId: thread.current, message: messages.at(-1), page: pg, ...(consent.current ? { consent: consent.current } : {}), ...(tools.length ? { browserTools: tools } : {}), ...(m ? { mode: m } : {}) }
   }
   const headersNow = async () => {
     const h = latest.current.headers
@@ -611,7 +635,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
     if (a.action === 'navigate' && covering.current) setOpen(false)
   }, [setOpen])
 
-  const ask = useCallback(async (text?: string, opts: { files?: (File | Blob)[] } = {}) => {
+  const ask = useCallback(async (text?: string, opts: { files?: (File | Blob)[]; mode?: string } = {}) => {
     setView('chat')
     setOpen(true)
     const files = await Promise.all((opts.files ?? []).map((f) => readFile(f instanceof File ? f : new File([f], 'picture.jpg', { type: f.type || 'image/jpeg' }))))
@@ -619,7 +643,11 @@ export function AssistantProvider(props: AssistantProviderProps) {
     if (!words && !files.length) return
     // Not over a reply that is still coming, and not before the person has accepted the notice: the chat is open for them.
     if (chat.status === 'streaming' || chat.status === 'submitted' || !accepted) return
-    await chat.sendMessage({ text: words || 'What is this?', ...(files.length ? { files: files.map((f) => ({ type: 'file' as const, mediaType: f.mediaType, filename: f.name, url: f.url })) } : {}) })
+    // A mode for this message alone: read when the request is built, then dropped.
+    modeOnce.current = opts.mode && latestModes.current?.some((m) => m.name === opts.mode) ? opts.mode : undefined
+    try {
+      await chat.sendMessage({ text: words || 'What is this?', ...(files.length ? { files: files.map((f) => ({ type: 'file' as const, mediaType: f.mediaType, filename: f.name, url: f.url })) } : {}) })
+    } finally { modeOnce.current = undefined }
   }, [chat, accepted, setOpen])
 
   const sentence = async (res: Response, fallback: string) => ((await res.json().catch(() => ({}))) as { error?: string }).error ?? fallback
@@ -650,9 +678,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [request])
 
   const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, watchToolResults, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
-    runAction, open, setOpen, view, setView, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
+    runAction, open, setOpen, view, setView, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, mode, setMode, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
     [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, watchToolResults, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
-      runAction, open, setOpen, view, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
+      runAction, open, setOpen, view, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, mode, setMode, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
 

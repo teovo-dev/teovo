@@ -244,6 +244,10 @@ function workersAiParts(model: string, estimate: number): TransformStream<unknow
   })
 }
 
+/** The call's reasoning level as one this model takes: nothing for the provider's default. */
+const effortOf = (r: LanguageModelV4CallOptions['reasoning']): 'low' | 'medium' | 'high' | undefined =>
+  !r || r === 'provider-default' ? undefined : r === 'none' || r === 'minimal' || r === 'low' ? 'low' : r === 'medium' ? 'medium' : 'high'
+
 export function workersAi(binding: WorkersAiBinding, model: string, options: WorkersAiOptions = {}): LanguageModelV4 {
   const reasoningModel = /gpt-oss/i.test(model)
 
@@ -259,7 +263,8 @@ export function workersAi(binding: WorkersAiBinding, model: string, options: Wor
       ...(call.temperature !== undefined ? { temperature: call.temperature } : {}),
       ...(tools.length && choice?.type !== 'none' ? { tools } : {}),
       ...(choice?.type === 'required' ? { tool_choice: 'required' } : choice?.type === 'tool' ? { tool_choice: { type: 'function', function: { name: choice.toolName } } } : {}),
-      ...(reasoningModel ? { reasoning_effort: options.reasoning ?? 'low' } : {}),
+      // A mode's `reasoning` (the call's) wins over the option; this model knows only low, medium and high.
+      ...(reasoningModel ? { reasoning_effort: effortOf(call.reasoning) ?? options.reasoning ?? 'low' } : {}),
     }
     return input
   }

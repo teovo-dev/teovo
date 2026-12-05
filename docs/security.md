@@ -33,6 +33,12 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   made-up one. So `//evil.test`, `/\evil.test` and `/<tab>/evil.test` are dropped. The server checks, and the panel
   checks again before `onAction`. `onAction` should hand the path to the app's router only (`paths.test.ts`,
   `hardening.test.tsx`).
+- **The browser names a mode, never a model.** With `modes`, the chat request carries only a mode's name. The server
+  looks it up in the app's own list (an unknown name, or anything that isn't a name, gets the default), checks the
+  mode's `roles` against the person's role on every message, and again when a queued reply is run on another server.
+  Which models a mode uses, its reasoning level and its limits never leave the server: `GET …/policy` lists names,
+  labels and descriptions only, and only the modes this role may pick. A model switched off (`modelsOff`) stays off
+  in every mode, and an answer kept by `cache` is kept per mode (`modes.test.ts`).
 - **A screen left out stays out.** After × on the page chip ("Don't use this screen"), the panel sends neither the
   screen nor its browser tools, and refuses a browser call for it (`hardening.test.tsx`).
 - **Nothing one person typed is kept for the next.** With `userKey` on the provider, drafts, the remembered

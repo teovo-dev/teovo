@@ -281,6 +281,12 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-mic[aria-pressed='true'] { color: var(--tv-error); background: color-mix(in srgb, var(--tv-error) 12%, transparent); }
 .tv-new { width: auto; padding: 0 10px; gap: 6px; font-size: 0.8125em; font-weight: 500; }
 .tv-new svg { width: 16px; height: 16px; }
+/* The menu of ways to answer (the server's modes): a quiet pill, the browser's own picker. */
+.tv-mode {
+  height: 30px; max-width: 46%; margin-left: 2px; padding: 0 8px; border: 0; border-radius: 10px; background: none; color: var(--tv-muted);
+  font: inherit; font-size: 0.8125em; font-weight: 500; text-overflow: ellipsis; cursor: pointer; transition: background 0.15s, color 0.15s;
+}
+.tv-mode:hover, .tv-mode:focus-visible { background: var(--tv-subtle); color: var(--tv-fg); }
 .tv-send {
   margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%;
   border: 0; background: var(--tv-accent); color: var(--tv-accent-text); transition: filter 0.15s, opacity 0.15s;

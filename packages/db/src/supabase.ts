@@ -197,7 +197,7 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       if (!s.changeLevels) await db.from('tv_tenant_settings').update({ change_levels: null }).eq('tenant_id', tenantId)
     },
     async startRun(r) {
-      await ok(db.from('tv_runs').insert({ id: r.id, thread_id: r.threadId, tenant_id: r.tenantId, user_id: r.userId, model: r.model ?? null, prompt_version: r.promptVersion ?? null, ...(r.question ? { question: r.question } : {}), ...(r.status ? { status: r.status } : {}) }))
+      await ok(db.from('tv_runs').insert({ id: r.id, thread_id: r.threadId, tenant_id: r.tenantId, user_id: r.userId, model: r.model ?? null, prompt_version: r.promptVersion ?? null, ...(r.question ? { question: r.question } : {}), ...(r.status ? { status: r.status } : {}), ...(r.mode ? { mode: r.mode } : {}) }))
     },
     async finishRun(id, end) {
       await ok(db.from('tv_runs').update({ status: end.status, ...(end.model ? { model: end.model } : {}), error: end.error ?? null, finished_at: new Date().toISOString() }).eq('id', id))

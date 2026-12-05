@@ -54,6 +54,11 @@ export interface AssistantPanelProps {
    */
   share?: boolean
   /**
+   * A menu beside the message box for the ways of answering the server offers this person (its `modes`, e.g. Quick
+   * and Thorough). Shown only when there are two or more. The pick is remembered in this browser. Default true.
+   */
+  modes?: boolean
+  /**
    * The line above the message box that says which page the assistant sees, e.g. "On Orders · filter: unpaid".
    * Default on, whenever the app reports a page with useAssistantContext. Pass false to hide it, or a function to word it.
    */
@@ -82,7 +87,7 @@ export type CardState = {
 
 /** A ready-made chat panel. Unstyled apart from `tv-` class names; import '@teovo/react/styles.css' for defaults. */
 export function AssistantPanel(props: AssistantPanelProps) {
-  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, reportId, memoryWaiting, joinReply, reconnecting, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey } = useAssistant()
+  const { chat, stop: stopReply, newChat, suggestions, clearSuggestions, page, policy, noticeAccepted, acceptNotice, allowance, words, view, setView, reportId, memoryWaiting, joinReply, reconnecting, leaveOutPage, transcribe: transcribeAudio, threadId, keyFor, userKey, mode, setMode } = useAssistant()
   const [text, setText] = useState('')
   const busy = chat.status === 'submitted' || chat.status === 'streaming'
   // Unsent words are kept per conversation (in this tab), so switching chats or reloading doesn't lose them.
@@ -394,6 +399,12 @@ export function AssistantPanel(props: AssistantPanelProps) {
                 title={voice.working ? 'Writing down what you said…' : voice.listening ? 'Stop listening' : 'Speak'} onClick={() => void voice.toggle()}>
                 {voice.listening ? icons.stop : icons.mic}
               </button>
+            ) : null}
+            {props.modes !== false && (policy.modes?.length ?? 0) > 1 ? (
+              <select className="tv-mode" aria-label="How to answer" value={mode ?? ''} onChange={(e) => setMode(e.target.value)}
+                title={policy.modes!.find((m) => m.name === mode)?.description ?? 'How to answer'}>
+                {policy.modes!.map((m) => <option key={m.name} value={m.name} title={m.description}>{m.label}</option>)}
+              </select>
             ) : null}
             {chat.messages.length > 0 && !busy ? (
               <button type="button" className="tv-icon tv-new" aria-label="New chat" title="Start a new chat" onClick={newChat}>{icons.plus}<span aria-hidden="true">New chat</span></button>
