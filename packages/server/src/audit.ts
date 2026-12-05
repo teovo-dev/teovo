@@ -68,6 +68,7 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
   if (config.signIns !== false && !config.trustProxy && !(config.signIns && config.signIns.key)) {
     add('check', 'sign-in-brake-off', 'The brake on failed sign-ins counts nothing: set trustProxy (or signIns.key) to say which header holds the real address.')
   }
+  if (config.traces?.content === true) add('check', 'traces-with-content', 'traces.content is true: tool inputs and results, refused replies and rating notes leave the app for the trace collector. Make sure it may hold that data and that redact covers personal details.')
   if (!config.redact) add('check', 'no-redact', 'redact is not set: phone numbers, emails and other personal details in tool results reach the model and the run log.')
   const rl = typeof config.replyLimits === 'object' ? config.replyLimits : undefined
   if (rl?.cost !== undefined && !Object.keys(rl.prices ?? {}).length) add('check', 'reply-cost-without-prices', 'replyLimits.cost is set but replyLimits.prices is empty: every model counts as free, so the cost limit never stops a reply.')

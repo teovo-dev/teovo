@@ -1,7 +1,7 @@
 import type { LanguageModelV4, SharedV4ProviderOptions } from '@ai-sdk/provider'
 import { convertToModelMessages, experimental_createSteering as createSteering, hasToolCall, createUIMessageStream, createUIMessageStreamResponse, generateText, isStepCount, readUIMessageStream, streamText, tool, toUIMessageStream, type ModelMessage, type Experimental_Steering as Steering, type ToolSet, type UserModelMessage, type InferUIMessageChunk, type UIMessage } from 'ai'
 import { CHECK_FAILED, firstProblem, refusedNote, type DoneCheck } from './checks.js'
-import { runTrace } from './trace.js'
+import { runTrace, type TraceExport } from './trace.js'
 import { fallbackModel } from './fallback.js'
 import { REPLY_TOOL_RULE, withReplyTool } from './reply-tool.js'
 import { withLeanTools } from './lean-tools.js'
@@ -359,6 +359,14 @@ export interface AssistantConfig<DB = unknown> {
    */
   alerts?: AlertRules
   /**
+   * Send every reply's trace to an OpenTelemetry collector as the reply ends: `traces: { send: postTrace(url, {
+   * headers }) }`. One trace per reply (a span for the reply, one per tool call and done-check), the same one
+   * GET …/runs/:id/trace downloads. Sent after the reply, so a slow collector never holds it up; a failed send goes
+   * to on.error. What was said and read is left out unless `content: true`. Needs a storage that keeps a run log to
+   * read (all three of Teovo's). On Workers pass the ExecutionContext: `teovo.fetch(req, ctx)`. Default: off.
+   */
+  traces?: TraceExport
+  /**
    * Let a tenant bring its own model key (an admin pastes it in settings: PUT …/settings/model-key). Its replies,
    * readers and voice then run on that key's models, billed to the tenant, and the app's `spend` hold is skipped.
    * Keys are encrypted with `secret`; the browser only ever sees the last 4 characters. Default: off.
@@ -534,6 +542,8 @@ interface ReplyCtx<DB> {
   owns?: () => Promise<boolean>
   /** True once this server has let the run go (shut down, or its lease ran out): an abort then is not a failure. */
   handedOver?: () => boolean
+  /** Takes work to finish after the reply without holding its stream (sending the trace). Long runs do it themselves. */
+  after?: (work: Promise<void>) => void
 }
 
 /** Something that keeps a Worker alive after its response (Cloudflare's ExecutionContext). */
@@ -1031,6 +1041,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
   /** The app's name where there is no person (alerts, traces). */
   const appName = typeof config.name === 'string' && config.name.trim() ? config.name.trim() : 'Teovo'
+  /** The traces' service.name. */
+  const serviceName = typeof config.name === 'string' && config.name.trim() ? config.name.trim() : 'teovo'
   /** Other sites a reply may link to, for this person: hosts or '*.host' only. */
   const hostsFor = async (identity: Identity): Promise<readonly string[] | '*' | undefined> => {
     const h = config.links?.hosts
@@ -1082,6 +1094,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const opened = await openAny(secretsOf(config.tenantKeys!), tenantId, sealed)
     if (opened?.resealed) await config.storage.setTenantKey!(tenantId, opened.resealed).catch((e) => config.on?.error?.(e, { identity: { tenantId, userId: '', role: '' }, threadId: '' }))
     return opened?.key ?? null
+  }
+  if (config.traces && typeof config.traces.send !== 'function') throw new Error('createAssistant: traces needs send, e.g. postTrace(url)')
+  if (config.traces && !config.storage.getRun) throw new Error('createAssistant: traces needs a storage that keeps a run log to read (memoryStorage, postgresStorage or supabaseStorage)')
+  /** The run as a trace, to the app's collector (traces). Never throws: a failed send is the app's to hear about, not the reply's. */
+  async function sendTrace(identity: Identity, threadId: string, runId: string): Promise<void> {
+    const t = config.traces
+    if (!t) return
+    try {
+      const run = await config.storage.getRun!(identity.tenantId, runId)
+      if (!run) return
+      await t.send(runTrace(run, { service: t.service?.trim() || serviceName, content: t.content === true }), { runId, threadId: run.threadId, tenantId: run.tenantId, userId: run.userId, status: run.status })
+    } catch (e) { config.on?.error?.(e, { identity, threadId }) }
   }
   const watch = config.alerts ? alertWatch(config.alerts, appName, Date.now, (e) => config.on?.error?.(e, { identity: { tenantId: '', userId: '', role: '' }, threadId: '' })) : undefined
 
@@ -1138,7 +1162,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const { storage } = config
     const runId = rc.runId
     const headers = { 'x-teovo-thread': rc.thread.id }
-    if (!queue) return createUIMessageStreamResponse({ stream: await reply({ ...rc, signal: req.signal, end: (e) => storage.finishRun(runId, e) }), headers })
+    if (!queue) return createUIMessageStreamResponse({ stream: await reply({ ...rc, signal: req.signal, end: (e) => storage.finishRun(runId, e), after: (work) => keepAlive(work, ctx) }), headers })
     // A long run: queued in the run log, then run here (unless a worker takes them), and sent from the log, so it goes
     // on when this request ends and any server can send it, stop it or pick it up again.
     const running = await launch(rc)
@@ -2425,6 +2449,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           }
           await Promise.resolve().then(() => config.on!.reply!(event, identity)).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
         }
+        // The trace, to the app's collector: after the reply, not holding its stream. A long run sends its own once
+        // the run is finished in the log (drive).
+        if (config.traces && rc.after) rc.after(sendTrace(identity, thread.id, runId))
       },
     })
   }
@@ -2627,6 +2654,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       }
       if (locals.get(claim.id) === local) locals.delete(claim.id)   // not the entry of a try that took over here
       for (const s of local.subs) s(null)
+      // After everyone reading the reply has its end, so the collector holds nobody up.
+      if (config.traces && !local.lost) await sendTrace(identity, claim.threadId, claim.id)
     }
   }
 
@@ -3337,7 +3366,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!run) return json(404, { error: 'That run was not found.' })
     await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: trace ? 'run.exported' : 'runs.viewed', target: { type: 'run', id: run.id }, runId: run.id, summary: `${trace ? 'Downloaded the trace of' : 'Opened'} a reply by ${run.userId}` }, req)
     if (trace) {
-      return new Response(JSON.stringify(runTrace(run, { service: typeof config.name === 'string' && config.name.trim() ? config.name.trim() : 'teovo' }), null, 2), { headers: {
+      return new Response(JSON.stringify(runTrace(run, { service: serviceName }), null, 2), { headers: {
         'content-type': 'application/json', 'content-disposition': `attachment; filename="teovo-run-${run.id}.json"`,
       } })
     }
@@ -3727,7 +3756,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
      */
     async trace(tenantId: string, runId: string) {
       const run = await config.storage.getRun?.(tenantId, runId)
-      return run ? runTrace(run, { service: typeof config.name === 'string' && config.name.trim() ? config.name.trim() : 'teovo' }) : null
+      return run ? runTrace(run, { service: serviceName }) : null
     },
     /**
      * Run a reader from the server, with no signed-in user, e.g. a webhook (a bank SMS → a payment). Counted against
@@ -3861,8 +3890,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       let status: StartResult['status']
       if (!queue) {
         let ended: StartResult['status'] = 'failed'
-        const stream = await reply({ ...rc, signal: o.signal ?? new AbortController().signal, end: async (e) => { ended = e.status; await storage.finishRun(rc.runId, e) } })
+        const after: Promise<void>[] = []
+        const stream = await reply({ ...rc, signal: o.signal ?? new AbortController().signal, end: async (e) => { ended = e.status; await storage.finishRun(rc.runId, e) }, after: (work) => { after.push(work) } })
         await stream.pipeTo(new WritableStream())
+        await Promise.all(after)   // nobody is waiting at a screen, and a Worker may stop once this returns
         status = ended
       } else {
         const running = await launch(rc)
