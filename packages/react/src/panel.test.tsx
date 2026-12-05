@@ -778,6 +778,43 @@ describe('AssistantPanel', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('read aloud that never starts tries the default voice, then says so and frees the button', async () => {
+    const tried: { lang: string; voice?: string }[] = []
+    let starts = false
+    class Utterance { lang = ''; voice?: { lang: string; name: string }; onstart?: () => void; onend?: () => void; onerror?: (e: { error: string }) => void; constructor(public text: string) {} }
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    // A browser whose speech is stuck: speak() takes the utterance and no event ever comes.
+    vi.stubGlobal('speechSynthesis', {
+      getVoices: () => [{ lang: 'en-IN', name: 'India' }],
+      speak: (u: Utterance) => { tried.push({ lang: u.lang, voice: u.voice?.name }); if (starts) u.onstart?.() },
+      cancel: () => {},
+    })
+    try {
+      const s = server([say('Riya owes ₹880.')], true, {}, { formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' } })
+      mount({ fetch: s.fetch })
+      await ask('who owes?')
+      const button = await screen.findByRole('button', { name: 'Read aloud' })
+      vi.useFakeTimers()
+      fireEvent.click(button)
+      expect(screen.getByRole('button', { name: 'Stop reading' })).toBeTruthy()
+      act(() => { vi.advanceTimersByTime(4100) })
+      // Once more, in the browser's default voice.
+      expect(tried).toEqual([{ lang: 'en-IN', voice: 'India' }, { lang: '', voice: undefined }])
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => { vi.advanceTimersByTime(4100) })
+      expect(screen.getByRole('alert').textContent).toContain('didn’t start reading')
+      expect(screen.getByRole('button', { name: 'Read aloud' })).toBeTruthy()
+      // A browser that does start is left alone: no second try, no message.
+      starts = true
+      tried.length = 0
+      fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }))
+      act(() => { vi.advanceTimersByTime(10_000) })
+      expect(tried).toHaveLength(1)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Stop reading' })).toBeTruthy()
+    } finally { vi.useRealTimers(); vi.unstubAllGlobals() }
+  })
+
   it('a thumbs down asks what was wrong, and the reason is saved with the rating', async () => {
     const s = server([say('Riya owes ₹500.'), say('Kabir owes ₹1,400.')])
     mount({ fetch: s.fetch })

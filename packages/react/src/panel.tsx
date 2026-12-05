@@ -663,20 +663,48 @@ function ReplyActions({ message, last, text, readAloud, share }: { message: Teov
   }
   const [speaking, setSpeaking] = useState(false)
   const canSpeak = readAloud && Boolean(text) && typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined'
-  useEffect(() => () => { if (speakingNow === message.id) { window.speechSynthesis?.cancel(); speakingNow = undefined } }, [message.id])
+  useEffect(() => () => { if (speakingNow === message.id) { clearTimeout(speakWatch); window.speechSynthesis?.cancel(); speakingNow = undefined } }, [message.id])
   function speak() {
     const synth = window.speechSynthesis
-    if (speaking) { synth.cancel(); setSpeaking(false); return }
+    clearTimeout(speakWatch)
+    if (speaking) { synth.cancel(); speakingNow = undefined; setSpeaking(false); return }
+    setError(undefined)
     synth.cancel()   // one reply at a time
-    const u = new SpeechSynthesisUtterance(spoken(text))
     const lang = message.metadata?.formats?.locale ?? navigator.language
-    u.lang = lang
-    const voice = synth.getVoices().find((v) => v.lang === lang) ?? synth.getVoices().find((v) => v.lang.split('-')[0] === lang.split('-')[0])
-    if (voice) u.voice = voice
-    u.onend = u.onerror = () => { if (speakingNow === message.id) speakingNow = undefined; setSpeaking(false) }
+    const stopped = () => { clearTimeout(speakWatch); if (speakingNow === message.id) speakingNow = undefined; setSpeaking(false) }
+    // `own`: in the tenant's language with a voice for it. If the browser never starts that (a voice that is listed
+    // but not on the device), once more in the browser's default voice; if that never starts either, say so. A
+    // browser whose speech is stuck reports nothing: without this the button stayed on Stop reading for good.
+    const say = (own: boolean) => {
+      const u = new SpeechSynthesisUtterance(spoken(text))
+      if (own) {
+        u.lang = lang
+        const voice = synth.getVoices().find((v) => v.lang === lang) ?? synth.getVoices().find((v) => v.lang.split('-')[0] === lang.split('-')[0])
+        if (voice) u.voice = voice
+      }
+      let started = false
+      const mine = () => speakingNow === message.id && speakingUtterance === u
+      u.onstart = () => { started = true; clearTimeout(speakWatch) }
+      u.onend = () => { if (mine()) stopped() }
+      u.onerror = (e) => {
+        if (!mine()) return
+        stopped()
+        // Stopped on purpose (ours, or another reply read instead) is not a failure.
+        const why = (e as { error?: string } | undefined)?.error
+        if (why && why !== 'canceled' && why !== 'interrupted') setError(CANT_SPEAK)
+      }
+      speakingUtterance = u   // held here: Chrome drops an utterance nothing refers to, and then never ends it
+      synth.speak(u)
+      speakWatch = setTimeout(() => {
+        if (started || !mine()) return
+        synth.cancel()
+        if (own) say(false)
+        else { stopped(); setError(CANT_SPEAK) }
+      }, SPEAK_START_MS)
+    }
     speakingNow = message.id
     setSpeaking(true)
-    synth.speak(u)
+    say(true)
   }
   const [copied, setCopied] = useState(false)
   const [rating, setRating] = useState<'up' | 'down' | null>(null)
@@ -812,6 +840,12 @@ function Versions({ message, onError }: { message: TeovoMessage; onError: (e: st
 
 /** The reply now being read aloud (one at a time across the panel). */
 let speakingNow: string | undefined
+/** Its utterance, and the timer that waits for the browser to start it. */
+let speakingUtterance: unknown
+let speakWatch: ReturnType<typeof setTimeout> | undefined
+/** How long the browser gets to start reading before it counts as not reading. */
+const SPEAK_START_MS = 4000
+const CANT_SPEAK = 'This browser didn’t start reading. Check that its sound is on; if it stays quiet, close the browser fully and open it again.'
 
 /** A reply as it should sound: no markdown marks, tables read row by row, links by their words. */
 export function spoken(markdown: string): string {

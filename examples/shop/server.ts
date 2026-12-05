@@ -159,7 +159,8 @@ const teovo = createAssistant({
   // lets an explicit budget win over a reasoning level, so `reasoning: 'high'` changed nothing here.
   modes: {
     quick: { label: 'Quick' },
-    thorough: { label: 'Thorough', description: 'Slower, for hard questions', models: [flash, google('gemini-2.5-flash-lite')], providerOptions: { google: { thinkingConfig: { thinkingBudget: 8192 } } } },
+    // Owners only: staff don't see it in the menu, and get Quick if they ask for it by name.
+    thorough: { label: 'Thorough', description: 'Slower, for hard questions', roles: ['owner'], models: [flash, google('gemini-2.5-flash-lite')], providerOptions: { google: { thinkingConfig: { thinkingBudget: 8192 } } } },
   },
   // An answer the shop gives itself, with no model call: what the assistant can do (asked often, never changes), and a
   // plain sentence when no model can answer. Everything else goes to the model (return nothing).

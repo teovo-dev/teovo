@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Read aloud says when the browser stays silent.** A browser whose speech is stuck takes the text and never starts
+  or reports anything, so the button sat on Stop reading for good. Now, if reading has not started after 4 seconds,
+  the panel tries once more in the browser's default voice, and after another 4 frees the button and says the
+  browser didn't start reading. Browser only: no server change, no migration.
 - **Modes: a menu of ways to answer.** `modes` lets the person pick how the assistant answers from a menu beside the
   message box, e.g. Quick and Thorough. Each mode names its `models`, how hard they think (`reasoning`: none to max,
   or `providerOptions` for one provider), who may pick it (`roles`) and its own `replyLimits`. The browser sends only
