@@ -13,6 +13,7 @@ const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cache
 const streamOf = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
 const say = (text: string) => streamOf([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: text }, { type: 'text-end', id: 't' }, { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage }])
 let calls = 0
+let last: { model: MockLanguageModelV4; storage: ReturnType<typeof memoryStorage> }
 /** One step in which the model calls these tools (each call with an id of its own, as a real model gives). */
 const call = (...tools: [name: string, input: unknown][]) => streamOf([
   ...tools.map(([toolName, input]) => ({ type: 'tool-call', toolCallId: `call-${++calls}`, toolName, input: JSON.stringify(input) })),
@@ -28,10 +29,13 @@ const tools = [
 ]
 
 function server(steps: ReturnType<typeof say>[], extra: Partial<AssistantConfig> = {}) {
+  const model = new MockLanguageModelV4({ doStream: steps as never })
+  const storage = memoryStorage()
   const teovo = createAssistant({
     identify: () => ({ tenantId: 'school-1', userId: 'u1', role: 'student' }), asUser: () => null,
-    tools, instructions: 'Help.', storage: memoryStorage(), models: [new MockLanguageModelV4({ doStream: steps as never })], ...extra,
+    tools, instructions: 'Help.', storage, models: [model], ...extra,
   })
+  last = { model, storage }
   return (async (input: RequestInfo | URL, init?: RequestInit) => teovo.fetch(new Request(new URL(String(input), 'https://app.test'), init))) as typeof globalThis.fetch
 }
 
@@ -116,5 +120,65 @@ describe('tool results reach the app while the reply is written', () => {
     await waitFor(() => expect(got).toHaveLength(1))
     expect((got[0]!.output as { name: string }).name).toBe('Aiko')
     expect(JSON.stringify(got[0]!.output)).not.toContain('9876543210')
+  })
+})
+
+describe('ctx.show: data for the screen that the model never reads', () => {
+  const outline = Array.from({ length: 40 }, (_, i) => [35 + i / 100, 135 + i / 100])
+  const place = defineTool({ name: 'draw_place', kind: 'read', description: 'Draw a place on the map', input: z.object({ place: z.string() }),
+    run: ({ place }, ctx) => { ctx.show!({ outline, guide: { name: 'Aiko', phone: '9876543210' } }); return { drawn: place } } })
+
+  it('reaches the screen with the call\'s result; the model gets only what the tool returned', async () => {
+    const fetch = server([call(['draw_place', { place: 'Kyoto' }]), say('Kyoto is drawn.')], { tools: [place], redact: { fields: ['phone'] } })
+    const got: ToolResult[] = []
+    function MapScreen() { useToolResult<{ drawn: string }, unknown, { outline: number[][] }>('draw_place', (r) => got.push(r)); return null }
+    render(<AssistantProvider endpoint="/api/assistant" fetch={fetch}><MapScreen /><AssistantPanel /></AssistantProvider>)
+    await ask('draw Kyoto')
+    await screen.findByText('Kyoto is drawn.')
+    await waitFor(() => expect(got).toHaveLength(1))
+    expect(got[0]!.output).toEqual({ drawn: 'Kyoto' })
+    // As the tool sent it: the person's own browser, so `redact` (which is for the model and the log) leaves it alone.
+    expect(got[0]!.shown).toEqual({ outline, guide: { name: 'Aiko', phone: '9876543210' } })
+    const toModel = JSON.stringify(last.model.doStreamCalls[1]!.prompt)
+    expect(toModel).toContain('drawn')
+    expect(toModel).not.toContain('135.39')
+    expect(toModel).not.toContain('9876543210')
+  })
+
+  it('is kept nowhere: not with the conversation, not in the run log, and not handed over when it is opened again', async () => {
+    const fetch = server([call(['draw_place', { place: 'Kyoto' }]), say('Kyoto is drawn.')], { tools: [place] })
+    let id: string | undefined
+    const first = vi.fn()
+    const view = render(<AssistantProvider endpoint="/api/assistant" fetch={fetch} onToolResult={first} onThread={(t) => { id = t }}><AssistantPanel /></AssistantProvider>)
+    await ask('draw Kyoto')
+    await screen.findByText('Kyoto is drawn.')
+    await waitFor(() => expect(first).toHaveBeenCalledTimes(1))
+    view.unmount()
+    const runs = await last.storage.listRuns!('school-1', { limit: 10 })
+    const kept = JSON.stringify([await last.storage.listMessages(id!), runs, await last.storage.getRun!('school-1', runs[0]!.id)])
+    expect(kept).toContain('draw_place')
+    expect(kept).toContain('Kyoto is drawn.')
+    expect(kept).not.toContain('135.39')
+    expect(kept).not.toContain('9876543210')
+    const again = vi.fn()
+    render(<AssistantProvider endpoint="/api/assistant" fetch={fetch} threadId={id} onToolResult={again}><AssistantPanel /></AssistantProvider>)
+    await screen.findByText('Kyoto is drawn.')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(again).not.toHaveBeenCalled()
+  })
+
+  it('a tool that fails after showing hands over nothing; too much to show is refused with a sentence', async () => {
+    const fails = defineTool({ name: 'half', kind: 'read', description: 'Fails late', input: z.object({}), run: (_i, ctx) => { ctx.show!({ at: [1, 2] }); throw new ToolError('The map is closed.') } })
+    const huge = defineTool({ name: 'huge', kind: 'read', description: 'Too much', input: z.object({}), run: (_i, ctx) => { ctx.show!({ text: 'x'.repeat(200_001) }); return 'ok' } })
+    const fetch = server([call(['half', {}], ['huge', {}]), say('I could not draw it.')], { tools: [fails, huge] })
+    const got = vi.fn()
+    render(<AssistantProvider endpoint="/api/assistant" fetch={fetch} onToolResult={got}><AssistantPanel /></AssistantProvider>)
+    await ask('draw it')
+    await screen.findByText('I could not draw it.')
+    await new Promise((r) => setTimeout(r, 20))
+    expect(got).not.toHaveBeenCalled()
+    const toModel = JSON.stringify(last.model.doStreamCalls[1]!.prompt)
+    expect(toModel).toContain('The map is closed.')
+    expect(toModel).toContain('too much to show at once')
   })
 })

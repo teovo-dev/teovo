@@ -43,8 +43,8 @@ export interface AssistantProviderProps {
    * screen (a map, a preview) as the assistant works, not only when the reply ends. Called once per tool call, for
    * every tool; conversations opened from History, or loaded again after a reload, call nothing. The output is what
    * the model saw: fields the server hides (`redact`) are hidden here too, and text from customers or the web is
-   * still theirs, so show it as text and never use it as a link or a path. For one tool on one screen, see
-   * useToolResult. Default: none.
+   * still theirs, so show it as text and never use it as a link or a path. `shown` is what the tool sent for the
+   * screen alone (the server's ctx.show). For one tool on one screen, see useToolResult. Default: none.
    */
   onToolResult?: (result: ToolResult) => void
   /** Replace fetch, e.g. in tests or to call the handler in-process. */
@@ -264,6 +264,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const reread = useRef<() => void>(() => {})
   // When the reply last showed signs of life: a change to it, or the server saying it is still being written.
   const lastActivity = useRef(Date.now())
+  const shownData = useRef(new Map<string, unknown>())
   const handResults = useRef((_messages: readonly TeovoMessage[]) => {})
   const chat = useChat<TeovoMessage>({
     transport,
@@ -271,6 +272,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
       if (part.type === 'data-suggestions') { chipsFor.current++; setSuggestions(part.data as Suggestions) }
       if ((part as { type: string }).type === 'data-resumed') readAgain.current = true
       if ((part as { type: string }).type === 'data-alive') lastActivity.current = Date.now()   // a long tool, a queue wait
+      // What a tool sent for the screen alone (ctx.show): kept until that call's result is handed to the app.
+      if ((part as { type: string }).type === 'data-shown') { const d = (part as unknown as { data: { callId: string; data: unknown } }).data; shownData.current.set(d.callId, d.data) }
       if ((part as { type: string }).type === 'data-browser-call') void answerBrowser.current((part as unknown as { data: { runId: string; callId: string; name: string; input: unknown } }).data)
     },
     onFinish: ({ message, isAbort, isError }) => {
@@ -351,6 +354,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
     for (const r of toolResults(messages)) {
       if (seenResults.current.has(r.id)) continue
       seenResults.current.add(r.id)
+      if (shownData.current.has(r.id)) { r.shown = shownData.current.get(r.id); shownData.current.delete(r.id) }
       // One screen's handler that throws must not stop the others, or the reply.
       const tell = (run: (result: ToolResult) => void) => { try { run(r) } catch (e) { console.error(e) } }
       if (latest.current.onToolResult) tell(latest.current.onToolResult)
@@ -771,11 +775,11 @@ function toolResults(messages: readonly TeovoMessage[]): ToolResult[] {
  * results that arrive during a reply in this browser, each once, and only while this screen is mounted (see
  * onToolResult on the provider, which gets every tool's). It shows things; a change to data still goes through a card.
  */
-export function useToolResult<Output = unknown, Input = unknown>(name: string, run: (result: ToolResult<Output, Input>) => void): void {
+export function useToolResult<Output = unknown, Input = unknown, Shown = unknown>(name: string, run: (result: ToolResult<Output, Input, Shown>) => void): void {
   const { watchToolResults } = useAssistant()
   const latestRun = useRef(run)
   latestRun.current = run
-  useEffect(() => watchToolResults(name, (r) => latestRun.current(r as ToolResult<Output, Input>)), [name, watchToolResults])
+  useEffect(() => watchToolResults(name, (r) => latestRun.current(r as ToolResult<Output, Input, Shown>)), [name, watchToolResults])
 }
 
 export function useAssistantContext(page: Page, opts: { fallback?: boolean } = {}): void {

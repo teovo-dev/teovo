@@ -713,6 +713,8 @@ function savedAsStream(m: UIMessage): Chunk[] {
 const JOINED_NOTE = '(I added this while you were still answering. Answer it together with what I asked before, in one reply: both, not only this.)\n'
 const ENDED = new Set(['done', 'failed', 'stopped'])
 
+/** The most one ctx.show may send to the browser, in characters of JSON. */
+const SHOW_MAX = 200_000
 const FAILED = 'The assistant could not finish this reply. Try again.'
 
 /**
@@ -1434,7 +1436,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     let held = rc.held
     const used: Totals = { messages: 1 }
     // What this reply did, for on.reply when it has ended (filled in as it goes).
-    const happened = { started: Date.now(), tools: [] as ReplyEvent['tools'], cards: [] as ReplyEvent['cards'], reports: [] as ReplyEvent['reports'], joined: [] as string[], status: 'done' as ReplyEvent['status'], error: undefined as string | undefined, source: undefined as ReplyEvent['source'], followUps: [] as string[], missed: false }
+    const happened = { started: Date.now(), tools: [] as ReplyEvent['tools'], cards: [] as ReplyEvent['cards'], reports: [] as ReplyEvent['reports'], joined: [] as string[], status: 'done' as ReplyEvent['status'], error: undefined as string | undefined, source: undefined as ReplyEvent['source'], followUps: [] as string[], missed: false, shown: false }
     let outOf: string | undefined
     const reserve = async (amount: number, reason?: string, auto = false): Promise<boolean> => {
       if (!spend) return true
@@ -1644,8 +1646,17 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               const max = config.logLimit ?? 8000
               const logged = clip(redact(input), max)   // what the model asked for, hidden like what it read
               let failed: string | undefined
+              // ctx.show: straight to this person's browser as a part that is never saved, logged or sent to the model.
+              const show = (data: unknown) => {
+                let text: string | undefined
+                try { text = JSON.stringify(data) } catch { /* a loop, a BigInt */ }
+                if (text === undefined) throw new Error(`${t.name}: ctx.show takes plain data (what JSON can hold)`)
+                if (text.length > SHOW_MAX) throw new ToolError('That is too much to show at once. Ask for a smaller part.')
+                happened.shown = true
+                writer.write({ type: 'data-shown', id: toolCallId, data: { callId: toolCallId, name: t.name, data: JSON.parse(text) }, transient: true } as never)
+              }
               try {
-                const raw = t.browser ? await askBrowser(t, input, toolCallId, writer) : await t.run(input, ctx)
+                const raw = t.browser ? await askBrowser(t, input, toolCallId, writer) : await t.run(input, { ...ctx, show })
                 // What a read tool found is what the model sees, so it is what gets hidden. Cards keep their payload.
                 const out = t.kind === 'read' ? redact(fenceFields(raw, t.untrusted, ctx.untrusted)) : raw
                 if (t.kind === 'read' && t.links) {
@@ -2315,10 +2326,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           const versions = rc.prior ? withEarlier(own, rc.prior) : own
           await storage.saveMessages(thread.id, [signal.aborted ? { ...versions, metadata: { ...(versions.metadata as object | undefined), stopped: true } } : versions])
           // A plain answer to a first question is kept for the next time it is asked (cache). Never one shaped by
-          // something only this person or this moment has: a card or report, outside text, a browser tool, a message
-          // that joined, a limit, a failed tool, something it couldn't do, or (when shared) the person's memories.
+          // something only this person or this moment has: a card or report, outside text, a browser tool, something
+          // a tool put on the app's screen (ctx.show), a message that joined, a limit, a failed tool, something it couldn't do, or (when shared) the person's memories.
           if (rc.cacheKey && cacheOpts && happened.status === 'done' && !signal.aborted && !happened.source && !seen.size && !reached
-            && !happened.cards.length && !happened.reports.length && !happened.joined.length && !happened.missed
+            && !happened.cards.length && !happened.reports.length && !happened.joined.length && !happened.missed && !happened.shown
             && !happened.tools.some((t) => !t.ok || config.tools.some((x) => x.browser && x.name === t.name))
             && (cacheOpts.share === 'person' || !remembered?.ids.length)) {
             const parts = cacheable(own, [FAILED, NO_ANSWER, CHECK_FAILED, INTERRUPTED])

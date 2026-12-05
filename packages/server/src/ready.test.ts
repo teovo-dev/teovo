@@ -266,6 +266,14 @@ describe('cache: the answer to a first question is kept and given again', () => 
     expect(screen.state.calls).toBe(2)
   })
 
+  it('never keeps a reply whose tool put something on the app\'s screen (ctx.show)', async () => {
+    const map = app({ cache: {}, tools: [defineTool({ name: 'show_place', kind: 'read', description: 'p', input: z.object({}), run: (_i, ctx) => { ctx.show!({ at: [35, 135] }); return { shown: 'Kyoto' } } })] },
+      (n) => (n % 2 ? callTool('show_place', {}) : say('Kyoto is on the map.')))
+    await chat(map.teovo, 'show kyoto')
+    await chat(map.teovo, 'show kyoto')
+    expect(map.state.calls).toBe(4)   // the kept words alone would leave the map where it was
+  })
+
   it('key adds what else the answer depends on, and null leaves a message out', async () => {
     let lang = 'en'
     const a = app({ cache: { key: ({ text }) => (/private/.test(text) ? null : lang) } })

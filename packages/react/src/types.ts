@@ -56,9 +56,9 @@ export interface Action { label: string; action: string; args?: Record<string, u
 
 /**
  * A tool call that finished during a reply (onToolResult, useToolResult). `output` is what the tool returned, as the
- * model saw it: hidden fields are hidden, and outside text is marked as such.
+ * model saw it: hidden fields are hidden, and outside text is marked as such. `shown` is what it sent for the screen only.
  */
-export interface ToolResult<Output = unknown, Input = unknown> {
+export interface ToolResult<Output = unknown, Input = unknown, Shown = unknown> {
   /** The tool call's id: the same call is never handed over twice. */
   id: string
   /** The tool's name (defineTool's `name`). */
@@ -66,6 +66,11 @@ export interface ToolResult<Output = unknown, Input = unknown> {
   /** What the model asked the tool for. */
   input: Input
   output: Output
+  /**
+   * What the tool sent for the screen alone (the server's `ctx.show`): the model never read it and `redact` did not
+   * touch it. Undefined when the tool showed nothing.
+   */
+  shown?: Shown
   /** The reply it belongs to. */
   messageId: string
 }
