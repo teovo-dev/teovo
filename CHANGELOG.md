@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Tool results for the app's screen.** `onToolResult` on `AssistantProvider`, and `useToolResult(name, handler)`
+  in a screen, hand the app each tool's result as the reply is written: a map moves or a preview opens while the
+  assistant is still working. Each tool call is handed over once, before `onReply`, and only for a reply written in
+  this browser: a conversation opened from History or after a reload replays nothing. The output is what the model
+  saw, so fields hidden by `redact` stay hidden. Browser only: no server change, no migration.
 - **Answers without a model.** `answer` lets the app answer a message itself: a command it knows, a fact straight
   from its data. It is asked before every reply to a person's message (return nothing to let the model answer), again
   when the limit is reached, and when no model can answer (every model off or failed before writing anything; `models`
