@@ -146,6 +146,12 @@ const teovo = createAssistant({
   route: ({ text, history }) => (text.length <= 60 && history < 6 && !/[?]\s*\S/.test(text) && /^who\b/i.test(text.trim())
     ? [google('gemini-2.5-flash-lite'), flash]
     : undefined),
+  // Two ways to answer, picked from a menu beside the message box. Quick is the default and changes nothing (the
+  // routing above still picks its models). Thorough stays on Flash and thinks harder, for "why did sales drop?".
+  modes: {
+    quick: { label: 'Quick' },
+    thorough: { label: 'Thorough', description: 'Slower, for hard questions', models: [flash, google('gemini-2.5-flash-lite')], reasoning: 'high' },
+  },
   // The assistant's name: the model is told it, and the panel shows it ("Ask Teovo").
   name: 'Teovo',
   instructions: 'You help the owner and staff of Little Oven, a small bakery, run the shop: orders, payments, customers, ' +

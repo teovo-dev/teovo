@@ -228,6 +228,8 @@ export interface RunJob {
   identity: Identity; messageId: string; page?: Page; models: string[]
   /** What was set aside for it before it was queued (spend), so it is settled with that, never held again. */
   held?: number
+  /** The mode it was asked in (createAssistant `modes`); checked again against the person's role when it runs. */
+  mode?: string
   /** It runs on the tenant's own key: nothing was held. */
   ownKey?: boolean
   /** When it was queued (ISO). A run that waits longer than runs.maxWaitMs is not started. */
@@ -292,6 +294,8 @@ export type Totals = Partial<Record<Unit, number>>
 export interface Budget { userId: string; unit: Unit; period: Period; limit: number }
 export interface RunRecord {
   id: string; threadId: string; tenantId: string; userId: string; model?: string; promptVersion?: string
+  /** The mode it answers in (createAssistant `modes`), if the app has any. */
+  mode?: string
   /** The message it answers, cut to 300 characters. */
   question?: string
   /** A long run starts queued; queue.enqueue gives it its job, and only then can a server take it. */
@@ -312,6 +316,8 @@ export interface RunFilter { limit: number; before?: string; userId?: string; st
 /** A run as the run viewer lists it. */
 export interface RunSummary {
   id: string; threadId: string; tenantId: string; userId: string; model?: string; promptVersion?: string
+  /** The mode it answered in (createAssistant `modes`), if the app has any. */
+  mode?: string
   status: RunStatus; startedAt: string; finishedAt?: string; error?: string
   rating?: 1 | -1 | null; ratingNote?: string
   /** The message it answers (cut to 300 characters); older runs have none. */
@@ -361,7 +367,7 @@ export function memoryStorage() {
   }
   const summary = (r: MemoryRun): RunSummary => ({
     id: r.id, threadId: r.threadId, tenantId: r.tenantId, userId: r.userId, status: r.status, startedAt: r.startedAt.toISOString(),
-    ...(r.model ? { model: r.model } : {}), ...(r.promptVersion ? { promptVersion: r.promptVersion } : {}), ...(r.question ? { question: r.question } : {}),
+    ...(r.model ? { model: r.model } : {}), ...(r.promptVersion ? { promptVersion: r.promptVersion } : {}), ...(r.mode ? { mode: r.mode } : {}), ...(r.question ? { question: r.question } : {}),
     ...(r.finishedAt ? { finishedAt: r.finishedAt.toISOString() } : {}), ...(r.error ? { error: r.error } : {}),
     ...(r.rating !== undefined ? { rating: r.rating } : {}), ...(r.ratingNote ? { ratingNote: r.ratingNote } : {}),
     title: threads.get(r.threadId)?.title ?? null,

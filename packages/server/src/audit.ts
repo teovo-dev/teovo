@@ -71,6 +71,16 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
   if (!config.redact) add('check', 'no-redact', 'redact is not set: phone numbers, emails and other personal details in tool results reach the model and the run log.')
   const rl = typeof config.replyLimits === 'object' ? config.replyLimits : undefined
   if (rl?.cost !== undefined && !Object.keys(rl.prices ?? {}).length) add('check', 'reply-cost-without-prices', 'replyLimits.cost is set but replyLimits.prices is empty: every model counts as free, so the cost limit never stops a reply.')
+  // A mode anyone may pick that costs far more per token than the default one (by the app's own price list).
+  const modeNames = Object.keys(config.modes ?? {})
+  const priceOf = (name: string) => { const m = config.modes![name]!.models?.[0] ?? config.models[0]; return m ? rl?.prices?.[m.modelId]?.output : undefined }
+  const usual = modeNames.length ? priceOf(config.defaultMode ?? modeNames[0]!) : undefined
+  for (const name of modeNames) {
+    const price = priceOf(name)
+    if (!config.modes![name]!.roles && usual && price && price >= usual * 4) {
+      add('check', 'costly-mode-for-everyone', `Mode "${name}" runs on a model priced ${Math.round(price / usual)} times the default mode's, and anyone may pick it. Give it roles, or a replyLimits.cost of its own, unless every person may spend that.`, name)
+    }
+  }
   if (!config.limits) add('check', 'no-limits', 'limits are not set: one person or tenant can send as many messages as they like.')
   if (proposes.length && !(config.checks ?? []).some((c) => c === noClaimedChanges || c.name === noClaimedChanges.name)) {
     add('check', 'no-claimed-changes-check', 'There are propose tools but no noClaimedChanges check: a reply can say a change is done while its card still waits.')

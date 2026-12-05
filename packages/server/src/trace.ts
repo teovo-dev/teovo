@@ -34,7 +34,7 @@ export function runTrace(run: RunDetail, opts: { service?: string } = {}): OtlpT
       'gen_ai.usage.input_tokens': run.usage.input_tokens, 'gen_ai.usage.output_tokens': run.usage.output_tokens,
       'gen_ai.conversation.id': run.threadId,
       'teovo.run.status': run.status, 'teovo.tenant.id': run.tenantId, 'teovo.user.id': run.userId,
-      'teovo.prompt.version': run.promptVersion, 'teovo.rating': run.rating ?? undefined, 'teovo.rating.note': run.ratingNote,
+      'teovo.prompt.version': run.promptVersion, 'teovo.mode': run.mode, 'teovo.rating': run.rating ?? undefined, 'teovo.rating.note': run.ratingNote,
       'teovo.usage.messages': run.usage.messages, 'teovo.usage.neurons': run.usage.neurons,
     }),
     status: status(failed),
