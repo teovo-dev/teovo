@@ -463,7 +463,8 @@ export interface ModeSpec {
   models?: readonly LanguageModelV4[]
   /**
    * How hard the model thinks before it answers, for models that reason: 'none' turns thinking off where the provider
-   * allows. Default: the provider's own.
+   * allows. A provider option that sets thinking itself wins over it, in this mode's `providerOptions` or in the
+   * model's own default settings (Google: `thinkingConfig.thinkingBudget` or `thinkingLevel`). Default: the provider's own.
    */
   reasoning?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   /**

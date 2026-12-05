@@ -43,6 +43,13 @@ const localShop = createShop()
 type Db = { role: string; shop: Shop }
 const dbFor = (identity: Identity): Db => ({ role: identity.role, shop: demo ? demo.shopOf(identity.tenantId) : localShop })
 const sh = (ctx: { db: Db }) => ctx.db.shop
+/** A short stamp of the shop's data: it changes whenever an order, a payment, stock or an expense does. */
+const stampOf = (shop: Shop) => {
+  let h = 0x811c9dc5
+  const s = JSON.stringify([shop.orders, shop.products, shop.expenses])
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) }
+  return (h >>> 0).toString(36)
+}
 
 // ---------- Teovo -------------------------------------------------------------------------------------------------
 type AppJob = { runId: string; priority: number; again: boolean }
@@ -148,10 +155,28 @@ const teovo = createAssistant({
     : undefined),
   // Two ways to answer, picked from a menu beside the message box. Quick is the default and changes nothing (the
   // routing above still picks its models). Thorough stays on Flash and thinks harder, for "why did sales drop?".
+  // Its thinking is set as a budget, not with `reasoning`: `flash` above already fixes a budget of 1024, and Google
+  // lets an explicit budget win over a reasoning level, so `reasoning: 'high'` changed nothing here.
   modes: {
     quick: { label: 'Quick' },
-    thorough: { label: 'Thorough', description: 'Slower, for hard questions', models: [flash, google('gemini-2.5-flash-lite')], reasoning: 'high' },
+    thorough: { label: 'Thorough', description: 'Slower, for hard questions', models: [flash, google('gemini-2.5-flash-lite')], providerOptions: { google: { thinkingConfig: { thinkingBudget: 8192 } } } },
   },
+  // An answer the shop gives itself, with no model call: what the assistant can do (asked often, never changes), and a
+  // plain sentence when no model can answer. Everything else goes to the model (return nothing).
+  answer: ({ text, when }) => {
+    if (when === 'unavailable') return 'The assistant can’t answer right now. Your orders, customers and stock are still on their screens.'
+    if (when === 'first' && /^\s*(help|what can you (do|help( me)? with))\s*[?.!]*\s*$/i.test(text)) {
+      return {
+        text: 'I can look up orders, payments, customers, stock and expenses, and prepare changes for you to confirm: a payment, an order’s status, a restock.',
+        actions: [{ label: 'Open orders', action: 'navigate', args: { to: '/orders' } }],
+        followUps: ['Who owes money?', 'What is running low?', 'How did we do this week?'],
+      }
+    }
+    return null
+  },
+  // The same first question again within ten minutes gets the kept answer, to the same person only. The key carries a
+  // stamp of the shop's data, so a payment or a new order makes the next answer fresh.
+  cache: { seconds: 600, key: ({ db }) => stampOf(db.shop) },
   // The assistant's name: the model is told it, and the panel shows it ("Ask Teovo").
   name: 'Teovo',
   instructions: 'You help the owner and staff of Little Oven, a small bakery, run the shop: orders, payments, customers, ' +
@@ -264,12 +289,18 @@ const teovo = createAssistant({
       name: 'list_orders', kind: 'read',
       description: 'Orders with customer, status, items, total, paid, due and the customer note. Filters: unpaidOnly (money due), status, customer (part of a name), from (YYYY-MM-DD, placed on or after).',
       input: z.object({ unpaidOnly: z.boolean().nullish(), status: z.enum(STATUSES as [Status, ...Status[]]).nullish(), customer: z.string().nullish(), from: z.string().nullish() }),
-      run: ({ unpaidOnly, status, customer, from }, ctx) => sh(ctx).orders
-        .filter((o) => (!unpaidOnly || due(o) > 0) && (!status || o.status === status) && (!from || o.date >= from)
-          && (!customer || sh(ctx).customerOf(o).name.toLowerCase().includes(customer.toLowerCase())))
-        .map((o) => ({ no: o.no, customer: sh(ctx).customerOf(o).name, date: o.date, status: o.status,
-          items: o.items.map((i) => `${i.qty} × ${sh(ctx).productName(i.productId)}`).join(', '), total: o.total, paid: paid(o), due: due(o),
-          note: o.note ? ctx.untrusted(o.note, 'customer note') : undefined })),
+      run: ({ unpaidOnly, status, customer, from }, ctx) => {
+        const rows = sh(ctx).orders
+          .filter((o) => (!unpaidOnly || due(o) > 0) && (!status || o.status === status) && (!from || o.date >= from)
+            && (!customer || sh(ctx).customerOf(o).name.toLowerCase().includes(customer.toLowerCase())))
+          .map((o) => ({ no: o.no, customer: sh(ctx).customerOf(o).name, date: o.date, status: o.status,
+            items: o.items.map((i) => `${i.qty} × ${sh(ctx).productName(i.productId)}`).join(', '), total: o.total, paid: paid(o), due: due(o),
+            note: o.note ? ctx.untrusted(o.note, 'customer note') : undefined }))
+        // For the Orders screen alone (useToolResult there): which orders were found, so it can show just those
+        // while the reply is written. The model never reads this, so it costs no tokens.
+        if (rows.length) ctx.show?.({ nos: rows.map((r) => r.no) })
+        return rows
+      },
       // Under the answer: a link to each order it used (a long list links to the Orders screen instead).
       links: (rows: { no: number }[], { unpaidOnly }) => (rows.length <= 4 ? rows.map((o) => ({ label: `Order #${o.no}`, to: `/orders/${o.no}` })) : [{ label: unpaidOnly ? 'Unpaid orders' : 'Orders', to: unpaidOnly ? '/orders?unpaid=yes' : '/orders' }]),
     }),
