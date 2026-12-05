@@ -30,7 +30,7 @@ describe('audit', () => {
         defineTool({ name: 'list_messages', kind: 'read', description: 'WhatsApp messages from customers', input: z.object({}), run: () => [] }),
         defineTool({ name: 'delete_order', kind: 'propose', description: 'Delete', input: z.object({}), run: () => ({ kind: 'delete_order', title: 'Delete', payload: {} }) }),
         defineTool({ name: 'tag', kind: 'propose', description: 'Tag', input: z.object({}), run: () => ({ kind: 'tag', title: 'Tag', payload: {} }) }),
-        browserTool({ name: 'read_doc', description: 'The open document', input: z.object({}) }),
+        browserTool({ name: 'read_doc', description: 'The open document', input: z.object({}), trusted: true }),
       ],
       cards: { delete_order: { apply: () => {} } },
       links: { hosts: '*' }, allowedOrigins: '*',

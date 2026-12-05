@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **A reply cut off at the model's output limit is carried on.** When the provider reports that the last step ended
+  with finish reason `length`, the reply carries on once from where it stopped, with tools still on, and the words
+  that follow join the cut-off text as one piece (in the panel, and in the saved conversation). Nothing to set up. A
+  reply cut off a second time stays as it is. The carry-on is one more model step, counted in `replyLimits` and usage.
+- **Changed: what a browser tool reads counts as outside text.** A `browserTool`'s answer is now fenced for the model
+  and cards made later in that conversation are labelled and wait for Confirm, as with the screen summary; before,
+  this happened only with `untrusted` set. `untrusted: 'name'` still names the source (default `screen`). If what is
+  open on that screen never holds text written outside the app, set `trusted: true` to get the old behaviour;
+  `teovo audit` lists `browser-tool-trusted` for it. The model now gets the answer as fenced JSON text.
 - **Memory, second round.** Six additions to `memory`; all optional, and `memory: true` behaves as before.
   - *Who writes for everyone.* `memory: { business: { roles: ['owner'] } }` lets only those roles save a business
     memory (others are told, and can keep it for themselves). `business: { approval: { roles: ['owner'] } }` sends
