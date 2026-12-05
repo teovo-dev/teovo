@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Answers without a model.** `answer` lets the app answer a message itself: a command it knows, a fact straight
+  from its data. It is asked before every reply to a person's message (return nothing to let the model answer), again
+  when the limit is reached, and when no model can answer (every model off or failed before writing anything; `models`
+  may now be empty when `answer` is set). The answer is a reply like any other (saved, in the run log as `app`,
+  `on.reply` with `source: 'app'`), counts against no limit and holds no spend. No migration.
+- **Answer cache.** `cache` keeps the answer to a conversation's first question and gives it again when the same
+  question is asked again (default: for a day, to the same person only; `share` widens it within a role). Only plain
+  answers are kept: never one with a card, a report or outside text. `store` takes a KV or Redis; the default is the
+  server's memory. `teovo audit` lists a new check, `shared-answers`, when `share` is `'tenant'` or `'everyone'`. No
+  migration.
 - **Share and download.** Under each reply, a button makes a picture of it (its words, tables, charts, records and
   tiles) and hands it to the phone's share sheet (WhatsApp), or saves it on a desktop. Under each table and chart:
   CSV and PDF (the browser's own Save as PDF); under a record and tiles: PDF. Everything is made in the browser from

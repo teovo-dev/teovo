@@ -63,6 +63,21 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   `prune --audit-days`. Wipes and pruned conversations leave it alone.
 - **Limits stop abuse.** Per-user and per-tenant limits on messages, tokens and replies at once, checked before
   anything is saved.
+- **A kept answer goes only where its data may.** With `cache`, the answer to a conversation's first question is
+  given again to the same person only, unless the app widens it (`share: 'tenant'` or `'everyone'`, always within one
+  role; `teovo audit` lists that as the check `shared-answers`). The key is a hash of everything the answer may
+  depend on (who may share it, the role, the question, the screen, the tenant's settings, the prompt version and the
+  app's own `key`), so a store holds no question or id in its keys. A reply is never kept if it made a card or a
+  report, read outside text (the screen summary counts unless `screenTrusted`), used a browser tool, took in a joined
+  message, hit a reply limit, had a tool fail or a miss, or, when shared, used the person's memories; nor is a
+  question with a file, a follow-up, or a message the app started. A kept answer's buttons are checked again when it
+  is read back (`ready.test.ts`).
+- **The app's own answers follow the outside-text rule.** An `answer` reply is the app's words, so it passes no
+  done-check and counts against no limit (only replies at once). Its views are checked against their shapes, its
+  buttons against `isAppPath`, and it can't show a form or a tick list. If its words include text written outside the
+  app, the app names the source in `untrusted`: the reply is then marked like one that read a fenced field, later
+  cards in that conversation are labelled and wait for Confirm, and the model is told the reply quoted outside text
+  (`ready.test.ts`).
 - **Answers are checked before they ship.** Done-checks such as `noClaimedChanges` refuse a reply that says it changed
   something when no card was confirmed, including, after outside text, a reply that changed nothing.
 

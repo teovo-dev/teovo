@@ -181,6 +181,8 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Tools that read what is open on screen (an editor, a search, unsaved edits) | `tools: [browserTool({ name, description, input })]` | `useBrowserTool(name, (input) => …)` in that screen |
 | Chips from data checks ("3 unpaid for 5+ days") and from each person's repeated questions | `nudges: [{ name, check: (ctx) => ({ label, ask }) \| null }]`, `habits: true` | Nothing: shown first, ranked by taps |
 | Dates and money | `formats: { locale, currency, timeZone }` | Applied automatically |
+| Answers the app gives itself, with no model (a command, a fact from its data, a sentence at the limit or when no model can answer) | `answer: ({ text, when, db }) => words \| { text, views, actions, followUps } \| null`; name outside text in `untrusted` | Nothing: an ordinary reply (`metadata.source` is `'app'`) |
+| The same first question again gets the kept answer (no model call, nothing counted) | `cache: { seconds, share, key, store }`; `share` beyond `'person'` only for answers everyone with the role may see | Nothing: an ordinary reply (`metadata.source` is `'cache'`) |
 | Cheap model for simple questions | `route: (ctx) => models \| undefined` | Nothing needed |
 | Alerts when the backup model takes over or replies fail | `alerts: { send: postAlert(webhookUrl) }` (or your own `send`) | Nothing needed |
 | Monitoring | `on: { error, usage, miss, rating, … }`, `promptVersion` | Nothing needed |
