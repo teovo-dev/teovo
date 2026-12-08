@@ -7,7 +7,7 @@
     "check": "node check.mjs"
   },
   "dependencies": {
-    "@teovo/server": "^0.2.4",
+    "@teovo/server": "^0.2.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {

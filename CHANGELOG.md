@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.2.5
+
+### Upgrading from 0.2.4
+
+- **Run `npx teovo migrate`** (or `migrate(query, …)`) before deploying if you use `memory`: saving a memory now
+  writes the new `pinned` column (0037). Two more small migrations add a `seal` column (0038 on `tv_memories`, 0039 on
+  `tv_proposals`); nothing in `@teovo/server` reads it (it is for stores an app doesn't run itself), and an app that
+  hasn't run them keeps working.
+- **Changed default:** what a `browserTool` reads now counts as outside text (see below). Set `trusted: true` on a
+  browser tool whose screen never shows text written outside the app to keep the old behaviour.
+
+### Added and changed
+
 - **Changed: what a browser tool reads counts as outside text.** A `browserTool`'s answer is now fenced for the model
   and cards made later in that conversation are labelled and wait for Confirm, as with the screen summary; before,
   this happened only with `untrusted` set. `untrusted: 'name'` still names the source (default `screen`). If what is
@@ -26,6 +39,15 @@
   - *Recall.* `memory: { recall: true }` adds a read tool, `recall`, that looks through the person's own earlier
     conversations. What it finds is outside text, so cards made later in that conversation wait for Confirm
     ([decision 0006](docs/decisions/0006-recall.md)). `teovo audit` lists `recall-on`.
+- **Fewer waits on the store before a reply starts.** The settings and the limit reads go out together, the
+  conversation's row is read once per request, and its cards and messages are read together: a message in an existing
+  conversation waits on its store 10 times before the model starts, down from 16. Nothing to change.
+
+## 0.2.4
+
+- **The run viewer follows a whole reply.** It shows the pictures sent with a message, readable steps, and each card's
+  outcome (who decided, when, and what it changed; `cards[kind].changed` on an applier gives the words and a link).
+  Admins only, as before.
 - **A reply cut off at the model's output limit is carried on.** When the provider reports that the last step ended
   with finish reason `length`, the reply carries on once from where it stopped, with tools still on, and the words
   that follow join the cut-off text as one piece (in the panel, and in the saved conversation). Nothing to set up. A
@@ -118,9 +140,6 @@ HTML or Office file could hold the server for minutes.
   7.1.2 in the lock file (critical advisory GHSA-ghv9-86vm-4v8m); apps get it on a fresh install.
 - **Real models.** The attack suite ran on gemini-3.8-flash and gemini-4-neon: 66 of 66 held. Results in
   `docs/security.md`.
-- **A migration: run `npx teovo migrate`.** Two small migrations add a `seal` column (0038 on `tv_memories`, 0039 on
-  `tv_proposals`). Nothing in `@teovo/server` reads it; it is for stores an app doesn't run itself (`@teovo/cloud`).
-  An app that hasn't run them yet keeps working.
 
 ### Fixed
 
