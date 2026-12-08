@@ -1,4 +1,4 @@
-import { MemoryList, ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, VoiceButton } from '@teovo/react'
+import { MemoryList, ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, useToolResult, VoiceButton } from '@teovo/react'
 import { useEffect, useState } from 'react'
 import { addDays, ago, longDate, money, shortDate, type Expense, type Order, type Product, type Shop, type Status } from './data.js'
 import { Avatar, Empty, Icon, Meter, PageHead, Pill, Stat, Tabs, payState } from './ui.js'
@@ -148,7 +148,12 @@ export function Orders({ shop, query }: { shop: Shop; query: URLSearchParams }) 
   const [q, setQ] = useState('')
   useAssistantContext({ path: '/orders', title: 'Orders', ...(tab !== 'all' ? { state: { filter: tab === 'unpaid' ? 'unpaid only' : tab === 'open' ? 'not delivered yet' : `status ${tab}` } } : {}) })
   const byTab = (o: Order) => tab === 'all' || (tab === 'unpaid' ? o.due > 0 : tab === 'open' ? o.status !== 'Delivered' : o.status === tab)
-  const list = shop.orders.filter(byTab).filter((o) => !q || `${o.no} ${o.customer}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.no - a.no)
+  // The orders the assistant just looked up (list_orders' ctx.show): this screen shows only those, while the reply is
+  // still being written, until the person clears it.
+  const [found, setFound] = useState<number[] | null>(null)
+  useToolResult<unknown, unknown, { nos: number[] }>('list_orders', (r) => { if (r.shown?.nos.length) setFound(r.shown.nos) })
+  const list = (found ? shop.orders.filter((o) => found.includes(o.no)) : shop.orders.filter(byTab))
+    .filter((o) => !q || `${o.no} ${o.customer}`.toLowerCase().includes(q.toLowerCase())).sort((a, b) => b.no - a.no)
   const set = (t: string) => go(t === 'all' ? '/orders' : t === 'unpaid' ? '/orders?unpaid=yes' : `/orders?status=${t}`)
   // What this screen shows right now, after the tab and the search box (which only the browser knows).
   useBrowserTool('orders_on_screen', () => ({
@@ -169,6 +174,12 @@ export function Orders({ shop, query }: { shop: Shop; query: URLSearchParams }) 
         ]} />
         <label className="search"><Icon name="search" size={16} /><input placeholder="Order # or customer" value={q} onChange={(e) => setQ(e.target.value)} /></label>
       </div>
+      {found ? (
+        <p className="found-note" role="status">
+          Showing the {found.length} {found.length === 1 ? 'order' : 'orders'} Teovo just looked up.
+          <button type="button" className="link" onClick={() => setFound(null)}>Show all</button>
+        </p>
+      ) : null}
       <section className="card flush"><OrderRows orders={list} today={shop.today} /></section>
     </>
   )
@@ -384,7 +395,7 @@ export function Admin({ user }: { user: string }) {
         </section>
         <section className="card">
           <div className="card-head"><h2>Every reply</h2></div>
-          <p className="muted">What each reply was asked, the tools it ran, what a check refused, and a trace to download.</p>
+          <p className="muted">What each reply was asked (with the pictures sent), the tools it ran, each card and what became of it, what a check refused, and a trace to download.</p>
           <RunViewer locale="en-IN" limit={15} userName={(id) => (id === 'demo-owner' ? 'Nisha (owner)' : id === 'demo-staff' ? 'Ravi (staff)' : id)} />
         </section>
         <section className="card">

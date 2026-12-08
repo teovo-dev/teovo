@@ -11,7 +11,7 @@ export type AuditAction =
   | 'settings.changed' | 'switches.changed' | 'model_key.set' | 'model_key.removed'
   | 'data.wiped' | 'runs.viewed' | 'run.exported' | 'audit.viewed' | 'dashboard.viewed'
   | 'access.denied'
-  | 'memory.kept' | 'memory.dropped' | 'memory.changed' | 'memory.deleted'
+  | 'memory.kept' | 'memory.dropped' | 'memory.changed' | 'memory.deleted' | 'memory.pinned' | 'memory.unpinned' | 'memory.added'
 
 export interface AuditActor {
   /** The person's id; 'app' for replies the app started and server calls; 'system' for Teovo itself. */

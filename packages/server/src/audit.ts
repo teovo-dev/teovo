@@ -28,6 +28,7 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
     if ('inApp' in h) continue
     if (!h.undo && !h.restore && h.risk !== 'none') add('risk', 'card-without-undo', `Cards of kind "${kind}" can't be undone: give the applier undo (or snapshot and restore).`, kind)
     if (h.snapshot && !h.restore) add('risk', 'snapshot-without-restore', `Cards of kind "${kind}" save a snapshot but have no restore to put it back.`, kind)
+    if (!h.describe) add('check', 'card-without-describe', `Cards of kind "${kind}" show what the tool wrote. Give the applier describe(payload) so the card is built from the payload apply gets, and shows exactly what will change.`, kind)
     if (!h.current) add('check', 'card-without-current', `Cards of kind "${kind}" have no current, so Confirm can't tell if the record changed since the card was made.`, kind)
     if (h.risk === 'low' && !h.undo && !h.restore) add('check', 'low-risk-without-undo', `Cards of kind "${kind}" are low risk but have no undo, so they always wait for Confirm.`, kind)
     if (h.risk === 'gated') {
@@ -39,6 +40,10 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
       if (h.undo || h.restore) add('check', 'harmless-with-undo', `Cards of kind "${kind}" are 'none' but can be undone. If the change needs taking back, it isn't harmless: use 'low' (or 'gated').`, kind)
     }
     if (h.risk === 'low' && h.reach === 'outside') add('check', 'low-reaches-outside', `Cards of kind "${kind}" reach outside the app and are applied without Confirm when no outside text was read. Make sure Undo really takes them back.`, kind)
+  }
+
+  if (config.cache?.share === 'tenant' || config.cache?.share === 'everyone') {
+    add('check', 'shared-answers', `cache.share is '${config.cache.share}': an answer written with one person's access to data is given to ${config.cache.share === 'tenant' ? 'others in the tenant' : 'people in every tenant'} with the same role. Make sure everyone it reaches may see the same data (public facts, a help guide), and put whatever else an answer depends on in cache.key.`)
   }
 
   const proposes = config.tools.filter((t) => t.kind === 'propose')
@@ -55,17 +60,35 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
     }
   }
   for (const t of config.tools.filter((x) => x.browser && !x.browser.untrusted)) {
-    add('check', 'browser-tool-trusted', `Browser tool "${t.name}" treats what the screen sends as trusted. Set untrusted if others can write what is open there.`, t.name)
+    add('check', 'browser-tool-trusted', `Browser tool "${t.name}" treats what the screen sends as the app's own words (trusted: true). Remove it if others can write what is open there.`, t.name)
   }
+
+  // Memory: anyone in a tenant can write a rule every reply in it follows, unless the app says who may.
+  const mem = config.memory === true ? {} : config.memory || null
+  if (mem && mem.business !== false && !(typeof mem.business === 'object' && (mem.business.roles || mem.business.approval))) {
+    add('check', 'business-memory-open', 'memory.business has no roles and no approval: anyone in a tenant can save a rule that every reply in it follows from then on. Set memory.business to { roles } or { approval }, or false, unless everyone who uses the app may set its rules.')
+  }
+  if (mem?.recall) add('check', 'recall-on', 'memory.recall is on: text from a person\'s earlier conversations reaches later replies (fenced as outside text). Make sure `teovo prune` or a wipe removes conversations when your privacy notice says they go.')
 
   if (config.links?.hosts === '*') add('risk', 'links-anywhere', 'links.hosts is \'*\': a reply can link anywhere, and a link can carry data out. List the hosts instead.')
   if (config.allowedOrigins === '*') add('risk', 'origins-anywhere', 'allowedOrigins is \'*\': pages on any site can send changes. Safe only if identify never reads cookies; list the origins instead.')
   if (config.signIns !== false && !config.trustProxy && !(config.signIns && config.signIns.key)) {
     add('check', 'sign-in-brake-off', 'The brake on failed sign-ins counts nothing: set trustProxy (or signIns.key) to say which header holds the real address.')
   }
+  if (config.traces?.content === true) add('check', 'traces-with-content', 'traces.content is true: tool inputs and results, refused replies and rating notes leave the app for the trace collector. Make sure it may hold that data and that redact covers personal details.')
   if (!config.redact) add('check', 'no-redact', 'redact is not set: phone numbers, emails and other personal details in tool results reach the model and the run log.')
   const rl = typeof config.replyLimits === 'object' ? config.replyLimits : undefined
   if (rl?.cost !== undefined && !Object.keys(rl.prices ?? {}).length) add('check', 'reply-cost-without-prices', 'replyLimits.cost is set but replyLimits.prices is empty: every model counts as free, so the cost limit never stops a reply.')
+  // A mode anyone may pick that costs far more per token than the default one (by the app's own price list).
+  const modeNames = Object.keys(config.modes ?? {})
+  const priceOf = (name: string) => { const m = config.modes![name]!.models?.[0] ?? config.models[0]; return m ? rl?.prices?.[m.modelId]?.output : undefined }
+  const usual = modeNames.length ? priceOf(config.defaultMode ?? modeNames[0]!) : undefined
+  for (const name of modeNames) {
+    const price = priceOf(name)
+    if (!config.modes![name]!.roles && usual && price && price >= usual * 4) {
+      add('check', 'costly-mode-for-everyone', `Mode "${name}" runs on a model priced ${Math.round(price / usual)} times the default mode's, and anyone may pick it. Give it roles, or a replyLimits.cost of its own, unless every person may spend that.`, name)
+    }
+  }
   if (!config.limits) add('check', 'no-limits', 'limits are not set: one person or tenant can send as many messages as they like.')
   if (proposes.length && !(config.checks ?? []).some((c) => c === noClaimedChanges || c.name === noClaimedChanges.name)) {
     add('check', 'no-claimed-changes-check', 'There are propose tools but no noClaimedChanges check: a reply can say a change is done while its card still waits.')

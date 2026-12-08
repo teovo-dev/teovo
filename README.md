@@ -207,6 +207,7 @@ Each is one option on the server. Most need nothing on the React side.
 | A cheap model for simple questions | `route` |
 | Personal data kept from the model | `redact` |
 | Alerts when the backup model takes over | `alerts` |
+| Every reply's trace in your OpenTelemetry collector | `traces` |
 
 The full list, with what has been tried by hand in a real app, is in [docs/features.md](docs/features.md).
 

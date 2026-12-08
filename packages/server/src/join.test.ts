@@ -51,6 +51,16 @@ describe('a message sent mid-reply', () => {
     expect(a.storage.usageRows.filter((r) => r.unit === 'messages').length).toBe(2)   // each message counts in the limits
   })
 
+  it('a reply takes at most 10 added messages, not a flood', async () => {
+    const statuses: number[] = []
+    const a = app([callTool('who_owes', {}), say('Done.')], {}, async (send) => {
+      for (let i = 0; i < 12; i++) { const r = await send(`and ${i}?`); statuses.push(r.status); await r.text() }
+    })
+    await a.first('what does Riya owe?')
+    expect(statuses.filter((s) => s === 202)).toHaveLength(10)
+    expect(statuses.slice(10)).toEqual([429, 429])
+  })
+
   it('a message that arrives as the reply is ending is answered in one more round of the same reply', async () => {
     const a = app([callTool('who_owes', {}), say('Riya owes ₹880.'), say('Kabir owes ₹1,400.')], {}, async (send) => { await (await send('and Kabir?')).text() })
     const thread = await a.first('what does Riya owe?')
