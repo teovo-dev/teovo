@@ -28,6 +28,6 @@ export { bytesOf, COULD_NOT_HEAR, COULD_NOT_READ, defineReader, fillMissing, jso
 export { auditConfig, type AuditFinding } from './audit.js'
 export { proxyAddress, type SignInRules } from './signins.js'
 export { appendTrail, canonical, memoryTrail, verifyTrail, type AuditAction, type AuditActor, type AuditEntry, type AuditInput, type TrailCheck, type TrailStore } from './trail.js'
-export { MEMORY_KINDS, MEMORY_TOOLS, type MemoryConfig } from './memory.js'
+export { MEMORY_KINDS, MEMORY_TOOLS, RECALL_TOOL, type BusinessMemoryRules, type MemoryConfig, type MemoryEvent } from './memory.js'
 export { checkSections, tableCsv, type ReportsConfig, type ReportSection } from './reports.js'
 export { cardSteps, fileParts, type RunCard, type RunFile } from './run-detail.js'

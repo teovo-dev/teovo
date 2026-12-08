@@ -345,7 +345,7 @@ function RunDetailView({ id, locale, who }: { id: string; locale?: string; who: 
             <li key={s.seq} className={s.type === 'check' || s.type === 'limit' ? 'tv-runs-step-check' : s.error ? 'tv-runs-step-failed' : undefined}>
               <details>
                 <summary>
-                  <span className="tv-runs-step-name">{s.type === 'check' ? `Refused by ${s.name}` : s.type === 'limit' ? `Reached the reply's ${s.name} limit` : s.name}</span>
+                  <span className="tv-runs-step-name">{s.type === 'check' ? `Refused by ${s.name}` : s.type === 'limit' ? `Reached the reply's ${s.name} limit` : s.name === 'memories' && !s.toolCallId ? 'Given what it remembers' : s.name}</span>
                   <span className="tv-runs-muted">{s.type === 'check' || s.type === 'limit' ? s.error : s.error ? `Failed: ${s.error}` : `${num(s.durationMs)} ms`}</span>
                 </summary>
                 {s.input !== undefined ? <StepValue label={s.type === 'check' ? 'Refused reply' : 'Input'} value={s.input} locale={locale} /> : null}

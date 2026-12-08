@@ -326,6 +326,8 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-memory-item[data-status="suggested"] { border-style: dashed; background: var(--tv-subtle); }
 .tv-memory-meta { margin-top: 4px; font-size: 0.8em; color: var(--tv-muted); }
 .tv-memory-outside { color: var(--tv-warn, #b45309); }
+.tv-memory-stale { color: var(--tv-warn, #b45309); }
+.tv-memory-pinned { font-weight: 600; }
 .tv-memory-actions { display: flex; gap: 6px; margin-top: 8px; }
 .tv-memory-edit { display: flex; gap: 6px; flex-wrap: wrap; }
 .tv-memory-edit input { flex: 1 1 160px; min-width: 0; padding: 6px 8px; border: 1px solid var(--tv-border); border-radius: 8px; font: inherit; }

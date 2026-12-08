@@ -14,6 +14,10 @@ export interface MemoryItem {
   outside?: string[]
   uses: number
   lastUsedAt?: string
+  /** Given to every reply, before the ones picked for the question. */
+  pinned?: boolean
+  /** No reply has used it for a long while (the server's memory.staleDays, 90): worth a look. */
+  stale?: boolean
 }
 
 export interface MemoryListProps {
@@ -48,7 +52,7 @@ export function MemoryList(props: MemoryListProps) {
   }, [request])
   useEffect(() => { load().catch((e: Error) => setError(e.message)) }, [load])
 
-  async function change(m: MemoryItem, how: { keep?: true; text?: string } | 'delete') {
+  async function change(m: MemoryItem, how: { keep?: true; text?: string; pinned?: boolean } | 'delete') {
     setBusy(m.id)
     setError(undefined)
     try {
@@ -86,6 +90,8 @@ export function MemoryList(props: MemoryListProps) {
       <div className="tv-memory-meta">
         {m.business ? `${props.userName?.(m.createdBy) ?? m.createdBy}${m.createdRole ? ` (${m.createdRole})` : ''} · ` : ''}{date(m.createdAt)}
         {m.status === 'active' ? ` · used ${m.uses === 1 ? 'once' : `${m.uses} times`}` : ''}
+        {m.pinned ? <span className="tv-memory-pinned"> · always used</span> : null}
+        {m.stale ? <span className="tv-memory-stale"> · not used lately</span> : null}
         {m.outside?.length ? <span className="tv-memory-outside"> · after reading {m.outside.join(', ')}</span> : null}
       </div>
       {editing?.id !== m.id ? (
@@ -97,6 +103,8 @@ export function MemoryList(props: MemoryListProps) {
             </>
           ) : editable(m) ? (
             <>
+              <button type="button" className="tv-btn" disabled={busy === m.id} aria-pressed={Boolean(m.pinned)} title={m.pinned ? 'Used in every reply. Press to use it only when it fits the question.' : 'Use it in every reply, not only when it fits the question.'}
+                aria-label={`${m.pinned ? 'Stop always using' : 'Always use'} “${m.text}”`} onClick={() => void change(m, { pinned: !m.pinned })}>{m.pinned ? 'Unpin' : 'Pin'}</button>
               <button type="button" className="tv-btn" disabled={busy === m.id} aria-label={`Edit “${m.text}”`} onClick={() => setEditing({ id: m.id, text: m.text })}>Edit</button>
               <button type="button" className="tv-btn" disabled={busy === m.id} aria-label={`Forget “${m.text}”`} onClick={() => void change(m, 'delete')}>Forget</button>
             </>

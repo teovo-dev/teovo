@@ -338,15 +338,15 @@ export function postgresStorage(query: Query): Storage {
       return r.rows.map(memory)
     },
     async saveMemory(m) {
-      await query(`insert into tv_memories (id, tenant_id, user_id, business, text, status, created_by, created_role, outside, thread_id${m.createdAt ? ', created_at' : ''})
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10${m.createdAt ? ', $11' : ''})
-        on conflict (id) do update set text = excluded.text, status = excluded.status, updated_at = now()`,
-      [m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, m.createdRole ?? null, json(m.outside), m.threadId ?? null, ...(m.createdAt ? [m.createdAt] : [])])
+      await query(`insert into tv_memories (id, tenant_id, user_id, business, text, status, created_by, created_role, outside, thread_id, pinned${m.createdAt ? ', created_at' : ''})
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${m.createdAt ? ', $12' : ''})
+        on conflict (id) do update set text = excluded.text, status = excluded.status, pinned = excluded.pinned, updated_at = now()`,
+      [m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, m.createdRole ?? null, json(m.outside), m.threadId ?? null, m.pinned === true, ...(m.createdAt ? [m.createdAt] : [])])
     },
     async updateMemory(tenantId, id, patch) {
       if (!UUID_RE.test(id)) return null
-      const r = await query(`update tv_memories set text = coalesce($3, text), status = coalesce($4, status), updated_at = now() where tenant_id = $1 and id = $2 returning *`,
-        [tenantId, id, patch.text ?? null, patch.status ?? null])
+      const r = await query(`update tv_memories set text = coalesce($3, text), status = coalesce($4, status), pinned = coalesce($5, pinned), updated_at = now() where tenant_id = $1 and id = $2 returning *`,
+        [tenantId, id, patch.text ?? null, patch.status ?? null, patch.pinned ?? null])
       return r.rows[0] ? memory(r.rows[0]) : null
     },
     async deleteMemory(tenantId, id) {
@@ -467,6 +467,7 @@ function memory(r: any): Memory {
     id: r.id, tenantId: r.tenant_id, userId: r.user_id, business: r.business, text: r.text, status: r.status, createdBy: r.created_by,
     ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
     createdAt: isoOf(r.created_at)!, updatedAt: isoOf(r.updated_at)!, uses: Number(r.uses ?? 0), ...(r.last_used_at ? { lastUsedAt: isoOf(r.last_used_at)! } : {}),
+    ...(r.pinned ? { pinned: true } : {}),
   }
 }
 

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Memory, second round.** Six additions to `memory`; all optional, and `memory: true` behaves as before.
+  - *Who writes for everyone.* `memory: { business: { roles: ['owner'] } }` lets only those roles save a business
+    memory (others are told, and can keep it for themselves). `business: { approval: { roles: ['owner'] } }` sends
+    each one to an approver (`<Approvals />`); the memory keeps who asked. `teovo audit` lists a new check,
+    `business-memory-open`, while neither is set.
+  - *Picking.* `memory.embeddings` picks by meaning as well as words once a person has more memories than fit in a
+    reply. A memory can be pinned so every reply gets it: Pin in `<MemoryList />`, `PATCH …/memories/:id { pinned }`.
+    **Run `npx teovo migrate` (0037)** before deploying: saving a memory writes the new `pinned` column.
+  - *Languages.* A correction is noticed in Hindi and Hinglish as well as English; `memory.learn.pattern` adds your
+    own languages' words. Lessons are written in the person's language.
+  - *Upkeep.* Memories no reply has used for `staleDays` (90) are marked "not used lately". Suggestions nobody kept
+    or dropped for `suggestionDays` (30) are removed (`npx teovo prune --suggestion-days 30` does it in the database).
+    At the limit, the sentence names the least used.
+  - *From your code.* `teovo.memories.add({ identity, text, forEveryone?, pinned? })`, `.list(identity)` and
+    `.remove(tenantId, id)`; `on.memory(event)` hears every save, suggestion, keep, drop, change and forget. The run
+    log has a `memories` step saying which memories a reply was given.
+  - *Recall.* `memory: { recall: true }` adds a read tool, `recall`, that looks through the person's own earlier
+    conversations. What it finds is outside text, so cards made later in that conversation wait for Confirm
+    ([decision 0006](docs/decisions/0006-recall.md)). `teovo audit` lists `recall-on`.
 - **A reply cut off at the model's output limit is carried on.** When the provider reports that the last step ended
   with finish reason `length`, the reply carries on once from where it stopped, with tools still on, and the words
   that follow join the cut-off text as one piece (in the panel, and in the saved conversation). Nothing to set up. A
