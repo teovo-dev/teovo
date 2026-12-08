@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- **"I could not put an answer together" after a turn whose tool calls never ran.** Gemini can end a turn with tool
+  calls (cards, say) and a finish reason the AI SDK doesn't run tools on. Nothing was done, and the next request (the
+  ask for words, a done-check's retry, or the next message) failed with `AI_MissingToolResultsError`. Now such calls
+  are answered as not run, and the reply carries on once with tools on, so the model makes them again (each card
+  once). It is reported through `on.error`.
+- **"Requests ending with a model turn are not supported" from Gemini.** A step of one empty text part (only a thought
+  signature) was sent back as the last turn when the reply carried on. Empty model turns are now left out of every
+  request.
+- **Cards shown twice after a done-check.** When a check refused a reply's words, Gemini often called the same propose
+  tools again in the rewrite, and each card was made twice. In a rewrite, a propose call with the same tool and input
+  as a card already made in that reply now gets the earlier result back instead of a new card.
+
 ## 0.2.5
 
 ### Upgrading from 0.2.4
