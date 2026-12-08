@@ -1,6 +1,6 @@
 {
   "name": "@teovo/server",
-  "version": "0.2.2",
+  "version": "0.2.4",
   "description": "Teovo server handler: the assistant's tool loop, cards, limits and logs",
   "license": "MIT",
   "type": "module",
@@ -41,7 +41,7 @@
   },
   "dependencies": {
     "@ai-sdk/provider": "^4.0.39",
-    "ai": "^7.0.183",
+    "ai": "^7.0.186",
     "zod": "^4.6.7"
   },
   "homepage": "https://github.com/teovo-dev/teovo/tree/main/packages/server#readme",

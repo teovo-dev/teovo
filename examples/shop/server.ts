@@ -5,7 +5,7 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
 import { migrate, postgresFiles, postgresStorage, prune } from '@teovo/db'
-import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
+import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, postTrace, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { fileURLToPath } from 'node:url'
@@ -43,6 +43,13 @@ const localShop = createShop()
 type Db = { role: string; shop: Shop }
 const dbFor = (identity: Identity): Db => ({ role: identity.role, shop: demo ? demo.shopOf(identity.tenantId) : localShop })
 const sh = (ctx: { db: Db }) => ctx.db.shop
+/** A short stamp of the shop's data: it changes whenever an order, a payment, stock or an expense does. */
+const stampOf = (shop: Shop) => {
+  let h = 0x811c9dc5
+  const s = JSON.stringify([shop.orders, shop.products, shop.expenses])
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) }
+  return (h >>> 0).toString(36)
+}
 
 // ---------- Teovo -------------------------------------------------------------------------------------------------
 type AppJob = { runId: string; priority: number; again: boolean }
@@ -136,6 +143,10 @@ const teovo = createAssistant({
     secret: demo ? process.env.TEOVO_KEY_SECRET! : process.env.TEOVO_KEY_SECRET ?? 'little-oven-demo-only-secret-change-me-0123456789',
     providers: { google: { label: 'Google Gemini', models: (apiKey) => [createGoogleGenerativeAI({ apiKey })('gemini-2.5-flash-lite')] } },
   },
+  // For trying trace export by hand: DEMO_OTLP_URL=http://localhost:4318/v1/traces npm run server sends every reply's
+  // trace to that collector (never in the public demo). DEMO_OTLP_CONTENT=1 adds tool inputs and results; without it
+  // only names, timings, tokens and ids leave the shop.
+  ...(process.env.DEMO_OTLP_URL && !demo ? { traces: { send: postTrace(process.env.DEMO_OTLP_URL), content: process.env.DEMO_OTLP_CONTENT === '1' } } : {}),
   alerts: {
     send: process.env.ALERT_WEBHOOK ? postAlert(process.env.ALERT_WEBHOOK) : (a) => console.log(`[alert] ${a.text}`),
     ...(process.env.DEMO_MAIN_DOWN ? { minReplies: 2 } : {}),
@@ -146,6 +157,31 @@ const teovo = createAssistant({
   route: ({ text, history }) => (text.length <= 60 && history < 6 && !/[?]\s*\S/.test(text) && /^who\b/i.test(text.trim())
     ? [google('gemini-2.5-flash-lite'), flash]
     : undefined),
+  // Two ways to answer, picked from a menu beside the message box. Quick is the default and changes nothing (the
+  // routing above still picks its models). Thorough stays on Flash and thinks harder, for "why did sales drop?".
+  // Its thinking is set as a budget, not with `reasoning`: `flash` above already fixes a budget of 1024, and Google
+  // lets an explicit budget win over a reasoning level, so `reasoning: 'high'` changed nothing here.
+  modes: {
+    quick: { label: 'Quick' },
+    // Owners only: staff don't see it in the menu, and get Quick if they ask for it by name.
+    thorough: { label: 'Thorough', description: 'Slower, for hard questions', roles: ['owner'], models: [flash, google('gemini-2.5-flash-lite')], providerOptions: { google: { thinkingConfig: { thinkingBudget: 8192 } } } },
+  },
+  // An answer the shop gives itself, with no model call: what the assistant can do (asked often, never changes), and a
+  // plain sentence when no model can answer. Everything else goes to the model (return nothing).
+  answer: ({ text, when }) => {
+    if (when === 'unavailable') return 'The assistant can’t answer right now. Your orders, customers and stock are still on their screens.'
+    if (when === 'first' && /^\s*(help|what can you (do|help( me)? with))\s*[?.!]*\s*$/i.test(text)) {
+      return {
+        text: 'I can look up orders, payments, customers, stock and expenses, and prepare changes for you to confirm: a payment, an order’s status, a restock.',
+        actions: [{ label: 'Open orders', action: 'navigate', args: { to: '/orders' } }],
+        followUps: ['Who owes money?', 'What is running low?', 'How did we do this week?'],
+      }
+    }
+    return null
+  },
+  // The same first question again within ten minutes gets the kept answer, to the same person only. The key carries a
+  // stamp of the shop's data, so a payment or a new order makes the next answer fresh.
+  cache: { seconds: 600, key: ({ db }) => stampOf(db.shop) },
   // The assistant's name: the model is told it, and the panel shows it ("Ask Teovo").
   name: 'Teovo',
   instructions: 'You help the owner and staff of Little Oven, a small bakery, run the shop: orders, payments, customers, ' +
@@ -217,7 +253,14 @@ const teovo = createAssistant({
   // Reports: documents the assistant writes and keeps (a weekly summary), opened from a card, with versions and CSV.
   reports: true,
   // Long-term memory: personal and bakery-wide; lessons it notices (a correction, a thumbs-down note) start as suggestions.
-  memory: true,
+  // Past 12 memories they are picked by meaning as well as words. Locally it can also look through earlier
+  // conversations (recall). DEMO_MEMORY_APPROVAL=1: what staff save for everyone waits for the owner (needs <Approvals />);
+  // DEMO_MEMORY_OWNERS=1: only the owner saves for everyone.
+  memory: {
+    embeddings: google.embeddingModel('gemini-embedding-001'),
+    ...(demo ? {} : { recall: true }),
+    ...(process.env.DEMO_MEMORY_APPROVAL ? { business: { approval: { roles: ['owner'] } } } : process.env.DEMO_MEMORY_OWNERS ? { business: { roles: ['owner'] } } : {}),
+  },
   // Pictures go to tv_files, not into the conversation; kept 30 days (call teovo.removeOldFiles() daily).
   ...(demo ? {} : { files: { store: postgresFiles(query), keepDays: 30 } }),
   redact: { fields: ['phone'], patterns: ['phone', 'email', 'upi'] },
@@ -258,12 +301,18 @@ const teovo = createAssistant({
       name: 'list_orders', kind: 'read',
       description: 'Orders with customer, status, items, total, paid, due and the customer note. Filters: unpaidOnly (money due), status, customer (part of a name), from (YYYY-MM-DD, placed on or after).',
       input: z.object({ unpaidOnly: z.boolean().nullish(), status: z.enum(STATUSES as [Status, ...Status[]]).nullish(), customer: z.string().nullish(), from: z.string().nullish() }),
-      run: ({ unpaidOnly, status, customer, from }, ctx) => sh(ctx).orders
-        .filter((o) => (!unpaidOnly || due(o) > 0) && (!status || o.status === status) && (!from || o.date >= from)
-          && (!customer || sh(ctx).customerOf(o).name.toLowerCase().includes(customer.toLowerCase())))
-        .map((o) => ({ no: o.no, customer: sh(ctx).customerOf(o).name, date: o.date, status: o.status,
-          items: o.items.map((i) => `${i.qty} × ${sh(ctx).productName(i.productId)}`).join(', '), total: o.total, paid: paid(o), due: due(o),
-          note: o.note ? ctx.untrusted(o.note, 'customer note') : undefined })),
+      run: ({ unpaidOnly, status, customer, from }, ctx) => {
+        const rows = sh(ctx).orders
+          .filter((o) => (!unpaidOnly || due(o) > 0) && (!status || o.status === status) && (!from || o.date >= from)
+            && (!customer || sh(ctx).customerOf(o).name.toLowerCase().includes(customer.toLowerCase())))
+          .map((o) => ({ no: o.no, customer: sh(ctx).customerOf(o).name, date: o.date, status: o.status,
+            items: o.items.map((i) => `${i.qty} × ${sh(ctx).productName(i.productId)}`).join(', '), total: o.total, paid: paid(o), due: due(o),
+            note: o.note ? ctx.untrusted(o.note, 'customer note') : undefined }))
+        // For the Orders screen alone (useToolResult there): which orders were found, so it can show just those
+        // while the reply is written. The model never reads this, so it costs no tokens.
+        if (rows.length) ctx.show?.({ nos: rows.map((r) => r.no) })
+        return rows
+      },
       // Under the answer: a link to each order it used (a long list links to the Orders screen instead).
       links: (rows: { no: number }[], { unpaidOnly }) => (rows.length <= 4 ? rows.map((o) => ({ label: `Order #${o.no}`, to: `/orders/${o.no}` })) : [{ label: unpaidOnly ? 'Unpaid orders' : 'Orders', to: unpaidOnly ? '/orders?unpaid=yes' : '/orders' }]),
     }),
@@ -403,12 +452,26 @@ const teovo = createAssistant({
   cards: {
     record_payment: {
       current: ({ no }: { no: number }, ctx) => ({ paid: paid(sh(ctx).order(no)) }),
+      // The card is written from the payload apply gets, so it can't say one amount and record another.
+      describe: ({ no, amount, method = 'Cash' }: { no: number; amount: number; method?: Method }, ctx) => {
+        const o = sh(ctx).order(no)
+        return { title: `Payment ₹${amount} by ${method} for order #${no} (${sh(ctx).customerOf(o).name})`, before: { paid: paid(o) }, after: { paid: paid(o) + amount } }
+      },
       apply: ({ no, amount, method = 'Cash' }: { no: number; amount: number; method?: Method }, ctx) => {
         const id = sh(ctx).nextPayment()
         sh(ctx).order(no).payments.push({ id, amount, date: today(), method })
         return { undo: { no, id } }
       },
       undo: (u, _payload, ctx) => { const { no, id } = u as { no: number; id: number }; const o = sh(ctx).order(no); o.payments = o.payments.filter((p) => p.id !== id) },
+      // For the admin's run viewer: what this card did, read from the shop now, with a link to the order.
+      changed: ({ amount }: { amount: number }, { undo, status }, ctx) => {
+        const { no, id } = undo as { no: number; id: number }
+        const o = sh(ctx).order(no)
+        return {
+          text: status === 'undone' ? `Payment ₹${amount} on order #${no} was taken back` : `Payment #${id} of ₹${amount} recorded on order #${no}; it has now been paid ₹${paid(o)} of ₹${o.total}`,
+          link: { label: `Open order #${no}`, to: `/orders/${no}` },
+        }
+      },
     },
     settle_orders: {
       apply: ({ nos }: { nos: number[] }, ctx) => {
@@ -454,6 +517,10 @@ const teovo = createAssistant({
         return { undo: sh(ctx).addExpense({ amount: Number(v.amount), vendor: String(v.vendor ?? ''), category: String(v.category ?? 'Other'), date: String(v.date || today()), method: (String(v.method ?? 'Cash') as Method) }) }
       },
       undo: (id, _payload, ctx) => { sh(ctx).expenses = sh(ctx).expenses.filter((e) => e.id !== id) },
+      changed: (v: Record<string, string | number | null>, { undo, status }) => ({
+        text: status === 'undone' ? `Expense #${String(undo)} was removed again` : `Expense #${String(undo)} saved: ₹${v.amount} to ${v.vendor ?? 'unknown'} (${v.category ?? 'Other'})`,
+        link: { label: 'Open expenses', to: '/expenses' },
+      }),
     },
   },
   // What the open record is, so "what is due here?" needs no look-up.

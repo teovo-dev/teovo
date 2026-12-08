@@ -52,6 +52,17 @@ async function ask(text: string) {
 
 afterEach(() => { cleanup(); gate = undefined; localStorage.clear(); sessionStorage.clear() })
 
+describe('a reply cut off at the output limit', () => {
+  it('shows the words that carried on in the same paragraph, not a new one', async () => {
+    const cutOff = streamOf([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Riya owes ₹8' }, { type: 'text-end', id: 't' }, { type: 'finish', finishReason: { unified: 'length', raw: 'MAX_TOKENS' }, usage }])
+    const s = server([cutOff, say('80 in all.')])
+    mount({ fetch: s.fetch })
+    await ask('what does Riya owe?')
+    await screen.findByText('Riya owes ₹880 in all.')
+    expect(document.querySelectorAll('.tv-assistant .tv-text')).toHaveLength(1)
+  })
+})
+
 describe('one card for many records', () => {
   it('lists each record\'s change with the old value struck out, and a count', async () => {
     const s = server([call('raise', {}), say('Ready.')], true, {}, {
@@ -778,6 +789,43 @@ describe('AssistantPanel', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('read aloud that never starts tries the default voice, then says so and frees the button', async () => {
+    const tried: { lang: string; voice?: string }[] = []
+    let starts = false
+    class Utterance { lang = ''; voice?: { lang: string; name: string }; onstart?: () => void; onend?: () => void; onerror?: (e: { error: string }) => void; constructor(public text: string) {} }
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    // A browser whose speech is stuck: speak() takes the utterance and no event ever comes.
+    vi.stubGlobal('speechSynthesis', {
+      getVoices: () => [{ lang: 'en-IN', name: 'India' }],
+      speak: (u: Utterance) => { tried.push({ lang: u.lang, voice: u.voice?.name }); if (starts) u.onstart?.() },
+      cancel: () => {},
+    })
+    try {
+      const s = server([say('Riya owes ₹880.')], true, {}, { formats: { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' } })
+      mount({ fetch: s.fetch })
+      await ask('who owes?')
+      const button = await screen.findByRole('button', { name: 'Read aloud' })
+      vi.useFakeTimers()
+      fireEvent.click(button)
+      expect(screen.getByRole('button', { name: 'Stop reading' })).toBeTruthy()
+      act(() => { vi.advanceTimersByTime(4100) })
+      // Once more, in the browser's default voice.
+      expect(tried).toEqual([{ lang: 'en-IN', voice: 'India' }, { lang: '', voice: undefined }])
+      expect(screen.queryByRole('alert')).toBeNull()
+      act(() => { vi.advanceTimersByTime(4100) })
+      expect(screen.getByRole('alert').textContent).toContain('didn’t start reading')
+      expect(screen.getByRole('button', { name: 'Read aloud' })).toBeTruthy()
+      // A browser that does start is left alone: no second try, no message.
+      starts = true
+      tried.length = 0
+      fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }))
+      act(() => { vi.advanceTimersByTime(10_000) })
+      expect(tried).toHaveLength(1)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Stop reading' })).toBeTruthy()
+    } finally { vi.useRealTimers(); vi.unstubAllGlobals() }
+  })
+
   it('a thumbs down asks what was wrong, and the reason is saved with the rating', async () => {
     const s = server([say('Riya owes ₹500.'), say('Kabir owes ₹1,400.')])
     mount({ fetch: s.fetch })
@@ -1410,5 +1458,66 @@ describe('replies the app started', () => {
     expect(asked.className).toContain('tv-from-app')
     expect(asked.querySelector('.tv-from-app-label')?.textContent).toBe('Morning check')
     expect(asked.querySelector('[aria-label="Edit and send again"]')).toBeNull()
+  })
+})
+
+describe('modes: a menu of ways to answer', () => {
+  const modes = { quick: { label: 'Quick' }, thorough: { label: 'Thorough', description: 'Slower, for hard questions' } }
+  function Deep() { const { ask } = useAssistant(); return <button onClick={() => void ask('Why did sales drop?', { mode: 'thorough' })}>Analyse</button> }
+
+  it('shows the server’s modes, sends the picked one by name, and remembers it for this person', async () => {
+    const s = server([say('One.'), say('Two.'), say('Three.')], true, {}, { modes })
+    const view = render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} userKey="u1"><Deep /><AssistantPanel /></AssistantProvider>)
+    const menu = await screen.findByLabelText('How to answer') as HTMLSelectElement
+    expect(Array.from(menu.options).map((o) => o.textContent)).toEqual(['Quick', 'Thorough'])
+    expect(menu.value).toBe('quick')
+    await ask('sales today?')
+    await screen.findByText('One.')
+    await userEvent.selectOptions(menu, 'thorough')
+    await ask('why did they drop?')
+    await screen.findByText('Two.')
+    expect(s.bodies.filter((b) => b.message).map((b) => b.mode)).toEqual(['quick', 'thorough'])
+    // Kept under the person's key, so a reload starts on their pick and the next person on this device doesn't.
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('teovo:mode@'))).toHaveLength(1)
+    view.unmount()
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} userKey="u1"><AssistantPanel /></AssistantProvider>)
+    await waitFor(() => expect((screen.getByLabelText('How to answer') as HTMLSelectElement).value).toBe('thorough'))
+    cleanup()
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} userKey="someone-else"><AssistantPanel /></AssistantProvider>)
+    expect((await screen.findByLabelText('How to answer') as HTMLSelectElement).value).toBe('quick')
+  })
+
+  it('a button in the app can ask in a mode for one message, leaving the menu as it was', async () => {
+    const s = server([say('One.'), say('Two.')], true, {}, { modes })
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><Deep /><AssistantPanel /></AssistantProvider>)
+    await screen.findByLabelText('How to answer')
+    await userEvent.click(screen.getByRole('button', { name: 'Analyse' }))
+    await screen.findByText('One.')
+    await ask('and today?')
+    await screen.findByText('Two.')
+    expect(s.bodies.filter((b) => b.message).map((b) => b.mode)).toEqual(['thorough', 'quick'])
+    expect((screen.getByLabelText('How to answer') as HTMLSelectElement).value).toBe('quick')
+  })
+
+  it('shows no menu with one mode, with none, or when the app hides it', async () => {
+    const one = server([say('One.')], true, {}, { modes: { quick: modes.quick } })
+    mount({ fetch: one.fetch })
+    await ask('hi')
+    await screen.findByText('One.')
+    expect(screen.queryByLabelText('How to answer')).toBeNull()
+    expect(one.bodies.find((b) => b.message).mode).toBe('quick')
+    cleanup()
+    const none = server([say('One.')])
+    mount({ fetch: none.fetch })
+    await ask('hi')
+    await screen.findByText('One.')
+    expect(screen.queryByLabelText('How to answer')).toBeNull()
+    expect(none.bodies.find((b) => b.message)).not.toHaveProperty('mode')
+    cleanup()
+    const hidden = server([say('One.')], true, {}, { modes })
+    render(<AssistantProvider endpoint="/api/assistant" fetch={hidden.fetch}><AssistantPanel modes={false} /></AssistantProvider>)
+    await ask('hi')
+    await screen.findByText('One.')
+    expect(screen.queryByLabelText('How to answer')).toBeNull()
   })
 })

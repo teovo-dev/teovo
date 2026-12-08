@@ -21,6 +21,11 @@ export interface PruneOptions {
    * deletes them, not even a wipe. Once old entries are gone, the chain checks only from the oldest kept entry.
    */
   auditDays?: number
+  /**
+   * Also delete memory suggestions (tv_memories, status 'suggested') nobody kept or dropped for this many days. The
+   * server drops them too when their person next opens What I remember (memory.suggestionDays). Default: kept.
+   */
+  suggestionDays?: number
 }
 
 export interface PruneResult {
@@ -33,6 +38,8 @@ export interface PruneResult {
   cardEvents: number
   misses: number
   auditEntries: number
+  /** Memory suggestions nobody reviewed. */
+  suggestions: number
 }
 
 const daysOk = (name: string, n: number | undefined) => {
@@ -44,9 +51,9 @@ const daysOk = (name: string, n: number | undefined) => {
  * reports still work. Run it on a schedule (e.g. `npx teovo prune --days 90 --yes` in a nightly job).
  */
 export async function prune(query: Query, opts: PruneOptions): Promise<PruneResult> {
-  const { days, dryRun = false, fileDays, cardEventDays, missDays, auditDays } = opts
+  const { days, dryRun = false, fileDays, cardEventDays, missDays, auditDays, suggestionDays } = opts
   if (!Number.isFinite(days) || days < 1) throw new Error('prune: days must be 1 or more')
-  daysOk('fileDays', fileDays); daysOk('cardEventDays', cardEventDays); daysOk('missDays', missDays); daysOk('auditDays', auditDays)
+  daysOk('fileDays', fileDays); daysOk('cardEventDays', cardEventDays); daysOk('missDays', missDays); daysOk('auditDays', auditDays); daysOk('suggestionDays', suggestionDays)
   const has = async (t: string) => (await query(`select to_regclass($1) is not null as ok`, [t])).rows[0].ok as boolean
   const old = `select t.id from tv_threads t
     where t.created_at < now() - make_interval(days => $1)
@@ -75,5 +82,7 @@ export async function prune(query: Query, opts: PruneOptions): Promise<PruneResu
       ? await count(`select 1 from tv_audit where at::timestamptz < now() - make_interval(days => $1)`, [auditDays])
       : Number((await query('select tv_prune_audit($1) as n', [auditDays])).rows[0].n)
   }
-  return { threads, usageRows, files: filesGone, filesInStore, cardEvents, misses, auditEntries }
+  const suggestions = suggestionDays === undefined || !(await has('tv_memories')) ? 0
+    : await run(`delete from tv_memories where status = 'suggested' and ${older('created_at')}`, [suggestionDays])
+  return { threads, usageRows, files: filesGone, filesInStore, cardEvents, misses, auditEntries, suggestions }
 }

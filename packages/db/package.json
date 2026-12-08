@@ -1,6 +1,6 @@
 {
   "name": "@teovo/db",
-  "version": "0.2.2",
+  "version": "0.2.4",
   "description": "Teovo Postgres tables, migrations and storage adapters",
   "license": "MIT",
   "type": "module",
@@ -31,11 +31,11 @@
     "access": "public"
   },
   "dependencies": {
-    "@teovo/server": "^0.2.2",
-    "ai": "^7.0.183"
+    "@teovo/server": "^0.2.4",
+    "ai": "^7.0.186"
   },
   "devDependencies": {
-    "@supabase/supabase-js": "^2.109.0",
+    "@supabase/supabase-js": "^2.120.0",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.1"
   },
