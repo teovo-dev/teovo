@@ -57,6 +57,11 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
 - **Files are private.** A picture or document is served only to the person who sent it, with `nosniff`, a private cache and
   `content-security-policy: sandbox`; only raster images (PNG, JPEG, GIF, WebP, AVIF, BMP) open in place, anything
   else (SVG, HTML, PDF, Word) downloads. A reply carried on by another server loads back only the person's own pictures.
+  The one other reader is an admin with the `runs` power, through the run viewer (GET …/runs/:id/files/:fileId): only
+  a file of that run's own conversation in their tenant, served the same way, and each opening is on the audit trail
+  (`run-detail.test.ts`). The run viewer's cards are redacted like the run log, and what `apply` kept for undo never
+  leaves the server; what a card changed comes only from the app's own `cards[kind].changed`, run as the admin
+  through `asUser`, with its link kept to the app's own paths.
 - **No shared caches.** Every other answer (the chat stream, polls, conversations, cards, admin lists, errors) says
   `private, no-store`, so a CDN or proxy in front of the app (Firebase Hosting, a company proxy) keeps no copy to
   show someone else. `no-store.test.ts`.

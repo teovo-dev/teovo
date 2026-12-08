@@ -17,6 +17,11 @@ const call = (toolName: string, input: unknown) => streamOf([
   { type: 'tool-call', toolCallId: `c-${toolName}`, toolName, input: JSON.stringify(input) },
   { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage },
 ] as LanguageModelV4StreamPart[])
+/** Text the provider cut off at the model's output limit. */
+const cut = (text: string) => streamOf([
+  { type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: text }, { type: 'text-end', id: 't' },
+  { type: 'finish', finishReason: { unified: 'length', raw: 'MAX_TOKENS' }, usage },
+] as LanguageModelV4StreamPart[])
 const model = (...steps: ReturnType<typeof say>[]) => new MockLanguageModelV4({ doStream: steps as never })
 const failing = (id = 'broken') => new MockLanguageModelV4({ modelId: id, doStream: async () => { throw new Error('model down') } })
 
@@ -138,6 +143,42 @@ describe('createAssistant', () => {
     expect(JSON.stringify(m.doStreamCalls[2]!.prompt)).toContain('"toolName":"get_order"')
     expect(reply.parts.filter((p) => p.type === 'data-action')).toHaveLength(1)
     expect(textOf(reply)).toBe('Order 142 has ₹880 due.')
+  })
+
+  it('carries on once, as one piece of text, when the provider cut the reply off at the output limit', async () => {
+    const m = model(cut('Order 142 has ₹8'), say('80 due, and nothing is paid yet.'))
+    const { teovo, storage } = setup([m])
+    const res = await post(teovo, { message: userMessage('what is due on 142?') })
+    const reply = await finalMessage(res)
+    expect(m.doStreamCalls).toHaveLength(2)
+    // It picks up from what it wrote, tools still on, told only that it was cut off.
+    const second = JSON.stringify(m.doStreamCalls[1]!.prompt)
+    expect(second).toContain('Order 142 has ₹8')
+    expect(second).toContain('cut off at its length limit')
+    expect(m.doStreamCalls[1]!.toolChoice).not.toEqual({ type: 'none' })
+    // The words that follow are marked for the panel, and saved joined to the text before them; the note is not kept.
+    const texts = reply.parts.filter((p) => p.type === 'text') as { text: string; providerMetadata?: unknown }[]
+    expect(texts.map((t) => t.providerMetadata)).toEqual([undefined, { teovo: { carriesOn: true } }])
+    const saved = await storage.listMessages(res.headers.get('x-teovo-thread')!)
+    expect(saved.map((x) => x.role)).toEqual(['user', 'assistant'])
+    expect(saved[1]!.parts.filter((p) => p.type === 'text')).toEqual([expect.objectContaining({ text: 'Order 142 has ₹880 due, and nothing is paid yet.' })])
+    expect(JSON.stringify(saved)).not.toContain('carriesOn')
+    expect(JSON.stringify(saved)).not.toContain('cut off at its length limit')
+  })
+
+  it('leaves a reply cut off a second time as it is', async () => {
+    const m = model(cut('One, two, '), cut('three, four, '), say('never asked for'))
+    const { teovo } = setup([m])
+    const reply = await finalMessage(await post(teovo, { message: userMessage('count') }))
+    expect(m.doStreamCalls).toHaveLength(2)
+    expect(textOf(reply)).toBe('One, two, three, four, ')
+  })
+
+  it('does not carry on a reply that ended by itself', async () => {
+    const whole = model(say('Done.'), say('never asked for'))
+    const reply = await finalMessage(await post(setup([whole]).teovo, { message: userMessage('hi') }))
+    expect(whole.doStreamCalls).toHaveLength(1)
+    expect(textOf(reply)).toBe('Done.')
   })
 
   it('never offers a tool to a role that may not use it', async () => {

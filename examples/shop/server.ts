@@ -463,6 +463,15 @@ const teovo = createAssistant({
         return { undo: { no, id } }
       },
       undo: (u, _payload, ctx) => { const { no, id } = u as { no: number; id: number }; const o = sh(ctx).order(no); o.payments = o.payments.filter((p) => p.id !== id) },
+      // For the admin's run viewer: what this card did, read from the shop now, with a link to the order.
+      changed: ({ amount }: { amount: number }, { undo, status }, ctx) => {
+        const { no, id } = undo as { no: number; id: number }
+        const o = sh(ctx).order(no)
+        return {
+          text: status === 'undone' ? `Payment ₹${amount} on order #${no} was taken back` : `Payment #${id} of ₹${amount} recorded on order #${no}; it has now been paid ₹${paid(o)} of ₹${o.total}`,
+          link: { label: `Open order #${no}`, to: `/orders/${no}` },
+        }
+      },
     },
     settle_orders: {
       apply: ({ nos }: { nos: number[] }, ctx) => {
@@ -508,6 +517,10 @@ const teovo = createAssistant({
         return { undo: sh(ctx).addExpense({ amount: Number(v.amount), vendor: String(v.vendor ?? ''), category: String(v.category ?? 'Other'), date: String(v.date || today()), method: (String(v.method ?? 'Cash') as Method) }) }
       },
       undo: (id, _payload, ctx) => { sh(ctx).expenses = sh(ctx).expenses.filter((e) => e.id !== id) },
+      changed: (v: Record<string, string | number | null>, { undo, status }) => ({
+        text: status === 'undone' ? `Expense #${String(undo)} was removed again` : `Expense #${String(undo)} saved: ₹${v.amount} to ${v.vendor ?? 'unknown'} (${v.category ?? 'Other'})`,
+        link: { label: 'Open expenses', to: '/expenses' },
+      }),
     },
   },
   // What the open record is, so "what is due here?" needs no look-up.

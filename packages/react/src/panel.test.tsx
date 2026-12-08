@@ -52,6 +52,17 @@ async function ask(text: string) {
 
 afterEach(() => { cleanup(); gate = undefined; localStorage.clear(); sessionStorage.clear() })
 
+describe('a reply cut off at the output limit', () => {
+  it('shows the words that carried on in the same paragraph, not a new one', async () => {
+    const cutOff = streamOf([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Riya owes ₹8' }, { type: 'text-end', id: 't' }, { type: 'finish', finishReason: { unified: 'length', raw: 'MAX_TOKENS' }, usage }])
+    const s = server([cutOff, say('80 in all.')])
+    mount({ fetch: s.fetch })
+    await ask('what does Riya owe?')
+    await screen.findByText('Riya owes ₹880 in all.')
+    expect(document.querySelectorAll('.tv-assistant .tv-text')).toHaveLength(1)
+  })
+})
+
 describe('one card for many records', () => {
   it('lists each record\'s change with the old value struck out, and a count', async () => {
     const s = server([call('raise', {}), say('Ready.')], true, {}, {
