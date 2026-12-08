@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.6
+
 ### Fixed
 
 - **"I could not put an answer together" after a turn whose tool calls never ran.** Gemini can end a turn with tool
