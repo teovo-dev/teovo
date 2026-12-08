@@ -32,10 +32,10 @@
   },
   "dependencies": {
     "@teovo/server": "^0.2.4",
-    "ai": "^7.0.183"
+    "ai": "^7.0.186"
   },
   "devDependencies": {
-    "@supabase/supabase-js": "^2.109.0",
+    "@supabase/supabase-js": "^2.120.0",
     "@types/pg": "^8.23.1",
     "pg": "^8.23.1"
   },
