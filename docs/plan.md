@@ -44,7 +44,7 @@ Each phase ends with a test in a real app.
    1. **Threat model.** The service's threats and promises go in [security](security.md) before any code.
       - Ends when: security.md has a Cloud section, each promise naming the test it will get.
    2. **Cloud data, private beta, free.** A private `teovo-cloud` repository (organisations, projects, API keys, one
-      Postgres with a project id on every row, the dashboard). Here: a `@teovo/cloud` package with `cloudStorage` and
+      Postgres with a schema and a database role of its own per project, the dashboard). Here: a `@teovo/cloud` package with `cloudStorage` and
       `cloudFiles`, and `teovo login` and `teovo link` in the CLI.
       - Ends when: the example shop and scobly run on it with no `tv_` tables of their own, and a long run resumes
         after its server is killed.
