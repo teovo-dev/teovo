@@ -669,6 +669,10 @@ const memoryPins: Migration = {
   sql: `alter table tv_memories add column if not exists pinned boolean not null default false;`,
 }
 
+/** A signature column for stores the app doesn't run itself (@teovo/cloud): on memories, and on cards (their state). */
+const memorySeals: Migration = { id: '0038_memory_seals', sql: `alter table tv_memories add column if not exists seal text;` }
+const cardSeals: Migration = { id: '0039_card_seals', sql: `alter table tv_proposals add column if not exists seal text;` }
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -697,6 +701,8 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   list.push(threadPins)
   if (options.features?.files) list.push(filesOutliveThreads)
   list.push(usageGuard, auditTrail, changeLevels, memories, reports, runMode, memoryPins)
+  list.push(memorySeals)
+  if (options.features?.proposals) list.push(cardSeals)
   // Last: who may do what, over every table above (its id changes when the tables or the rules do).
   const every = [...tables, ...later, 'tv_run_events', 'tv_audit', 'tv_memories', 'tv_reports']
   list.push(accessMigration(every, options.rls))

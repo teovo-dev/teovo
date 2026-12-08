@@ -58,6 +58,11 @@ export interface Memory {
   lastUsedAt?: string
   /** Always given to replies, before the ones picked for the question (its person pins their own, admins the business ones). */
   pinned?: boolean
+  /**
+   * A signature the app keeps with it, for a store the app doesn't run itself (@teovo/cloud's sealedStorage writes
+   * and checks it). Teovo's own code never reads it, and it is never sent to the browser.
+   */
+  seal?: string
 }
 
 export interface StoredCard extends Proposal {
@@ -88,6 +93,11 @@ export interface StoredCard extends Proposal {
    * the person's role may still use it and that it is not switched off.
    */
   source?: string
+  /**
+   * A signature over the card's state (its status and who decided), for a store the app doesn't run itself
+   * (@teovo/cloud's sealedStorage writes and checks it). Never sent to the browser.
+   */
+  seal?: string
   /** Only in the answer to a confirm, never stored: what applying it said, e.g. "Sale #12 saved". */
   note?: string
   /** Only in the answer to a confirm, never stored: where to see the result, e.g. { label: 'Open', to: '/sales/12' }. */
@@ -97,7 +107,7 @@ export interface StoredCard extends Proposal {
 export type CardStatus = 'shown' | 'confirmed' | 'skipped' | 'undone' | 'expired' | 'waiting_for_approval'
 
 /** The fields a decision changes. */
-export type CardPatch = Partial<Pick<StoredCard, 'status' | 'decidedBy' | 'decidedAt' | 'reversible' | 'undo' | 'undoneAt' | 'recordVersion'>>
+export type CardPatch = Partial<Pick<StoredCard, 'status' | 'decidedBy' | 'decidedAt' | 'reversible' | 'undo' | 'undoneAt' | 'recordVersion' | 'seal'>>
 
 /**
  * Where the kit keeps conversations and cards. @teovo/db provides the Postgres version; `memoryStorage` is for
@@ -210,7 +220,7 @@ export interface Storage {
   /** Every active business memory in a tenant, for its admins. */
   listBusinessMemories?(tenantId: string): Promise<Memory[]>
   saveMemory?(m: Memory): Promise<void>
-  updateMemory?(tenantId: string, id: string, patch: { text?: string; status?: 'active'; pinned?: boolean }): Promise<Memory | null>
+  updateMemory?(tenantId: string, id: string, patch: { text?: string; status?: 'active'; pinned?: boolean; seal?: string }): Promise<Memory | null>
   deleteMemory?(tenantId: string, id: string): Promise<Memory | null>
   /** These memories were given to a reply: count it. */
   usedMemories?(tenantId: string, ids: string[]): Promise<void>
@@ -427,7 +437,7 @@ export function memoryStorage() {
     async updateMemory(tenantId, id, patch) {
       const m = memories.get(id)
       if (!m || m.tenantId !== tenantId) return null
-      Object.assign(m, { ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}), updatedAt: new Date().toISOString() })
+      Object.assign(m, { ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}), ...(patch.seal !== undefined ? { seal: patch.seal } : {}), updatedAt: new Date().toISOString() })
       return { ...m }
     },
     async deleteMemory(tenantId, id) {

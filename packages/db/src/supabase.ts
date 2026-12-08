@@ -28,13 +28,14 @@ const card = (r: any): StoredCard => {
   if (r.record_version) c.recordVersion = r.record_version
   if (r.untrusted_sources) c.untrustedSources = r.untrusted_sources
   if (r.source) c.source = r.source
+  if (r.seal) c.seal = r.seal
   if (r.fields) c.fields = r.fields
   if (r.items) c.items = r.items
   if (r.lines) c.lines = r.lines
   if (r.version !== null && r.version !== undefined) c.version = r.version
   return c
 }
-const COLUMN: Record<keyof CardPatch, string> = { status: 'status', decidedBy: 'decided_by', decidedAt: 'decided_at', reversible: 'reversible', undo: 'undo', undoneAt: 'undone_at', recordVersion: 'record_version' }
+const COLUMN: Record<keyof CardPatch, string> = { status: 'status', decidedBy: 'decided_by', decidedAt: 'decided_at', reversible: 'reversible', undo: 'undo', undoneAt: 'undone_at', recordVersion: 'record_version', seal: 'seal' }
 const thread = (r: any): Thread => ({
   id: r.id, tenantId: r.tenant_id, userId: r.user_id, title: r.title, createdAt: new Date(r.created_at).toISOString(),
   ...(r.summary && r.summary_upto ? { summary: { text: r.summary, upTo: r.summary_upto } } : {}),
@@ -397,6 +398,8 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       await ok(db.from('tv_memories').upsert({
         id: m.id, tenant_id: m.tenantId, user_id: m.userId, business: m.business, text: m.text, status: m.status, created_by: m.createdBy,
         created_role: m.createdRole ?? null, outside: m.outside ?? null, thread_id: m.threadId ?? null, pinned: m.pinned === true, ...(m.createdAt ? { created_at: m.createdAt } : {}), updated_at: new Date().toISOString(),
+        // Only when there is one: a database that hasn't run migration 0038 yet still saves.
+        ...(m.seal ? { seal: m.seal } : {}),
       }, { onConflict: 'id' }))
     },
     async updateMemory(tenantId, id, patch) {
@@ -405,6 +408,7 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       if (patch.text !== undefined) set.text = patch.text
       if (patch.status) set.status = patch.status
       if (patch.pinned !== undefined) set.pinned = patch.pinned
+      if (patch.seal) set.seal = patch.seal
       const rows = await ok(db.from('tv_memories').update(set).eq('tenant_id', tenantId).eq('id', id).select('*'))
       return rows[0] ? memoryRow(rows[0]) : null
     },
@@ -475,6 +479,7 @@ function memoryRow(r: any): Memory {
     ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
     createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString(), uses: Number(r.uses ?? 0),
     ...(r.last_used_at ? { lastUsedAt: new Date(r.last_used_at).toISOString() } : {}), ...(r.pinned ? { pinned: true } : {}),
+    ...(r.seal ? { seal: r.seal } : {}),
   }
 }
 

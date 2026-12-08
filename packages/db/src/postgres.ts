@@ -17,13 +17,14 @@ const card = (r: any): StoredCard => {
   if (r.record_version) c.recordVersion = r.record_version
   if (r.untrusted_sources) c.untrustedSources = r.untrusted_sources
   if (r.source) c.source = r.source
+  if (r.seal) c.seal = r.seal
   if (r.fields) c.fields = r.fields
   if (r.items) c.items = r.items
   if (r.lines) c.lines = r.lines
   if (r.version !== null && r.version !== undefined) c.version = r.version
   return c
 }
-const COLUMN: Record<keyof CardPatch, string> = { status: 'status', decidedBy: 'decided_by', decidedAt: 'decided_at', reversible: 'reversible', undo: 'undo', undoneAt: 'undone_at', recordVersion: 'record_version' }
+const COLUMN: Record<keyof CardPatch, string> = { status: 'status', decidedBy: 'decided_by', decidedAt: 'decided_at', reversible: 'reversible', undo: 'undo', undoneAt: 'undone_at', recordVersion: 'record_version', seal: 'seal' }
 
 /** A tv_runs row (with title and usage joined in) as the run viewer shows it. */
 export const runSummary = (r: any, usage: Totals): RunSummary => ({
@@ -338,15 +339,17 @@ export function postgresStorage(query: Query): Storage {
       return r.rows.map(memory)
     },
     async saveMemory(m) {
-      await query(`insert into tv_memories (id, tenant_id, user_id, business, text, status, created_by, created_role, outside, thread_id, pinned${m.createdAt ? ', created_at' : ''})
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${m.createdAt ? ', $12' : ''})
-        on conflict (id) do update set text = excluded.text, status = excluded.status, pinned = excluded.pinned, updated_at = now()`,
-      [m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, m.createdRole ?? null, json(m.outside), m.threadId ?? null, m.pinned === true, ...(m.createdAt ? [m.createdAt] : [])])
+      // The seal column (migration 0038) is written only when there is one to write, so a database that hasn't run it yet still saves.
+      const more = [...(m.createdAt ? [['created_at', m.createdAt] as const] : []), ...(m.seal ? [['seal', m.seal] as const] : [])]
+      await query(`insert into tv_memories (id, tenant_id, user_id, business, text, status, created_by, created_role, outside, thread_id, pinned${more.map(([c]) => `, ${c}`).join('')})
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${more.map((_, i) => `, $${i + 12}`).join('')})
+        on conflict (id) do update set text = excluded.text, status = excluded.status, pinned = excluded.pinned, updated_at = now()${m.seal ? ', seal = excluded.seal' : ''}`,
+      [m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, m.createdRole ?? null, json(m.outside), m.threadId ?? null, m.pinned === true, ...more.map(([, v]) => v)])
     },
     async updateMemory(tenantId, id, patch) {
       if (!UUID_RE.test(id)) return null
-      const r = await query(`update tv_memories set text = coalesce($3, text), status = coalesce($4, status), pinned = coalesce($5, pinned), updated_at = now() where tenant_id = $1 and id = $2 returning *`,
-        [tenantId, id, patch.text ?? null, patch.status ?? null, patch.pinned ?? null])
+      const r = await query(`update tv_memories set text = coalesce($3, text), status = coalesce($4, status), pinned = coalesce($5, pinned)${patch.seal ? ', seal = $6' : ''}, updated_at = now() where tenant_id = $1 and id = $2 returning *`,
+        [tenantId, id, patch.text ?? null, patch.status ?? null, patch.pinned ?? null, ...(patch.seal ? [patch.seal] : [])])
       return r.rows[0] ? memory(r.rows[0]) : null
     },
     async deleteMemory(tenantId, id) {
@@ -468,6 +471,7 @@ function memory(r: any): Memory {
     ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
     createdAt: isoOf(r.created_at)!, updatedAt: isoOf(r.updated_at)!, uses: Number(r.uses ?? 0), ...(r.last_used_at ? { lastUsedAt: isoOf(r.last_used_at)! } : {}),
     ...(r.pinned ? { pinned: true } : {}),
+    ...(r.seal ? { seal: r.seal } : {}),
   }
 }
 

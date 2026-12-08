@@ -1,5 +1,5 @@
 import type { UIMessage } from 'ai'
-import { canonical, type CardPatch, type ClaimedRun, type RunJob, type RunQueue, type Storage, type StoredCard, type TenantSettings } from '@teovo/server'
+import { canonical, type CardPatch, type ClaimedRun, type Memory, type RunJob, type RunQueue, type Storage, type StoredCard, type TenantSettings } from '@teovo/server'
 
 // A store the app doesn't run itself must not be able to change what the app then acts on. The app signs, with a
 // secret only it holds, what its server acts on straight from the store:
@@ -8,11 +8,14 @@ import { canonical, type CardPatch, type ClaimedRun, type RunJob, type RunQueue,
 //   - a queued reply's job: who a worker runs it as
 //   - a tenant's settings: its notes for the model, the tools it switched off, how far its changes may go
 //   - each message of a conversation: what the model reads as its own history
+//   - a card's state: its status and who decided it (who asked for an approval), so nobody approves their own
+//   - each memory: what every later reply is told to keep in mind
 //
-// Each signature is kept inside a JSON field the store already has, so no table changes. A value whose signature
+// A signature is kept inside a JSON field the store already has, or in the `seal` column of cards and memories
+// (migrations 0038 and 0039). A value whose signature
 // doesn't check is refused (SealError), never used. What this can't stop: the store handing back an older value that
-// was truly signed, or none at all, or leaving messages out. Memory, summaries (already given to the model as
-// outside text), who decided a card and usage are not signed.
+// was truly signed, or none at all, or leaving messages or memories out. Summaries (already given to the model as
+// outside text) and usage are not signed.
 
 const SEAL = '~seal'
 const enc = new TextEncoder()
@@ -46,8 +49,11 @@ function signer(secret: string | readonly string[]) {
   }
 }
 
-const cardBody = (c: StoredCard, payload: unknown, firstVersion: unknown) =>
-  ['card', c.id, c.threadId, c.runId, c.kind, c.title, n(c.before), n(c.after), payload ?? null, n(c.untrustedSources), n(c.fields), n(c.items), c.version ?? null, n(c.lines), n(c.source), n(firstVersion)]
+const cardBody = (c: StoredCard, payload: unknown, first: { v0?: unknown; s0?: unknown; b0?: unknown }) =>
+  ['card', c.id, c.threadId, c.runId, c.kind, c.title, n(c.before), n(c.after), payload ?? null, n(c.untrustedSources), n(c.fields), n(c.items), c.version ?? null, n(c.lines), n(c.source), n(first.v0), first.s0 ?? null, n(first.b0)]
+/** A card's state after a change of status. `who` is who decided, when that change set it; otherwise it stays as it was. */
+const stateBody = (id: string, status: unknown, setsWho: boolean, who: unknown) => ['state', id, status, setsWho ? n(who) : '~kept']
+const memoryBody = (m: Memory) => ['memory', m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, n(m.createdRole), m.outside?.length ? m.outside : null, n(m.threadId), m.pinned === true]
 /** What a decision added: the undo data, and (when the decision set them) the record's fingerprint and whether it can be undone. */
 const decisionBody = (id: string, d: { u?: unknown; v?: unknown; r?: unknown }) => ['decision', id, d.u ?? null, 'v' in d, n(d.v), 'r' in d, d.r ?? null]
 const messageBody = (threadId: string, m: UIMessage, metadata: Record<string, unknown>) => ['message', threadId, m.id, m.role, m.parts, Object.keys(metadata).length ? metadata : null]
@@ -64,8 +70,12 @@ export function sealedStorage<S extends Storage>(storage: S, secret: string | re
 
   async function open<C extends StoredCard>(card: C): Promise<C> {
     const w = card.payload
-    if (!isObject(w) || !(SEAL in w) || !(await check(cardBody(card, w.p, w.v0), w[SEAL]))) throw new SealError(`card ${card.id}`)
+    if (!isObject(w) || !(SEAL in w) || !(await check(cardBody(card, w.p, w), w[SEAL]))) throw new SealError(`card ${card.id}`)
     const out: C = { ...card, payload: w.p }
+    // Its status and who decided: as the last change of status signed them, or as the card was made.
+    const state = typeof card.seal === 'string' ? card.seal.split(':') : null
+    if (state ? !(await check(stateBody(card.id, card.status, state[0] === 'w', card.decidedBy), state[1])) : card.status !== w.s0 || n(card.decidedBy) !== n(w.b0)) throw new SealError(`card ${card.id}'s status`)
+    delete out.seal
     const d = card.undo
     if (isObject(d) && SEAL in d) {
       // Decided: the undo data, and what the decision set, must be what the app wrote then.
@@ -78,6 +88,15 @@ export function sealedStorage<S extends Storage>(storage: S, secret: string | re
       throw new SealError(`card ${card.id}'s state`)
     }
     return out
+  }
+
+  const known = new Map<string, { m: Memory; until: number }>()
+  async function openMemory(m: Memory): Promise<Memory> {
+    if (!(await check(memoryBody(m), m.seal))) throw new SealError(`memory ${m.id}`)
+    const { seal: _, ...rest } = m
+    if (known.size > 5000) known.clear()
+    known.set(m.id, { m: rest, until: Date.now() + 300_000 })
+    return rest
   }
 
   async function openJob(id: string, job: RunJob): Promise<RunJob> {
@@ -112,8 +131,9 @@ export function sealedStorage<S extends Storage>(storage: S, secret: string | re
 
   const sealed: Partial<Storage> = {
     async saveCard(card) {
-      const v0 = n(card.recordVersion)
-      await storage.saveCard({ ...card, payload: { [SEAL]: await sign(cardBody(card, card.payload, v0)), v0, p: card.payload } })
+      const first = { v0: n(card.recordVersion), s0: card.status, b0: n(card.decidedBy) }
+      const { seal: _, ...rest } = card
+      await storage.saveCard({ ...rest, payload: { [SEAL]: await sign(cardBody(card, card.payload, first)), ...first, p: card.payload } })
     },
     async getCard(tenantId, userId, id) { const c = await storage.getCard(tenantId, userId, id); return c && open(c) },
     async listCards(threadId) { return Promise.all((await storage.listCards(threadId)).map(open)) },
@@ -121,13 +141,31 @@ export function sealedStorage<S extends Storage>(storage: S, secret: string | re
     ...(storage.listWaitingCards ? { async listWaitingCards(tenantId: string, limit: number) { return Promise.all((await storage.listWaitingCards!(tenantId, limit)).map(open)) } } : {}),
     async updateCard(id, from, patch) {
       let p: CardPatch = patch
+      if ('status' in patch) p = { ...p, seal: `${'decidedBy' in patch ? 'w' : '-'}:${await sign(stateBody(id, patch.status, 'decidedBy' in patch, patch.decidedBy))}` }
       if ('undo' in patch || 'recordVersion' in patch || 'reversible' in patch) {
         const d = { u: patch.undo ?? null, ...('recordVersion' in patch ? { v: n(patch.recordVersion) } : {}), ...('reversible' in patch ? { r: patch.reversible ?? null } : {}) }
-        p = { ...patch, undo: { ...d, [SEAL]: await sign(decisionBody(id, d)) } }
+        p = { ...p, undo: { ...d, [SEAL]: await sign(decisionBody(id, d)) } }
       }
       const c = await storage.updateCard(id, from, p)
       return c && open(c)
     },
+    // Memories go into every later reply. Each is signed whole; changing one needs the one being changed, which
+    // the app has just listed (it always lists before it changes), so it is kept here for a few minutes.
+    ...(storage.listMemories ? { async listMemories(tenantId: string, userId: string) { return Promise.all((await storage.listMemories!(tenantId, userId)).map(openMemory)) } } : {}),
+    ...(storage.listBusinessMemories ? { async listBusinessMemories(tenantId: string) { return Promise.all((await storage.listBusinessMemories!(tenantId)).map(openMemory)) } } : {}),
+    ...(storage.saveMemory ? { async saveMemory(m: Memory) { const { seal: _, ...rest } = m; await storage.saveMemory!({ ...rest, seal: await sign(memoryBody(m)) }) } } : {}),
+    ...(storage.updateMemory ? {
+      async updateMemory(tenantId: string, id: string, patch: { text?: string; status?: 'active'; pinned?: boolean }) {
+        const seen = known.get(id)
+        const now = seen && seen.until > Date.now() && seen.m.tenantId === tenantId ? seen.m
+          : (await Promise.all((await storage.listBusinessMemories?.(tenantId) ?? []).map(openMemory))).find((m) => m.id === id)
+        if (!now) throw new SealError(`memory ${id} (it must be listed before it is changed)`)
+        const next: Memory = { ...now, ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}) }
+        const saved = await storage.updateMemory!(tenantId, id, { ...patch, seal: await sign(memoryBody(next)) })
+        return saved && openMemory(saved)
+      },
+    } : {}),
+    ...(storage.deleteMemory ? { async deleteMemory(tenantId: string, id: string) { known.delete(id); const m = await storage.deleteMemory!(tenantId, id); if (!m) return null; const { seal: _, ...rest } = m; return rest } } : {}),
     // A conversation is what the model reads as its own history, so each message is signed with its conversation:
     // the store can't add one, change one, or move one in from elsewhere. It can still leave some out.
     async saveMessages(threadId, messages) {

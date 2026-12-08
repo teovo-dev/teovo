@@ -156,8 +156,9 @@ cloud data, the app still runs `@teovo/server`, its tools and `apply`; only the 
 `@teovo/cloud/endpoint`), which finds the project from its key and passes the call to that project's own storage.
 
 **Status: the client, the endpoint and the projects behind it (a schema, a role and hashed keys per project, on
-Postgres) are built. The service around them (sign-up, the dashboard, billing, where it runs) is not, so every row
-about running the service is a gap.** Nothing here is offered to customers yet.
+Postgres) are built, and so is a first version of the service around them, in a private repository: accounts,
+organisations, projects, keys and the month's usage. It takes no payment, checks no email address and runs nowhere
+yet, so rows about running the service are still gaps.** Nothing here is offered to customers yet.
 
 What changes for the six promises above: nothing in how they are enforced, because the app's server still enforces
 them. What is new is a second party holding the data, and a key that opens it.
@@ -169,7 +170,7 @@ them. What is new is a second party holding the data, and a key that opens it.
 | C3 | **The key stays on the server.** | The endpoint refuses any request that carries an `Origin` header (a browser sent it). The client refuses to start in a browser, refuses a plain `http` address except on the local machine, sends the key only in a header, and follows no redirect. | `cloud.test.ts` |
 | C4 | **A failure tells the caller nothing about the data.** | Every error from the storage is answered with one fixed sentence and a reference; the real error goes only to the service's own log (`onError`). Answers are `no-store`. | `cloud.test.ts` |
 | C5 | **Teovo Cloud holds no way into the app's own data.** | No call carries a database credential, an admin key or a user's token. A tenant's model key arrives already encrypted with the app's secret (`tenantKeys.secret`), which never leaves the app. | `keys.test.ts` for the encryption; the rest is the shape of the protocol |
-| C6 | **Teovo Cloud can't change what the app acts on.** | The app signs cards, the undo data, queued jobs and tenant settings with `secret`, which never leaves it, and refuses any of them that comes back changed. `cloudStorage` won't start without the secret. | `seal.test.ts`. Also signed: every message of a conversation. Not covered yet: an older state handed back, memory, and who decided a card (in the threats below) |
+| C6 | **Teovo Cloud can't change what the app acts on.** | The app signs cards, the undo data, queued jobs and tenant settings with `secret`, which never leaves it, and refuses any of them that comes back changed. `cloudStorage` won't start without the secret. | `seal.test.ts`. Also signed: every message of a conversation, every memory, and each card's status and who decided it. Not covered: an older state handed back (in the threats below) |
 
 Threats that come with a hosted store:
 
@@ -187,11 +188,22 @@ Threats that come with a hosted store:
 | The store changing a tenant's settings | The same person rewrites the tenant's notes (which go into the system prompt), switches a tool back on, or lets a kind of change apply without Confirm | Settings are signed with the tenant's id when saved; changed ones, or another tenant's, are refused and that tenant's replies stop until an admin saves them again. Settings can then only be changed through the app, not from Teovo Cloud's dashboard | Built (`seal.test.ts`) |
 | The store handing back an older state | A confirmed card is given back as still waiting, so a second Confirm applies it twice; a tenant's settings row is removed, so tools it switched off are on again; messages are left out of a conversation | A signature can't show that something is out of date. An applier with `current` refuses a Confirm when the record changed since the card was made, which stops the double apply for those kinds | **Gap.** Partly covered (`current`) |
 | The store putting words in a conversation | The same person adds a message to a conversation, changes one, or moves one in from another conversation, to tell the model what to do | Each message is signed with its conversation's id; a conversation holding one that doesn't check is refused whole | Built (`seal.test.ts`) |
-| The store putting words in memory | The same person adds or rewrites a memory, which goes into every later reply | **Nothing yet.** A memory has no field to keep a signature in; it needs a column of its own. A card made because of it still waits for Confirm, but a `risk: 'low'` or `'none'` change would apply itself. (A conversation's summary is already given to the model as outside text.) | **Gap.** To close before any app other than our own uses cloud data with `memory` on |
-| The store changing who decided a card | An approval request's requester is rewritten, so someone approves their own request | **Nothing yet.** Status, who decided and when are not signed; they need a column of their own | **Gap.** To close before any app other than our own uses cloud data with `approval` |
+| The store putting words in memory | The same person adds or rewrites a memory, which goes into every later reply, or hands one person's memory to another | Each memory is signed whole (its words, whose it is, whether it is the business's, whether it is pinned), in a `seal` column (migration 0038). A list holding one that doesn't check is refused. (A conversation's summary is already given to the model as outside text.) | Built (`seal.test.ts`; on Postgres in `projects.test.ts`) |
+| The store changing who decided a card | An approval request's requester is rewritten so someone approves their own request, or a card's status is set to confirmed | Every change of a card's status is signed with who decided, in a `seal` column (migration 0039); a card whose status or decider doesn't check is refused. When it was decided is not signed | Built (`seal.test.ts`; on Postgres in `projects.test.ts`) |
 | The store rewriting the audit trail | An entry is changed or removed | `verifyTrail` shows a changed or missing entry in the chain. It can't show entries cut from the end | Built for changes (`trail.test.ts`); the cut tail is a **gap** |
 | Teovo Cloud reading conversations | Staff, or a breach of the service | It holds them, so it can read them. `redact` still hides personal details before anything is stored. Encryption at rest, access rules for staff and deletion on request belong to the service | **Gap, service not built** |
 | A write counted twice | A call times out, is sent again, and usage or a queue claim is counted twice | The client never sends a call again by itself; the caller sees the failure | Built (`cloud.test.ts`) |
+
+The service's own pages (the private `teovo-cloud` repository; its tests run it on a real port against Postgres):
+
+| Threat | What stops it | Status |
+| --- | --- | --- |
+| Another site making a signed-in browser act | A change is accepted only with an `Origin` that is the service's own; the session cookie is `SameSite=Lax` and `HttpOnly` | Built |
+| One organisation reaching another's project or key | A project is looked up only among the signed-in person's organisation's; a key can be revoked only from its own project's page; anything else is a 404 | Built |
+| A stolen database copy giving passwords, sessions or keys | Passwords are scrypt hashes with a salt each; sessions and project keys are kept only as hashes | Built |
+| Guessing a password | Ten wrong tries for an email in ten minutes stop further tries; a wrong password and an unknown email get the same answer | Built. Counted per email only, so someone can lock a known email out for ten minutes: **gap** |
+| Script in a page | Pages have no script and a policy that allows none; every value is escaped | Built |
+| An account on someone else's email | **Nothing yet.** Sign-up sends no message, so an address isn't proved, and there is no password reset | **Gap** |
 
 ## The attack suite
 
