@@ -134,6 +134,9 @@
 .tv-choices-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .tv-chart { --tv-chart-1: var(--tv-accent); --tv-chart-2: #0f9d8a; --tv-chart-3: #8a63d2; }
 .tv-chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tv-view-export { display: flex; justify-content: flex-end; align-items: baseline; gap: 12px; margin-top: -4px; padding-right: 2px; }
+.tv-view-export button { background: none; border: 0; padding: 2px 0; font: inherit; font-size: 0.75em; font-weight: 600; letter-spacing: 0.03em; color: var(--tv-muted); cursor: pointer; }
+.tv-view-export button:hover, .tv-view-export button:focus-visible { color: var(--tv-accent); text-decoration: underline; }
 .tv-chart-switch { background: none; border: 0; padding: 0; font: inherit; font-size: 0.8em; color: var(--tv-muted); cursor: pointer; text-decoration: underline; }
 .tv-chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
 .tv-chart-grid { stroke: var(--tv-border); stroke-width: 0.5; }
@@ -278,6 +281,12 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-mic[aria-pressed='true'] { color: var(--tv-error); background: color-mix(in srgb, var(--tv-error) 12%, transparent); }
 .tv-new { width: auto; padding: 0 10px; gap: 6px; font-size: 0.8125em; font-weight: 500; }
 .tv-new svg { width: 16px; height: 16px; }
+/* The menu of ways to answer (the server's modes): a quiet pill, the browser's own picker. */
+.tv-mode {
+  height: 30px; max-width: 46%; margin-left: 2px; padding: 0 8px; border: 0; border-radius: 10px; background: none; color: var(--tv-muted);
+  font: inherit; font-size: 0.8125em; font-weight: 500; text-overflow: ellipsis; cursor: pointer; transition: background 0.15s, color 0.15s;
+}
+.tv-mode:hover, .tv-mode:focus-visible { background: var(--tv-subtle); color: var(--tv-fg); }
 .tv-send {
   margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%;
   border: 0; background: var(--tv-accent); color: var(--tv-accent-text); transition: filter 0.15s, opacity 0.15s;
@@ -317,6 +326,8 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-memory-item[data-status="suggested"] { border-style: dashed; background: var(--tv-subtle); }
 .tv-memory-meta { margin-top: 4px; font-size: 0.8em; color: var(--tv-muted); }
 .tv-memory-outside { color: var(--tv-warn, #b45309); }
+.tv-memory-stale { color: var(--tv-warn, #b45309); }
+.tv-memory-pinned { font-weight: 600; }
 .tv-memory-actions { display: flex; gap: 6px; margin-top: 8px; }
 .tv-memory-edit { display: flex; gap: 6px; flex-wrap: wrap; }
 .tv-memory-edit input { flex: 1 1 160px; min-width: 0; padding: 6px 8px; border: 1px solid var(--tv-border); border-radius: 8px; font: inherit; }
@@ -495,7 +506,44 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-runs-step-failed { border-color: color-mix(in srgb, var(--tv-error) 45%, var(--tv-border)); }
 .tv-runs-label { font-size: 0.75em; color: var(--tv-muted); padding: 0 10px; }
 .tv-runs-steps pre { margin: 2px 10px 10px; padding: 8px; background: var(--tv-subtle); border-radius: 8px; font-size: 12px; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tv-runs-value { margin: 0 0 6px; }
+.tv-runs-label { display: flex; gap: 8px; align-items: center; }
+.tv-runs-toggle { font: inherit; font-size: 1em; color: var(--tv-accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.tv-runs-readable { margin: 2px 10px 10px; padding: 8px; background: var(--tv-subtle); border-radius: 8px; font-size: 13px; max-height: 320px; overflow: auto; overflow-wrap: anywhere; }
+.tv-runs-text { white-space: pre-wrap; }
+.tv-runs-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.tv-runs-kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 0; }
+.tv-runs-kv dt { color: var(--tv-muted); }
+.tv-runs-kv dd { margin: 0; min-width: 0; }
+.tv-runs-list { margin: 0; padding-left: 18px; }
+.tv-runs-table-wrap { overflow-x: auto; }
+.tv-runs-values { border-collapse: collapse; font-size: 12.5px; }
+.tv-runs-values th { text-align: left; font-weight: 600; color: var(--tv-muted); padding: 2px 10px 4px 0; border-bottom: 1px solid var(--tv-border); white-space: nowrap; }
+.tv-runs-values td { padding: 3px 10px 3px 0; border-bottom: 1px solid var(--tv-border); vertical-align: top; }
+.tv-runs-card { margin: 0 10px 10px; padding: 8px 10px; border: 1px solid var(--tv-border); border-left: 3px solid var(--tv-muted); border-radius: 8px; display: flex; flex-direction: column; gap: 4px; }
+.tv-runs-card .tv-runs-value { margin: 0; }
+.tv-runs-card .tv-runs-label { padding: 0; }
+.tv-runs-card .tv-runs-readable { margin: 2px 0 4px; }
+.tv-runs-card-confirmed { border-left-color: var(--tv-ok); }
+.tv-runs-card-undone, .tv-runs-card-skipped, .tv-runs-card-expired { border-left-color: var(--tv-border); }
+.tv-runs-card-shown, .tv-runs-card-waiting_for_approval { border-left-color: #d97706; }
+.tv-runs-card-head { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
+.tv-runs-card-title { font-weight: 600; }
+.tv-runs-card-confirmed .tv-runs-card-status { color: var(--tv-ok); }
+.tv-runs-card-shown .tv-runs-card-status, .tv-runs-card-waiting_for_approval .tv-runs-card-status { color: #b45309; }
+.tv-runs-label-inline { font-size: 0.75em; color: var(--tv-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.tv-runs-loose { width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.tv-runs-loose .tv-runs-card { margin: 0; background: var(--tv-bg); }
+.tv-runs-files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.tv-runs-file { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border: 1px solid var(--tv-border); border-radius: 8px; background: var(--tv-bg); font: inherit; font-size: 12px; color: inherit; max-width: 220px; }
+.tv-runs-file-gone { border-style: dashed; }
+.tv-runs-thumb { padding: 0; cursor: zoom-in; overflow: hidden; }
+.tv-runs-thumb img { display: block; width: 96px; height: 96px; object-fit: cover; }
+.tv-runs-lightbox { position: fixed; inset: 0; z-index: 2147483000; background: rgb(0 0 0 / 0.8); display: flex; align-items: center; justify-content: center; padding: 16px; cursor: zoom-out; }
+.tv-runs-lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; cursor: default; }
+.tv-runs-lightbox-close { position: absolute; top: 12px; right: 12px; }
 @media (max-width: 640px) { .tv-runs-sm { display: none; } .tv-runs-facts { grid-template-columns: 1fr; } }
+@media (max-width: 640px) { .tv-runs-kv { grid-template-columns: 1fr; } }
 
 /* ---------- AllowanceMeter: usage against the limits, for a settings screen (sits on the app's own page) ---------- */
 .tv-meter { --tv-meter-ok: var(--tv-accent, #4f46e5); font-family: inherit; }

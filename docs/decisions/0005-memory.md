@@ -34,3 +34,5 @@ write. Suggestions let the assistant learn without letting a conversation that r
 
 - A suggestion waits for its person; one never reviewed is never used.
 - Business memories name their writer by id; apps pass `userName` to `<MemoryList />` for names.
+
+Later: who may write business memories, and recall of earlier conversations, are in [0006](0006-recall.md).

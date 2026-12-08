@@ -78,6 +78,17 @@ export interface ToolContext<DB = unknown> {
   files?: { id: string; mediaType: string; filename?: string }[]
   /** Read a picture this person shared, by id (from `files`). Null when it is missing, removed or someone else's. */
   file?: (id: string) => Promise<StoredFile | null>
+  /**
+   * In a tool's run, while chatting: send data to the app's own screen without the model reading it (a place's
+   * outline for the map, a quiz's questions), and return only the short answer the model needs. The app gets it as
+   * `shown` in useToolResult / onToolResult, with that call's result; a tool that then fails shows nothing. Plain
+   * data, at most 200,000 characters of JSON; called twice, the last one counts. It goes to this person's browser as
+   * it is: not hidden by `redact`, not kept with the conversation or in the run log, and gone when the conversation
+   * is opened again (with long runs it sits in the reply's stored stream, which only this person can read, until old
+   * runs are pruned). So send only what this person may see (read it through `ctx.db`). Nobody is watching a reply
+   * the app started (teovo.start): what it shows is dropped.
+   */
+  show?: (data: unknown) => void
   /** While chatting: the reply this tool runs in (the run viewer's id; e.g. to key the app's own usage or credits). */
   runId?: string
   /** While chatting: the conversation. */
@@ -129,7 +140,10 @@ export interface TeovoTool<K extends ToolKind = ToolKind, I = any, DB = any> {
 export interface BrowserToolSpec {
   /** How long to wait for the browser's answer. Default 30 s. */
   timeoutMs: number
-  /** The answer is outside text (e.g. a document others wrote): marked so the model treats it as data, under this name. */
+  /**
+   * The name the answer is fenced under as outside text, so the model treats it as data and later cards wait for
+   * Confirm. Unset only when the app said the screen's text is its own (browserTool `trusted: true`).
+   */
   untrusted?: string
 }
 
@@ -173,11 +187,18 @@ export function defineTool<K extends ToolKind, I, DB = any>(tool: TeovoTool<K, I
  * not saved yet): the screen registers it with useBrowserTool(name, fn) and the panel answers. The model sees it only
  * while a screen that has it is open. It reads; to change the document, return a proposal from a propose tool, or
  * make it an app-applied card (`inApp`).
+ *
+ * What the screen sends counts as outside text, like the screen summary: it reaches the model fenced, and cards made
+ * later in the conversation are labelled and wait for Confirm. `untrusted` names where it came from on those cards
+ * (default 'screen'). Set `trusted: true` only when what is open there never holds text written outside the app
+ * (customers, uploads, the web); `teovo audit` then lists `browser-tool-trusted`. `timeoutMs` is how long to wait
+ * for the screen's answer (default 30 s).
  */
-export function browserTool<I>(t: { name: string; description: string; input: z.ZodType<I> | Schema<I>; label?: string; roles?: readonly string[]; timeoutMs?: number; untrusted?: string }): TeovoTool<'read', I> {
+export function browserTool<I>(t: { name: string; description: string; input: z.ZodType<I> | Schema<I>; label?: string; roles?: readonly string[]; timeoutMs?: number; untrusted?: string; trusted?: boolean }): TeovoTool<'read', I> {
+  if (t.trusted && t.untrusted) throw new Error(`Browser tool "${t.name}": set trusted or untrusted, not both.`)
   return defineTool<'read', I>({
     name: t.name, kind: 'read', description: t.description, input: t.input, ...(t.label ? { label: t.label } : {}), ...(t.roles ? { roles: t.roles } : {}),
-    browser: { timeoutMs: t.timeoutMs ?? 30_000, ...(t.untrusted ? { untrusted: t.untrusted } : {}) },
+    browser: { timeoutMs: t.timeoutMs ?? 30_000, ...(t.trusted ? {} : { untrusted: t.untrusted || 'screen' }) },
     run: () => { throw new Error(`${t.name} runs in the browser`) },
   })
 }

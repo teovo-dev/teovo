@@ -30,11 +30,39 @@ Each phase ends with a test in a real app.
    ([decision 0002](decisions/0002-secure-by-default.md)). Every gap in [security](security.md) is closed, and the
    attack suite runs in CI with its pass rate published. Runs alongside phases 4 to 6; its gaps go before new v2 rows.
    - Ends when: security.md lists no gaps, and someone outside the team has tried to break it and reported back.
-   - Status: the first six gaps (from a quick read, not an audit) are closed and the attack suite (17 attacks against a
-     hijacked model) holds in CI. An internal review (29 Nov 2026) found 63 issues; its results are in security.md. Next: real models and an outside pen-test.
-     Left: the attacks against real models, and an outside test.
+   - Status: the first six gaps (from a quick read, not an audit) are closed and the attack suite (34 attacks against a
+     hijacked model) holds in CI. An internal review (29 Nov 2026) found 63 issues; its results are in security.md.
+     Since then (1 Dec 2026): the npm supply chain is locked down, cards can be built from their payload (`describe`),
+     a load review fixed hostile-document parsing and capped bursts, and the attacks ran on five Gemini models (all held).
+     Left: the attacks on providers other than Gemini (needs an AI Gateway key), the weekly run in CI (needs a model
+     key as a repository secret), and an outside test.
 8. **Public release.** Docs site, example app and a versioning policy.
    - Ends when: someone outside the team installs it from the docs alone.
+9. **Teovo Cloud.** A hosted service in two modes, priced by active user
+   ([decision 0006](decisions/0006-teovo-cloud.md)). The packages stay MIT and complete. Its private beta runs
+   alongside phases 7 and 8; nobody is charged before the outside pen-test.
+   1. **Threat model.** The service's threats and promises go in [security](security.md) before any code.
+      - Ends when: security.md has a Cloud section, each promise naming the test it will get.
+   2. **Cloud data, private beta, free.** A private `teovo-cloud` repository (organisations, projects, API keys, one
+      Postgres with a schema and a database role of its own per project, the dashboard). Here: a `@teovo/cloud` package with `cloudStorage` and
+      `cloudFiles`, and `teovo login` and `teovo link` in the CLI.
+      - Status: the client, the endpoint, signing by the app's own secret and the per-project schemas (`projects`)
+        are built and tested on Postgres. Measured on the way: a reply makes about 23 storage calls, nearly all in
+        sequence and about 12 before the model starts, so the latency to fix is those start-up reads in
+        `@teovo/server`, not batching. Left: the private repository (sign-up, dashboard), upgrading projects'
+        tables, the CLI commands, and the gaps in security.md.
+      - Ends when: the example shop and scobly run on it with no `tv_` tables of their own, and a long run resumes
+        after its server is killed.
+   3. **Billing.** Plans, the count of active users, the Free cap, the fair-use cap and invoices for extra users.
+      - Ends when: a test project passes its cap and is billed, or stopped, as its plan says.
+   4. **Model gateway.** Managed keys, credits and fallback, counted with the `spend` hooks and usage rows.
+      - Ends when: a project with no model key of its own answers, and its credits fall by what the reply cost.
+   5. **Public launch of cloud data**, with the public release (phase 8).
+      - Ends when: someone outside the team goes from sign-up to a first reply without a database.
+   6. **Hosted assistant.** The loop runs on Teovo Cloud; tools are endpoints in the app, called as the user; Confirm
+      is checked by the app.
+      - Ends when: the attack suite passes in hosted mode, and a card can't be applied by Teovo Cloud alone.
+   7. **Larger customers.** Regions, SSO for the dashboard, a database per customer, an outside audit.
 
 ## Decisions
 
@@ -53,10 +81,13 @@ Settled on 27 Nov 2026 unless noted.
 | Log retention | Run steps 30 days; conversations and change history until deleted (`npx teovo prune --days N`) |
 | Order of work | All Teovo pull requests are finished before scoops moves onto Teovo |
 | Positioning (28 Nov 2026) | The most secure AI assistant for an app. Safe defaults, server-enforced rules, and a test for every promise: [0002](decisions/0002-secure-by-default.md) |
+| Hosted service (30 Nov 2026) | Teovo Cloud, in two modes: cloud data first (the app keeps the loop and its tools), then a hosted assistant. Priced by active user; model fees separate: [0006](decisions/0006-teovo-cloud.md) |
 
 ## Risks
 
 - **Shaped around one app.** Scoops is quick and single-request; scobly is queued and long-running. The interface isn't stable until both run on it.
 - **Moving foundations.** The Vercel AI SDK changed major versions in 2026. Versions are pinned and used through thin layers.
 - **Neighbours.** CopilotKit and Mastra cover nearby ground. Teovo's difference is security: acting as the user, confirm-before-write cards, outside text that can't give orders, and its tables arriving as one install with row-level rules.
+- **A service holds customers' conversations.** Teovo Cloud makes "most secure" a claim about a service as well as
+  about code. One project reading another's data would cost more than any bug in the packages.
 - **A claim that must stay true.** "Most secure" is tested by the people who care most. Every promise needs its test, open gaps are listed in public, and a reported problem is fixed before new features.

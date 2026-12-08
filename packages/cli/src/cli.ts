@@ -53,6 +53,7 @@ Options
   --card-event-days <n>    For prune: also delete card events (tv_card_events) older than this
   --miss-days <n>          For prune: also delete unanswered questions (tv_misses) older than this
   --audit-days <n>         For prune: also delete audit trail entries (tv_audit) older than this (default: kept)
+  --suggestion-days <n>    For prune: also delete memory suggestions nobody reviewed for this long
   --yes                    For prune: really delete
 `
 
@@ -62,7 +63,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     options: {
       url: { type: 'string' }, features: { type: 'string' }, 'tenant-sql': { type: 'string' }, 'user-sql': { type: 'string' },
       supabase: { type: 'boolean' }, 'server-only': { type: 'boolean' }, out: { type: 'string' }, days: { type: 'string' }, 'file-days': { type: 'string' },
-      'card-event-days': { type: 'string' }, 'miss-days': { type: 'string' }, 'audit-days': { type: 'string' }, yes: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
+      'card-event-days': { type: 'string' }, 'miss-days': { type: 'string' }, 'audit-days': { type: 'string' }, 'suggestion-days': { type: 'string' }, yes: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
     },
   })
   const command = positionals[0]
@@ -129,19 +130,20 @@ export async function main(argv: string[], io: Io): Promise<number> {
       case 'prune': {
         const days = Number(values.days)
         if (!values.days || !Number.isInteger(days) || days < 1) throw new UserError('Say how old: --days 90')
-        const daysOf = (flag: 'file-days' | 'card-event-days' | 'miss-days' | 'audit-days') => {
+        const daysOf = (flag: 'file-days' | 'card-event-days' | 'miss-days' | 'audit-days' | 'suggestion-days') => {
           if (values[flag] === undefined) return undefined
           const n = Number(values[flag])
           if (!Number.isInteger(n) || n < 1) throw new UserError(`--${flag} must be a whole number of days`)
           return n
         }
-        const fileDays = daysOf('file-days'), cardEventDays = daysOf('card-event-days'), missDays = daysOf('miss-days'), auditDays = daysOf('audit-days')
-        const r = await withDb((q) => prune(q, { days, dryRun: !values.yes, ...(fileDays ? { fileDays } : {}), ...(cardEventDays ? { cardEventDays } : {}), ...(missDays ? { missDays } : {}), ...(auditDays ? { auditDays } : {}) }))
+        const fileDays = daysOf('file-days'), cardEventDays = daysOf('card-event-days'), missDays = daysOf('miss-days'), auditDays = daysOf('audit-days'), suggestionDays = daysOf('suggestion-days')
+        const r = await withDb((q) => prune(q, { days, dryRun: !values.yes, ...(fileDays ? { fileDays } : {}), ...(cardEventDays ? { cardEventDays } : {}), ...(missDays ? { missDays } : {}), ...(auditDays ? { auditDays } : {}), ...(suggestionDays ? { suggestionDays } : {}) }))
         const extra = [
           fileDays ? `${r.files} pictures older than ${fileDays} days` : '',
           cardEventDays ? `${r.cardEvents} card events older than ${cardEventDays} days` : '',
           missDays ? `${r.misses} unanswered questions older than ${missDays} days` : '',
           auditDays ? `${r.auditEntries} audit entries older than ${auditDays} days` : '',
+          suggestionDays ? `${r.suggestions} memory suggestions older than ${suggestionDays} days` : '',
         ].filter(Boolean).map((x) => `, ${x}`).join('')
         io.out(values.yes
           ? `Deleted ${r.threads} conversations and ${r.usageRows} usage rows older than ${days} days${extra}.`
