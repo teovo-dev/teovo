@@ -60,7 +60,7 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
     }
   }
   for (const t of config.tools.filter((x) => x.browser && !x.browser.untrusted)) {
-    add('check', 'browser-tool-trusted', `Browser tool "${t.name}" treats what the screen sends as trusted. Set untrusted if others can write what is open there.`, t.name)
+    add('check', 'browser-tool-trusted', `Browser tool "${t.name}" treats what the screen sends as the app's own words (trusted: true). Remove it if others can write what is open there.`, t.name)
   }
 
   // Memory: anyone in a tenant can write a rule every reply in it follows, unless the app says who may.

@@ -770,7 +770,8 @@ export function useThreads(limit = 30, query = '') {
 /**
  * Give the assistant a browser tool on this screen, e.g. reading the document open in an editor. The server side is
  * browserTool({ name, description, input }); the model is offered it only while a screen that has it is open. The
- * handler gets the model's input and returns what the model should see; throw to refuse with a sentence.
+ * handler gets the model's input and returns what the model should see; throw to refuse with a sentence. What it
+ * returns counts as outside text (cards made after it wait for Confirm) unless the server's tool says trusted: true.
  */
 export function useBrowserTool(name: string, run: BrowserToolHandler): void {
   const { registerBrowserTool } = useAssistant()
