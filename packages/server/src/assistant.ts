@@ -5,6 +5,7 @@ import { runTrace, type TraceExport } from './trace.js'
 import { fallbackModel } from './fallback.js'
 import { REPLY_TOOL_RULE, withReplyTool } from './reply-tool.js'
 import { withLeanTools } from './lean-tools.js'
+import { readyForModel } from './model-turns.js'
 import { approveCard, CardError, cardForModel, described, changeLevel, decide, publicCard, type CardApplier, type CardHandler, type CardRules, type Decision, fingerprint } from './cards.js'
 import type { CardEventKind, Miss } from './storage.js'
 import { allowance, checkLimits, limitMessage, type LimitHit, type Limits } from './limits.js'
@@ -1789,11 +1790,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const markOutside = () => { if (seen.size && !outsideSent) { outsideSent = true; writer.write({ type: 'message-metadata', messageMetadata: { outside: true } } as never) } }
         const tools: ToolSet = {}
         const off = new Set([...(settings.toolsOff ?? []), ...(memoryOn(settings) ? [] : [...MEMORY_TOOLS, ...(memOpts?.recall ? [RECALL_TOOL] : [])])])
+        // Cards made in this reply, by tool and input: a rewrite after a done-check refused the words doesn't make them
+        // again (Gemini calls the propose tools again although told the cards are still on screen).
+        const madeCards = new Map<string, string>()
+        let rewriting = false
         for (const t of toolsFor(config.tools, identity).filter((x) => !off.has(x.name) && (!x.browser || rc.browserTools?.includes(x.name)))) {
           tools[t.name] = tool({
             description: t.description,
             inputSchema: t.input,
             execute: async (input: unknown, { toolCallId }: { toolCallId: string }) => {
+              const cardKey = t.kind === 'propose' ? `${t.name}:${JSON.stringify(input)}` : ''
+              const made = rewriting && cardKey ? madeCards.get(cardKey) : undefined
+              if (made !== undefined) return `ALREADY SHOWN: this card was made earlier in this reply and is still on screen, so it was not made again. ${made}`
               writer.write({ type: 'data-step', id: toolCallId, data: { name: t.name, kind: t.kind, state: 'running', ...(t.label ? { label: t.label } : {}) } })
               const started = Date.now()
               const step = { runId, seq: seq++, type: 'tool' as const, toolCallId, name: t.name }
@@ -1865,16 +1873,16 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                   // What applying it said (the app's own words, e.g. "Started: results in a minute or two."): work that
                   // was only started is not called finished.
                   const said = applied?.note ? ` The app says: "${applied.note}" Say it the way the app does.` : ''
-                  if (applied && !applied.reversible) {
-                    return `DONE. "${p.title}": it was done at once; the card shows it done. There is nothing to undo.${said || ' In your reply, say it is done.'}`
-                  }
-                  if (applied) {
-                    return `DONE. "${p.title}": it was applied at once; the card shows it with an Undo button.${said} ` +
-                      (said ? 'In your reply, say they can undo it from the card.' : 'In your reply, say it is done and that they can undo it from the card.')
-                  }
-                  // Worded for small models too: they lean on the last tool result more than on the system prompt.
-                  return `NOT DONE YET. "${p.title}" is shown to the user as a card with Confirm and Skip; nothing has changed. ` +
-                    'In your reply, say it is ready for them to confirm. Do not say it is recorded, saved or done.'
+                  const told = applied && !applied.reversible
+                    ? `DONE. "${p.title}": it was done at once; the card shows it done. There is nothing to undo.${said || ' In your reply, say it is done.'}`
+                    : applied
+                      ? `DONE. "${p.title}": it was applied at once; the card shows it with an Undo button.${said} ` +
+                        (said ? 'In your reply, say they can undo it from the card.' : 'In your reply, say it is done and that they can undo it from the card.')
+                      // Worded for small models too: they lean on the last tool result more than on the system prompt.
+                      : `NOT DONE YET. "${p.title}" is shown to the user as a card with Confirm and Skip; nothing has changed. ` +
+                        'In your reply, say it is ready for them to confirm. Do not say it is recorded, saved or done.'
+                  madeCards.set(cardKey, told)
+                  return told
                 }
                 if (t.kind === 'action') {
                   const button = appAction(out as Action)
@@ -2189,7 +2197,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             model,
             ...thinking,
             system,
-            messages,
+            // Every call answered and no empty model turn at the end: either one makes the request fail (see readyForModel).
+            messages: readyForModel(messages),
             tools,
             stopWhen: [({ steps: st }) => overLimit(base + st.length, feesBase + roundFees(st)), () => Boolean(outOf), hasToolCall('suggest_follow_ups')],
             onStepFinish: counted,
@@ -2287,6 +2296,18 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           wrote = true
           let sofar = [...modelMessages, ...(await result.responseMessages)]
           const said = async () => (await Promise.all(results.map((r) => r.steps))).flat().some((st) => st.text.trim())
+          // A turn that ended without running its tool calls (Gemini's stream can end with a finish reason the AI SDK
+          // doesn't run tools on): nothing it asked for was done, so no card was made. Carry on once, tools still on,
+          // with those calls answered as not run (readyForModel), so the model can make them again.
+          const stopped = (await result.steps).at(-1)
+          const unrun = stopped?.toolCalls.filter((tc) => !tc.providerExecuted && !stopped.content.some((c) => (c.type === 'tool-result' || c.type === 'tool-error') && c.toolCallId === tc.toolCallId)) ?? []
+          if (unrun.length && !signal.aborted && !outOf && !reached) {
+            config.on?.error?.(new Error(`The model's turn ended (${stopped!.finishReason}) before its tool calls ran (${unrun.map((c) => c.toolName).join(', ')}); carried on with them answered as not run`), { identity, threadId: thread.id })
+            result = run(sofar)
+            results.push(result)
+            text = await result.text
+            sofar = [...sofar, ...(await result.responseMessages)]
+          }
           // Gemini sometimes ends a step with nothing at all (no text, no tool call, no output tokens), at the start or
           // right after a tool result. That is a blip, not an answer: carry on once from there with tools still on, so
           // a reply that needs one (a button, a table, a card) can still use it.
@@ -2316,7 +2337,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               model: current(), system: `${system}\n\nYou have what you need from the tools above. Now answer the user in words; do not call tools.`,
               // A short turn asking for the answer: Gemini (flash-lite most of all) often ends again in silence when only
               // the system prompt changes. It goes to the model only; nothing is stored.
-              messages: [...sofar, { role: 'user', content: 'Answer my last message in words now, from the tool results above.' }],
+              messages: readyForModel([...sofar, { role: 'user', content: 'Answer my last message in words now, from the tool results above.' }]),
               tools, toolChoice: 'none', maxRetries: 1, abortSignal: signal, onStepFinish: counted,
               timeout: { chunkMs: timeouts.chunkMs, totalMs: timeouts.totalMs },
             })
@@ -2394,6 +2415,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               }
               const note: ModelMessage = { role: 'user', content: refusedNote(found.problem) }
               sofar = [...sofar, note]
+              rewriting = true
               result = run(sofar)
               results.push(result)
               text = await result.text
