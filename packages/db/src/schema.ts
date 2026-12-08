@@ -657,9 +657,21 @@ const reports: Migration = {
 create index if not exists tv_reports_person on tv_reports (tenant_id, user_id, first_id);`,
 }
 
+/** Runs: the mode a reply answered in (createAssistant \`modes\`), for the run viewer and traces. */
+const runMode: Migration = {
+  id: '0036_run_mode',
+  sql: `alter table tv_runs add column if not exists mode text check (mode is null or length(mode) <= 40);`,
+}
+
+/** Memories: pinned ones are given to every reply, before the ones picked for the question. */
+const memoryPins: Migration = {
+  id: '0037_memory_pins',
+  sql: `alter table tv_memories add column if not exists pinned boolean not null default false;`,
+}
+
 /** A signature column for stores the app doesn't run itself (@teovo/cloud): on memories, and on cards (their state). */
-const memorySeals: Migration = { id: '0036_memory_seals', sql: `alter table tv_memories add column if not exists seal text;` }
-const cardSeals: Migration = { id: '0037_card_seals', sql: `alter table tv_proposals add column if not exists seal text;` }
+const memorySeals: Migration = { id: '0038_memory_seals', sql: `alter table tv_memories add column if not exists seal text;` }
+const cardSeals: Migration = { id: '0039_card_seals', sql: `alter table tv_proposals add column if not exists seal text;` }
 
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
@@ -688,7 +700,7 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   if (options.features?.proposals) list.push(cardSource)
   list.push(threadPins)
   if (options.features?.files) list.push(filesOutliveThreads)
-  list.push(usageGuard, auditTrail, changeLevels, memories, reports)
+  list.push(usageGuard, auditTrail, changeLevels, memories, reports, runMode, memoryPins)
   list.push(memorySeals)
   if (options.features?.proposals) list.push(cardSeals)
   // Last: who may do what, over every table above (its id changes when the tables or the rules do).

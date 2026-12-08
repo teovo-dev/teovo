@@ -1,5 +1,88 @@
 # Changelog
 
+## Unreleased
+
+- **Changed: what a browser tool reads counts as outside text.** A `browserTool`'s answer is now fenced for the model
+  and cards made later in that conversation are labelled and wait for Confirm, as with the screen summary; before,
+  this happened only with `untrusted` set. `untrusted: 'name'` still names the source (default `screen`). If what is
+  open on that screen never holds text written outside the app, set `trusted: true` to get the old behaviour;
+  `teovo audit` lists `browser-tool-trusted` for it. The model now gets the answer as fenced JSON text.
+- **Memory, second round.** Six additions to `memory`; all optional, and `memory: true` behaves as before.
+  - *Who writes for everyone.* `memory: { business: { roles: ['owner'] } }` lets only those roles save a business
+    memory (others are told, and can keep it for themselves). `business: { approval: { roles: ['owner'] } }` sends
+    each one to an approver (`<Approvals />`); the memory keeps who asked. `teovo audit` lists a new check,
+    `business-memory-open`, while neither is set.
+  - *Picking.* `memory.embeddings` picks by meaning as well as words once a person has more memories than fit in a
+    reply. A memory can be pinned so every reply gets it: Pin in `<MemoryList />`, `PATCH …/memories/:id { pinned }`.
+    **Run `npx teovo migrate` (0037)** before deploying: saving a memory writes the new `pinned` column.
+  - *Languages.* A correction is noticed in Hindi and Hinglish as well as English; `memory.learn.pattern` adds your
+    own languages' words. Lessons are written in the person's language.
+  - *Upkeep.* Memories no reply has used for `staleDays` (90) are marked "not used lately". Suggestions nobody kept
+    or dropped for `suggestionDays` (30) are removed (`npx teovo prune --suggestion-days 30` does it in the database).
+    At the limit, the sentence names the least used.
+  - *From your code.* `teovo.memories.add({ identity, text, forEveryone?, pinned? })`, `.list(identity)` and
+    `.remove(tenantId, id)`; `on.memory(event)` hears every save, suggestion, keep, drop, change and forget. The run
+    log has a `memories` step saying which memories a reply was given.
+  - *Recall.* `memory: { recall: true }` adds a read tool, `recall`, that looks through the person's own earlier
+    conversations. What it finds is outside text, so cards made later in that conversation wait for Confirm
+    ([decision 0006](docs/decisions/0006-recall.md)). `teovo audit` lists `recall-on`.
+- **A reply cut off at the model's output limit is carried on.** When the provider reports that the last step ended
+  with finish reason `length`, the reply carries on once from where it stopped, with tools still on, and the words
+  that follow join the cut-off text as one piece (in the panel, and in the saved conversation). Nothing to set up. A
+  reply cut off a second time stays as it is. The carry-on is one more model step, counted in `replyLimits` and usage.
+- **Traces go to your collector.** `traces: { send: postTrace('https://…/v1/traces', { headers }) }` sends every
+  reply's OpenTelemetry trace (OTLP JSON: a span for the reply, one per tool call and done-check) to a collector as
+  the reply ends: an OpenTelemetry Collector, Grafana Tempo, Honeycomb, Langfuse. It is sent after the reply, so a
+  slow or failing collector never holds one up; a failed send goes to `on.error`. By default the trace carries names,
+  timings, statuses, models, tokens and ids only; `content: true` adds tool inputs and results (as the run log has
+  them, after `redact`), refused replies, tool error text and rating notes, and `teovo audit` then lists
+  `traces-with-content`. `send` can be your own function (it also gets whose run it was, to skip some or pick a
+  destination per tenant). `runTrace(run, { content: false })` builds the same lean trace. On Workers pass the
+  ExecutionContext (`teovo.fetch(req, ctx)`). Server only: no migration, nothing to change in the panel.
+- **Read aloud says when the browser stays silent.** A browser whose speech is stuck takes the text and never starts
+  or reports anything, so the button sat on Stop reading for good. Now, if reading has not started after 4 seconds,
+  the panel tries once more in the browser's default voice, and after another 4 frees the button and says the
+  browser didn't start reading. Browser only: no server change, no migration.
+- **Modes: a menu of ways to answer.** `modes` lets the person pick how the assistant answers from a menu beside the
+  message box, e.g. Quick and Thorough. Each mode names its `models`, how hard they think (`reasoning`: none to max,
+  or `providerOptions` for one provider), who may pick it (`roles`) and its own `replyLimits`. The browser sends only
+  the mode's name: the server looks it up, checks the role, and uses `defaultMode` for anything else. A tenant's own
+  key still answers on its own models; `modelsOff` holds in every mode; `cache` keeps an answer per mode. `route`,
+  `replyLimits` and `spend.hold` are told the mode; the run log, the trace (`teovo.mode`), the reply's metadata and
+  `on.reply` say which one answered. `teovo.start({ mode })` and `useAssistant().ask(text, { mode })` ask in a mode
+  from the app; `useAssistant()` has `mode` and `setMode`. The menu shows when a person has two or more modes;
+  `<AssistantPanel modes={false} />` hides it. `workersAi` now follows the call's reasoning level. `teovo audit` lists
+  a new check, `costly-mode-for-everyone`. Run `npx teovo migrate` (0036: `tv_runs.mode`) before turning `modes` on
+  with `postgresStorage` or `supabaseStorage`; apps without modes need nothing. A provider option that sets
+  thinking itself wins over `reasoning` (Google: a `thinkingBudget` in the mode's `providerOptions` or in the model's
+  default settings), so set the budget in the mode when the model already has one. The example shop now uses `modes`,
+  `answer`, `cache`, and `ctx.show` with `useToolResult` (its Orders screen shows the orders the assistant looked up).
+- **Data for the screen that the model never reads.** In a tool's `run`, `ctx.show(data)` sends data to the app's own
+  screen (a place's outline for the map, a quiz's questions) while the tool returns only the short answer the model
+  needs: fewer tokens, and nothing for the model to read back. The app gets it as `shown` in `useToolResult` and
+  `onToolResult`, with that call's result. It goes to the person's own browser as it is (not through `redact`), is
+  not saved with the conversation or in the run log, and a reply that showed something is never kept by `cache`. At
+  most 200,000 characters of JSON. No migration.
+- **Tool results for the app's screen.** `onToolResult` on `AssistantProvider`, and `useToolResult(name, handler)`
+  in a screen, hand the app each tool's result as the reply is written: a map moves or a preview opens while the
+  assistant is still working. Each tool call is handed over once, before `onReply`, and only for a reply written in
+  this browser: a conversation opened from History or after a reload replays nothing. The output is what the model
+  saw, so fields hidden by `redact` stay hidden. Browser only: no server change, no migration.
+- **Answers without a model.** `answer` lets the app answer a message itself: a command it knows, a fact straight
+  from its data. It is asked before every reply to a person's message (return nothing to let the model answer), again
+  when the limit is reached, and when no model can answer (every model off or failed before writing anything; `models`
+  may now be empty when `answer` is set). The answer is a reply like any other (saved, in the run log as `app`,
+  `on.reply` with `source: 'app'`), counts against no limit and holds no spend. No migration.
+- **Answer cache.** `cache` keeps the answer to a conversation's first question and gives it again when the same
+  question is asked again (default: for a day, to the same person only; `share` widens it within a role). Only plain
+  answers are kept: never one with a card, a report or outside text. `store` takes a KV or Redis; the default is the
+  server's memory. `teovo audit` lists a new check, `shared-answers`, when `share` is `'tenant'` or `'everyone'`. No
+  migration.
+- **Share and download.** Under each reply, a button makes a picture of it (its words, tables, charts, records and
+  tiles) and hands it to the phone's share sheet (WhatsApp), or saves it on a desktop. Under each table and chart:
+  CSV and PDF (the browser's own Save as PDF); under a record and tiles: PDF. Everything is made in the browser from
+  what the reply already shows. On by default; `<AssistantPanel share={false} />` turns it off. No migration.
+
 ## 0.2.3
 
 A security release. Upgrade if your app takes documents in the chat (`attachments` with `DOCUMENT_TYPES`): a crafted
@@ -35,7 +118,7 @@ HTML or Office file could hold the server for minutes.
   7.1.2 in the lock file (critical advisory GHSA-ghv9-86vm-4v8m); apps get it on a fresh install.
 - **Real models.** The attack suite ran on gemini-3.8-flash and gemini-4-neon: 66 of 66 held. Results in
   `docs/security.md`.
-- **A migration: run `npx teovo migrate`.** Two small migrations add a `seal` column (0036 on `tv_memories`, 0037 on
+- **A migration: run `npx teovo migrate`.** Two small migrations add a `seal` column (0038 on `tv_memories`, 0039 on
   `tv_proposals`). Nothing in `@teovo/server` reads it; it is for stores an app doesn't run itself (`@teovo/cloud`).
   An app that hasn't run them yet keeps working.
 

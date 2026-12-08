@@ -31,10 +31,10 @@ suite('@teovo/db on Postgres', () => {
 
   it('creates core tables only, adds a feature later, and never repeats a migration', async () => {
     const { query, client } = await freshSchema()
-    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', '0036_memory_seals', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
+    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', '0036_run_mode', '0037_memory_pins', '0038_memory_seals', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
     expect(await missingTables(query, { proposals: true })).toEqual(['tv_proposals'])
     // A new table: the access migration runs again for it (its id carries a hash of the tables).
-    expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source', '0037_card_seals', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
+    expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source', '0039_card_seals', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
     expect(await migrate(query, { features: { proposals: true } })).toEqual([])
     expect(await missingTables(query, { proposals: true })).toEqual([])
     client.release()
@@ -287,10 +287,24 @@ suite('@teovo/db on Postgres', () => {
     expect(await s.updateMemory!('site', ids[2]!, { status: 'active', text: 'Ravi likes short tables' })).toMatchObject({ status: 'active', text: 'Ravi likes short tables' })
     await s.usedMemories!('site', [ids[1]!, 'not-an-id'])
     expect((await s.listBusinessMemories!('site'))[0]).toMatchObject({ uses: 1, lastUsedAt: expect.any(String) })
+    // Pinned (0037): set, kept through a change of words, and taken off again.
+    expect((await s.listBusinessMemories!('site'))[0]!.pinned).toBeUndefined()
+    expect(await s.updateMemory!('site', ids[1]!, { pinned: true })).toMatchObject({ pinned: true })
+    expect(await s.updateMemory!('site', ids[1]!, { text: 'We close on Mondays' })).toMatchObject({ pinned: true, text: 'We close on Mondays' })
+    expect((await s.updateMemory!('site', ids[1]!, { pinned: false }))!.pinned).toBeUndefined()
+    // prune drops suggestions nobody reviewed, and nothing in use.
+    const old = crypto.randomUUID()
+    await s.saveMemory!({ ...base, id: old, userId: 'asha', text: 'Never reviewed', status: 'suggested', createdAt: new Date(Date.now() - 40 * 86_400_000).toISOString() })
+    await s.saveMemory!({ ...base, id: crypto.randomUUID(), userId: 'asha', text: 'Old but kept', pinned: true, createdAt: new Date(Date.now() - 400 * 86_400_000).toISOString() })
+    expect(await prune(query, { days: 3650, suggestionDays: 30, dryRun: true })).toMatchObject({ suggestions: 1 })
+    expect(await prune(query, { days: 3650, suggestionDays: 30 })).toMatchObject({ suggestions: 1 })
+    expect((await s.listMemories!('site', 'asha')).map((m) => m.text).sort()).toEqual(['Old but kept', 'Short answers', 'We close on Mondays'])
+    expect((await s.listMemories!('site', 'asha')).find((m) => m.text === 'Old but kept')!.pinned).toBe(true)
+    await s.deleteMemory!('site', (await s.listMemories!('site', 'asha')).find((m) => m.text === 'Old but kept')!.id)
     expect(await s.deleteMemory!('site', ids[0]!)).toMatchObject({ text: 'Short answers' })
     expect(await s.deleteMemory!('site', ids[0]!)).toBeNull()
     await s.wipe('site', 'ravi')
-    expect((await s.listMemories!('site', 'ravi')).map((m) => m.text)).toEqual(['We close on Sundays'])
+    expect((await s.listMemories!('site', 'ravi')).map((m) => m.text)).toEqual(['We close on Mondays'])
     await s.wipe('site')
     expect(await s.listBusinessMemories!('site')).toEqual([])
     expect(await s.listBusinessMemories!('other')).toHaveLength(1)
@@ -327,7 +341,7 @@ suite('@teovo/db on Postgres', () => {
     expect((await query('select size from tv_files')).rows).toEqual([{ size: 3 }])
 
     await query(`update tv_files set created_at = now() - interval '40 days'`)
-    expect(await prune(query, { days: 365, fileDays: 30, dryRun: true })).toEqual({ threads: 0, usageRows: 0, files: 1, filesInStore: 0, cardEvents: 0, misses: 0, auditEntries: 0 })
+    expect(await prune(query, { days: 365, fileDays: 30, dryRun: true })).toEqual({ threads: 0, usageRows: 0, files: 1, filesInStore: 0, cardEvents: 0, misses: 0, auditEntries: 0, suggestions: 0 })
     expect(await prune(query, { days: 365, fileDays: 30 })).toMatchObject({ files: 1 })
     expect(await files.get('shop-1', id)).toBeNull()
     await files.put({ id: crypto.randomUUID(), tenantId: 'shop-1', userId: 'u1', threadId: t.id, mediaType: 'image/png', bytes: new Uint8Array([1]) })
@@ -423,7 +437,7 @@ suite('@teovo/db on Postgres', () => {
     await s.finishRun(first, { status: 'done' })
     await s.rateRun('shop-1', 'u1', first, -1, 'wrong customer')
     await query(`update tv_runs set started_at = now() - interval '1 minute' where id = $1`, [first])
-    await s.startRun({ id: second, threadId: t.id, tenantId: 'shop-1', userId: 'u2' })
+    await s.startRun({ id: second, threadId: t.id, tenantId: 'shop-1', userId: 'u2', mode: 'thorough' })
     const t2 = await s.createThread('shop-2', 'u1')
     await s.startRun({ id: elsewhere, threadId: t2.id, tenantId: 'shop-2', userId: 'u1' })
 
@@ -433,6 +447,8 @@ suite('@teovo/db on Postgres', () => {
     expect(runs[1]!.finishedAt).toBeTruthy()
     expect(runs[0]).toMatchObject({ status: 'running', usage: {} })
     expect((await s.listRuns!('shop-1', { limit: 10, userId: 'u2' })).map((r) => r.id)).toEqual([second])
+    // The mode a reply answered in (migration 0036) is kept with its run; a run without one has none.
+    expect([(await s.getRun!('shop-1', second))!.mode, (await s.getRun!('shop-1', first))!.mode]).toEqual(['thorough', undefined])
     expect((await s.listRuns!('shop-1', { limit: 10, rating: -1 })).map((r) => r.id)).toEqual([first])
     expect((await s.listRuns!('shop-1', { limit: 10, status: 'running' })).map((r) => r.id)).toEqual([second])
     expect((await s.listRuns!('shop-1', { limit: 10, before: runs[0]!.startedAt })).map((r) => r.id)).toEqual([first])

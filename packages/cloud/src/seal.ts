@@ -12,7 +12,7 @@ import { canonical, type CardPatch, type ClaimedRun, type Memory, type RunJob, t
 //   - each memory: what every later reply is told to keep in mind
 //
 // A signature is kept inside a JSON field the store already has, or in the `seal` column of cards and memories
-// (migrations 0036 and 0037). A value whose signature
+// (migrations 0038 and 0039). A value whose signature
 // doesn't check is refused (SealError), never used. What this can't stop: the store handing back an older value that
 // was truly signed, or none at all, or leaving messages or memories out. Summaries (already given to the model as
 // outside text) and usage are not signed.

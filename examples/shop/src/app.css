@@ -199,3 +199,7 @@ a.list-row:hover { background: #fbf8f5; }
 .quick-form .row { grid-column: 1 / -1; }
 .btn-brand-sm { background: var(--brand); color: #fff; }
 .btn-brand-sm:hover { background: var(--brand-ink); }
+
+/* Orders: the line that says the list is what the assistant just looked up (useToolResult). */
+.found-note { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 8px 12px; border-radius: 10px; background: var(--amber-bg); color: var(--amber); font-size: 13px; font-weight: 500; }
+.found-note .link { border: 0; background: none; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }

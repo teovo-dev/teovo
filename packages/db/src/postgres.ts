@@ -29,7 +29,7 @@ const COLUMN: Record<keyof CardPatch, string> = { status: 'status', decidedBy: '
 /** A tv_runs row (with title and usage joined in) as the run viewer shows it. */
 export const runSummary = (r: any, usage: Totals): RunSummary => ({
   id: r.id, threadId: r.thread_id, tenantId: r.tenant_id, userId: r.user_id, status: r.status, startedAt: iso(r.started_at)!,
-  ...(r.model ? { model: r.model } : {}), ...(r.prompt_version ? { promptVersion: r.prompt_version } : {}), ...(r.question ? { question: r.question } : {}),
+  ...(r.model ? { model: r.model } : {}), ...(r.prompt_version ? { promptVersion: r.prompt_version } : {}), ...(r.mode ? { mode: r.mode } : {}), ...(r.question ? { question: r.question } : {}),
   ...(r.finished_at ? { finishedAt: iso(r.finished_at) } : {}), ...(r.error ? { error: r.error } : {}),
   ...(r.rating !== null && r.rating !== undefined ? { rating: Number(r.rating) as 1 | -1 } : {}), ...(r.rating_note ? { ratingNote: r.rating_note } : {}),
   title: r.title ?? null, usage,
@@ -229,8 +229,9 @@ export function postgresStorage(query: Query): Storage {
       }
     },
     async startRun(r) {
-      await query('insert into tv_runs (id, thread_id, tenant_id, user_id, model, prompt_version, question, status) values ($1, $2, $3, $4, $5, $6, $7, $8)',
-        [r.id, r.threadId, r.tenantId, r.userId, r.model ?? null, r.promptVersion ?? null, r.question ?? null, r.status ?? 'running'])
+      // The mode column (0036) is named only for a run that has a mode, so apps without modes need no migration.
+      await query(`insert into tv_runs (id, thread_id, tenant_id, user_id, model, prompt_version, question, status${r.mode ? ', mode' : ''}) values ($1, $2, $3, $4, $5, $6, $7, $8${r.mode ? ', $9' : ''})`,
+        [r.id, r.threadId, r.tenantId, r.userId, r.model ?? null, r.promptVersion ?? null, r.question ?? null, r.status ?? 'running', ...(r.mode ? [r.mode] : [])])
     },
     async finishRun(id, end) {
       await query('update tv_runs set status = $2, model = coalesce($3, model), error = $4, finished_at = now() where id = $1', [id, end.status, end.model ?? null, end.error ?? null])
@@ -338,17 +339,17 @@ export function postgresStorage(query: Query): Storage {
       return r.rows.map(memory)
     },
     async saveMemory(m) {
-      // The seal column (migration 0036) is written only when there is one to write, so a database that hasn't run it yet still saves.
+      // The seal column (migration 0038) is written only when there is one to write, so a database that hasn't run it yet still saves.
       const more = [...(m.createdAt ? [['created_at', m.createdAt] as const] : []), ...(m.seal ? [['seal', m.seal] as const] : [])]
-      await query(`insert into tv_memories (id, tenant_id, user_id, business, text, status, created_by, created_role, outside, thread_id${more.map(([c]) => `, ${c}`).join('')})
-        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10${more.map((_, i) => `, $${i + 11}`).join('')})
-        on conflict (id) do update set text = excluded.text, status = excluded.status, updated_at = now()${m.seal ? ', seal = excluded.seal' : ''}`,
-      [m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, m.createdRole ?? null, json(m.outside), m.threadId ?? null, ...more.map(([, v]) => v)])
+      await query(`insert into tv_memories (id, tenant_id, user_id, business, text, status, created_by, created_role, outside, thread_id, pinned${more.map(([c]) => `, ${c}`).join('')})
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11${more.map((_, i) => `, $${i + 12}`).join('')})
+        on conflict (id) do update set text = excluded.text, status = excluded.status, pinned = excluded.pinned, updated_at = now()${m.seal ? ', seal = excluded.seal' : ''}`,
+      [m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, m.createdRole ?? null, json(m.outside), m.threadId ?? null, m.pinned === true, ...more.map(([, v]) => v)])
     },
     async updateMemory(tenantId, id, patch) {
       if (!UUID_RE.test(id)) return null
-      const r = await query(`update tv_memories set text = coalesce($3, text), status = coalesce($4, status)${patch.seal ? ', seal = $5' : ''}, updated_at = now() where tenant_id = $1 and id = $2 returning *`,
-        [tenantId, id, patch.text ?? null, patch.status ?? null, ...(patch.seal ? [patch.seal] : [])])
+      const r = await query(`update tv_memories set text = coalesce($3, text), status = coalesce($4, status), pinned = coalesce($5, pinned)${patch.seal ? ', seal = $6' : ''}, updated_at = now() where tenant_id = $1 and id = $2 returning *`,
+        [tenantId, id, patch.text ?? null, patch.status ?? null, patch.pinned ?? null, ...(patch.seal ? [patch.seal] : [])])
       return r.rows[0] ? memory(r.rows[0]) : null
     },
     async deleteMemory(tenantId, id) {
@@ -469,6 +470,7 @@ function memory(r: any): Memory {
     id: r.id, tenantId: r.tenant_id, userId: r.user_id, business: r.business, text: r.text, status: r.status, createdBy: r.created_by,
     ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
     createdAt: isoOf(r.created_at)!, updatedAt: isoOf(r.updated_at)!, uses: Number(r.uses ?? 0), ...(r.last_used_at ? { lastUsedAt: isoOf(r.last_used_at)! } : {}),
+    ...(r.pinned ? { pinned: true } : {}),
     ...(r.seal ? { seal: r.seal } : {}),
   }
 }

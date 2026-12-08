@@ -18,18 +18,24 @@ export interface LimitHit { scope: 'user' | 'tenant' | 'running' | 'reply'; unit
  */
 export async function checkLimits(storage: Storage, identity: Identity, limits: Limits = {}, abandonAfterMs: number): Promise<LimitHit | null> {
   const maxRunning = limits.maxRunning ?? 2
-  const running = await storage.runningRuns(identity.tenantId, identity.userId, new Date(Date.now() - abandonAfterMs))
+  // The three reads nearly every check needs, asked for together: with a store reached over the network this is one
+  // wait instead of three. They only read, and are looked at in the same order as before.
+  const first = limits.period ?? 'day'
+  const [running, budgets, usedFirst] = await Promise.all([
+    storage.runningRuns(identity.tenantId, identity.userId, new Date(Date.now() - abandonAfterMs)),
+    storage.budgets(identity.tenantId, identity.userId),
+    storage.usage(identity.tenantId, identity.userId, first),
+  ])
   if (running >= maxRunning) return { scope: 'running', limit: maxRunning, used: running }
 
-  const budgets = await storage.budgets(identity.tenantId, identity.userId)
-  const periods = new Set<Period>([limits.period ?? 'day', ...budgets.map((b) => b.period)])
+  const periods = new Set<Period>([first, ...budgets.map((b) => b.period)])
   for (const period of periods) {
     const own = (scope: 'user' | 'tenant', unit: Unit): number | undefined => {
       const rows = budgets.filter((b: Budget) => b.period === period && b.unit === unit && (scope === 'user' ? b.userId === identity.userId : b.userId === ''))
       if (rows.length) return rows[0]!.limit
       return period === (limits.period ?? 'day') ? limits[scope]?.[unit] : undefined
     }
-    const used = await storage.usage(identity.tenantId, identity.userId, period)
+    const used = period === first ? usedFirst : await storage.usage(identity.tenantId, identity.userId, period)
     for (const scope of ['user', 'tenant'] as const) {
       for (const unit of ['messages', 'input_tokens', 'output_tokens', 'neurons'] as const) {
         const limit = own(scope, unit)
@@ -54,11 +60,12 @@ export interface AllowanceItem { scope: 'user' | 'tenant'; unit: Unit; period: P
 
 /** Every limit that applies to this person now, with how much of it is used: the tenant's own budgets first, then the code's. */
 export async function allowance(storage: Storage, identity: Identity, limits: Limits = {}): Promise<AllowanceItem[]> {
-  const budgets = await storage.budgets(identity.tenantId, identity.userId)
-  const periods = new Set<Period>([limits.period ?? 'day', ...budgets.map((b) => b.period)])
+  const first = limits.period ?? 'day'
+  const [budgets, usedFirst] = await Promise.all([storage.budgets(identity.tenantId, identity.userId), storage.usage(identity.tenantId, identity.userId, first)])
+  const periods = new Set<Period>([first, ...budgets.map((b) => b.period)])
   const out: AllowanceItem[] = []
   for (const period of periods) {
-    const used = await storage.usage(identity.tenantId, identity.userId, period)
+    const used = period === first ? usedFirst : await storage.usage(identity.tenantId, identity.userId, period)
     for (const scope of ['user', 'tenant'] as const) {
       for (const unit of ['messages', 'input_tokens', 'output_tokens', 'neurons'] as const) {
         const rows = budgets.filter((b) => b.period === period && b.unit === unit && (scope === 'user' ? b.userId === identity.userId : b.userId === ''))

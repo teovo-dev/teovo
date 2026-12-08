@@ -56,6 +56,8 @@ export interface Memory {
   /** How many replies it was given to, and when last. */
   uses?: number
   lastUsedAt?: string
+  /** Always given to replies, before the ones picked for the question (its person pins their own, admins the business ones). */
+  pinned?: boolean
   /**
    * A signature the app keeps with it, for a store the app doesn't run itself (@teovo/cloud's sealedStorage writes
    * and checks it). Teovo's own code never reads it, and it is never sent to the browser.
@@ -218,7 +220,7 @@ export interface Storage {
   /** Every active business memory in a tenant, for its admins. */
   listBusinessMemories?(tenantId: string): Promise<Memory[]>
   saveMemory?(m: Memory): Promise<void>
-  updateMemory?(tenantId: string, id: string, patch: { text?: string; status?: 'active'; seal?: string }): Promise<Memory | null>
+  updateMemory?(tenantId: string, id: string, patch: { text?: string; status?: 'active'; pinned?: boolean; seal?: string }): Promise<Memory | null>
   deleteMemory?(tenantId: string, id: string): Promise<Memory | null>
   /** These memories were given to a reply: count it. */
   usedMemories?(tenantId: string, ids: string[]): Promise<void>
@@ -238,12 +240,18 @@ export interface RunJob {
   identity: Identity; messageId: string; page?: Page; models: string[]
   /** What was set aside for it before it was queued (spend), so it is settled with that, never held again. */
   held?: number
+  /** The mode it was asked in (createAssistant `modes`); checked again against the person's role when it runs. */
+  mode?: string
   /** It runs on the tenant's own key: nothing was held. */
   ownKey?: boolean
   /** When it was queued (ISO). A run that waits longer than runs.maxWaitMs is not started. */
   queuedAt?: string
   /** Higher goes first: 10 for a person waiting, 0 for a reply the app started (teovo.start). Default 0. */
   priority?: number
+  /** A reply that needs no model (the app's own answer, or a kept one): its parts, so any server can send it. */
+  ready?: unknown
+  /** Where the reply is kept once written, when it may be kept (cache). */
+  cacheKey?: string
 }
 export interface ClaimedRun { id: string; threadId: string; tenantId: string; userId: string; attempts: number; job: RunJob; stopRequested: boolean }
 export interface RunState { id: string; threadId: string; tenantId: string; userId: string; status: RunStatus; attempts: number; job?: RunJob; /** While running: until when its server holds it (ISO). */ leaseUntil?: string }
@@ -298,6 +306,8 @@ export type Totals = Partial<Record<Unit, number>>
 export interface Budget { userId: string; unit: Unit; period: Period; limit: number }
 export interface RunRecord {
   id: string; threadId: string; tenantId: string; userId: string; model?: string; promptVersion?: string
+  /** The mode it answers in (createAssistant `modes`), if the app has any. */
+  mode?: string
   /** The message it answers, cut to 300 characters. */
   question?: string
   /** A long run starts queued; queue.enqueue gives it its job, and only then can a server take it. */
@@ -318,6 +328,8 @@ export interface RunFilter { limit: number; before?: string; userId?: string; st
 /** A run as the run viewer lists it. */
 export interface RunSummary {
   id: string; threadId: string; tenantId: string; userId: string; model?: string; promptVersion?: string
+  /** The mode it answered in (createAssistant `modes`), if the app has any. */
+  mode?: string
   status: RunStatus; startedAt: string; finishedAt?: string; error?: string
   rating?: 1 | -1 | null; ratingNote?: string
   /** The message it answers (cut to 300 characters); older runs have none. */
@@ -367,7 +379,7 @@ export function memoryStorage() {
   }
   const summary = (r: MemoryRun): RunSummary => ({
     id: r.id, threadId: r.threadId, tenantId: r.tenantId, userId: r.userId, status: r.status, startedAt: r.startedAt.toISOString(),
-    ...(r.model ? { model: r.model } : {}), ...(r.promptVersion ? { promptVersion: r.promptVersion } : {}), ...(r.question ? { question: r.question } : {}),
+    ...(r.model ? { model: r.model } : {}), ...(r.promptVersion ? { promptVersion: r.promptVersion } : {}), ...(r.mode ? { mode: r.mode } : {}), ...(r.question ? { question: r.question } : {}),
     ...(r.finishedAt ? { finishedAt: r.finishedAt.toISOString() } : {}), ...(r.error ? { error: r.error } : {}),
     ...(r.rating !== undefined ? { rating: r.rating } : {}), ...(r.ratingNote ? { ratingNote: r.ratingNote } : {}),
     title: threads.get(r.threadId)?.title ?? null,
@@ -425,7 +437,7 @@ export function memoryStorage() {
     async updateMemory(tenantId, id, patch) {
       const m = memories.get(id)
       if (!m || m.tenantId !== tenantId) return null
-      Object.assign(m, { ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.seal !== undefined ? { seal: patch.seal } : {}), updatedAt: new Date().toISOString() })
+      Object.assign(m, { ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}), ...(patch.seal !== undefined ? { seal: patch.seal } : {}), updatedAt: new Date().toISOString() })
       return { ...m }
     },
     async deleteMemory(tenantId, id) {

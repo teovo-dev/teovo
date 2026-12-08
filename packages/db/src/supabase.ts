@@ -198,7 +198,7 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       if (!s.changeLevels) await db.from('tv_tenant_settings').update({ change_levels: null }).eq('tenant_id', tenantId)
     },
     async startRun(r) {
-      await ok(db.from('tv_runs').insert({ id: r.id, thread_id: r.threadId, tenant_id: r.tenantId, user_id: r.userId, model: r.model ?? null, prompt_version: r.promptVersion ?? null, ...(r.question ? { question: r.question } : {}), ...(r.status ? { status: r.status } : {}) }))
+      await ok(db.from('tv_runs').insert({ id: r.id, thread_id: r.threadId, tenant_id: r.tenantId, user_id: r.userId, model: r.model ?? null, prompt_version: r.promptVersion ?? null, ...(r.question ? { question: r.question } : {}), ...(r.status ? { status: r.status } : {}), ...(r.mode ? { mode: r.mode } : {}) }))
     },
     async finishRun(id, end) {
       await ok(db.from('tv_runs').update({ status: end.status, ...(end.model ? { model: end.model } : {}), error: end.error ?? null, finished_at: new Date().toISOString() }).eq('id', id))
@@ -397,8 +397,8 @@ export function supabaseStorage(db: SupabaseLike): Storage {
     async saveMemory(m) {
       await ok(db.from('tv_memories').upsert({
         id: m.id, tenant_id: m.tenantId, user_id: m.userId, business: m.business, text: m.text, status: m.status, created_by: m.createdBy,
-        created_role: m.createdRole ?? null, outside: m.outside ?? null, thread_id: m.threadId ?? null, ...(m.createdAt ? { created_at: m.createdAt } : {}), updated_at: new Date().toISOString(),
-        // Only when there is one: a database that hasn't run migration 0036 yet still saves.
+        created_role: m.createdRole ?? null, outside: m.outside ?? null, thread_id: m.threadId ?? null, pinned: m.pinned === true, ...(m.createdAt ? { created_at: m.createdAt } : {}), updated_at: new Date().toISOString(),
+        // Only when there is one: a database that hasn't run migration 0038 yet still saves.
         ...(m.seal ? { seal: m.seal } : {}),
       }, { onConflict: 'id' }))
     },
@@ -407,6 +407,7 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       const set: Record<string, unknown> = { updated_at: new Date().toISOString() }
       if (patch.text !== undefined) set.text = patch.text
       if (patch.status) set.status = patch.status
+      if (patch.pinned !== undefined) set.pinned = patch.pinned
       if (patch.seal) set.seal = patch.seal
       const rows = await ok(db.from('tv_memories').update(set).eq('tenant_id', tenantId).eq('id', id).select('*'))
       return rows[0] ? memoryRow(rows[0]) : null
@@ -477,7 +478,7 @@ function memoryRow(r: any): Memory {
     id: r.id, tenantId: r.tenant_id, userId: r.user_id, business: r.business, text: r.text, status: r.status, createdBy: r.created_by,
     ...(r.created_role ? { createdRole: r.created_role } : {}), ...(r.outside?.length ? { outside: r.outside } : {}), ...(r.thread_id ? { threadId: r.thread_id } : {}),
     createdAt: new Date(r.created_at).toISOString(), updatedAt: new Date(r.updated_at).toISOString(), uses: Number(r.uses ?? 0),
-    ...(r.last_used_at ? { lastUsedAt: new Date(r.last_used_at).toISOString() } : {}),
+    ...(r.last_used_at ? { lastUsedAt: new Date(r.last_used_at).toISOString() } : {}), ...(r.pinned ? { pinned: true } : {}),
     ...(r.seal ? { seal: r.seal } : {}),
   }
 }
