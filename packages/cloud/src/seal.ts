@@ -53,7 +53,7 @@ const cardBody = (c: StoredCard, payload: unknown, first: { v0?: unknown; s0?: u
   ['card', c.id, c.threadId, c.runId, c.kind, c.title, n(c.before), n(c.after), payload ?? null, n(c.untrustedSources), n(c.fields), n(c.items), c.version ?? null, n(c.lines), n(c.source), n(first.v0), first.s0 ?? null, n(first.b0)]
 /** A card's state after a change of status. `who` is who decided, when that change set it; otherwise it stays as it was. */
 const stateBody = (id: string, status: unknown, setsWho: boolean, who: unknown) => ['state', id, status, setsWho ? n(who) : '~kept']
-const memoryBody = (m: Memory) => ['memory', m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, n(m.createdRole), m.outside?.length ? m.outside : null, n(m.threadId)]
+const memoryBody = (m: Memory) => ['memory', m.id, m.tenantId, m.userId, m.business, m.text, m.status, m.createdBy, n(m.createdRole), m.outside?.length ? m.outside : null, n(m.threadId), m.pinned === true]
 /** What a decision added: the undo data, and (when the decision set them) the record's fingerprint and whether it can be undone. */
 const decisionBody = (id: string, d: { u?: unknown; v?: unknown; r?: unknown }) => ['decision', id, d.u ?? null, 'v' in d, n(d.v), 'r' in d, d.r ?? null]
 const messageBody = (threadId: string, m: UIMessage, metadata: Record<string, unknown>) => ['message', threadId, m.id, m.role, m.parts, Object.keys(metadata).length ? metadata : null]
@@ -155,12 +155,12 @@ export function sealedStorage<S extends Storage>(storage: S, secret: string | re
     ...(storage.listBusinessMemories ? { async listBusinessMemories(tenantId: string) { return Promise.all((await storage.listBusinessMemories!(tenantId)).map(openMemory)) } } : {}),
     ...(storage.saveMemory ? { async saveMemory(m: Memory) { const { seal: _, ...rest } = m; await storage.saveMemory!({ ...rest, seal: await sign(memoryBody(m)) }) } } : {}),
     ...(storage.updateMemory ? {
-      async updateMemory(tenantId: string, id: string, patch: { text?: string; status?: 'active' }) {
+      async updateMemory(tenantId: string, id: string, patch: { text?: string; status?: 'active'; pinned?: boolean }) {
         const seen = known.get(id)
         const now = seen && seen.until > Date.now() && seen.m.tenantId === tenantId ? seen.m
           : (await Promise.all((await storage.listBusinessMemories?.(tenantId) ?? []).map(openMemory))).find((m) => m.id === id)
         if (!now) throw new SealError(`memory ${id} (it must be listed before it is changed)`)
-        const next: Memory = { ...now, ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}) }
+        const next: Memory = { ...now, ...(patch.text !== undefined ? { text: patch.text } : {}), ...(patch.status ? { status: patch.status } : {}), ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}) }
         const saved = await storage.updateMemory!(tenantId, id, { ...patch, seal: await sign(memoryBody(next)) })
         return saved && openMemory(saved)
       },
