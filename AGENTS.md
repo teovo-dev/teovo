@@ -164,7 +164,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Forms in chat | `forms: { submitKind: … }` | Works with the built-in views |
 | Limits | `limits: { user: { messages: 200 } }` | The panel shows how many messages are left |
 | Usage dashboard (replies, people, tokens, top questions, misses, ratings, cards) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only) | `<UsageDashboard />` on the app's admin screen |
-| Run viewer (every reply, its tools and a trace to download) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only) | `<RunViewer />` on the app's admin screen |
+| Run viewer (every reply: the pictures sent, its tools as readable tables, each card's outcome and what it changed, and a trace to download) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only); `cards[kind].changed` says what a confirmed card changed, in the app's words, with a link | `<RunViewer />` on the app's admin screen |
 | Long runs (a reply goes on when the panel closes, Stop works from any server, a reply whose server stopped is carried on by another) | `runs: { asUser }`; then `teovo.startWorker()` in Node, or `teovo.work()` from a cron on Workers (and `teovo.fetch(req, ctx)`); `inline: false` to leave replies to workers | Nothing: Stop and reload just work |
 | Long runs on the app's own job queue (pg-boss, BullMQ…) | `runs: { asUser, enqueue: (job) => queue.send('teovo-reply', job) }`; the job calls `teovo.runQueued(job.runId)`; schedule `teovo.sweep()` every 30 s | Nothing needed |
 | Hosts that hold back streams (Firebase Hosting, some proxies) | Long runs (`runs`) | `<AssistantProvider transport="poll">` |

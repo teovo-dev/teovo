@@ -24,6 +24,14 @@ export interface CardApplier<P = any, DB = any> {
   describe?: (payload: P, ctx: ToolContext<DB>) => CardDisplay | Promise<CardDisplay>
   /** Make the change, as this user. Throw an Error with a sentence for the user to refuse it. */
   apply: (payload: P, ctx: ToolContext<DB>) => Promise<ApplyResult | void> | ApplyResult | void
+  /**
+   * For the admin run viewer (RunViewer): what applying a card of this kind changed, in the app's words, e.g.
+   * `{ text: 'Sale #12 saved: 3 items, ₹840', link: { label: 'Open sale', to: '/sales/12' } }`. It gets the payload
+   * and what `apply` returned as `undo` (the id of the row it made, say), and runs as the admin who is looking, for
+   * cards that were confirmed or undone. Return null to say nothing. The link must be a path inside the app. Without
+   * it the viewer shows the card's own before and after.
+   */
+  changed?: (payload: P, applied: { undo: unknown; status: 'confirmed' | 'undone' }, ctx: ToolContext<DB>) => ChangeSummary | null | Promise<ChangeSummary | null>
   /** Take the change back, given what apply returned as `undo`. Without it (or `restore`) the card can't be undone. */
   undo?: (undo: unknown, payload: P, ctx: ToolContext<DB>) => Promise<void> | void
   /**
@@ -133,6 +141,14 @@ export async function described<DB>(p: Proposal, handler: CardHandler<DB> | unde
 
 export type CardHandler<DB = any> = CardApplier<any, DB> | AppCard
 const isApp = (h: CardHandler | undefined): h is AppCard => !!h && 'inApp' in h && h.inApp === true
+
+/** What a confirmed card changed, for the run viewer: see CardApplier.changed. */
+export interface ChangeSummary {
+  /** One or a few lines for an admin, e.g. 'Sale #12 saved: 3 items, ₹840'. */
+  text: string
+  /** Where to see the record now: a path inside the app ('/sales/12'); anything else is dropped. */
+  link?: { label: string; to: string }
+}
 
 export interface ApplyResult {
   /** Whatever undo needs (e.g. the id of the row apply created). Stored with the card; never sent to the browser. */
