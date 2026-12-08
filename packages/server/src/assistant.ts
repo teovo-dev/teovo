@@ -21,7 +21,8 @@ import { dashboard } from './dashboard.js'
 import { checkKey, keyInfo, openAny, sealKey, secretsOf, type TenantKeys } from './keys.js'
 import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
-import { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules } from './files.js'
+import { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules, type StoredFile } from './files.js'
+import { cardSteps, fileParts, type RunCard, type RunFile } from './run-detail.js'
 import { documentForModel, IMAGE_TYPES, readDocuments, type DocumentPart } from './documents.js'
 import { checkSections, reportRef, REPORTS_RULE, reportsOptions, sectionInput, tableCsv, type ReportsConfig, type ReportSection } from './reports.js'
 import { alreadyKnown, businessAtOnce, businessRules, expiredSuggestions, fullSentence, isStale, LEARN_PROMPT, looksLikeALesson, mayWriteBusiness, MEMORY_TOOLS, memoriesForReply, memoryEmbedder, memoryOptions, memoryParts, memoryText, parseLessons, RECALL_TOOL, recallTool, shortId, suggestionsWaiting, type MemoryConfig, type MemoryEvent } from './memory.js'
@@ -3367,6 +3368,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const f = await config.files.store.get(identity.tenantId, id)
     // Only the person who sent it (it is in their conversation); anyone else gets the same answer as for a missing file.
     if (!f || f.userId !== identity.userId) return json(404, { error: 'That picture was not found. Pictures are removed after a while.' })
+    return fileResponse(f)
+  }
+  function fileResponse(f: StoredFile): Response {
     return new Response(f.bytes as Uint8Array<ArrayBuffer>, { headers: {
       'content-type': f.mediaType, 'content-length': String(f.bytes.length), 'cache-control': 'private, max-age=86400, immutable',
       // Only pictures a browser draws as pixels open in place; anything else (SVG, HTML, PDF) downloads, and the sandbox
@@ -3430,8 +3434,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
 
   /**
-   * GET …/runs (filters: limit, before, userId, status, rating=up|down), GET …/runs/:id (its steps, question and reply)
-   * and GET …/runs/:id/trace (an OpenTelemetry trace to download). Admins only: runs hold everyone's questions.
+   * GET …/runs (filters: limit, before, userId, status, rating=up|down), GET …/runs/:id (its steps, question and reply,
+   * the files on the question, and each card it made with its outcome and what it changed) and GET …/runs/:id/trace
+   * (an OpenTelemetry trace to download). Admins only: runs hold everyone's questions.
    */
   async function runsRoute(req: Request, id?: string, trace = false): Promise<Response> {
     const identity = await identify(req)
@@ -3465,8 +3470,62 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const messages = await storage.listMessages(run.threadId)
     const at = messages.findIndex((m) => m.role === 'assistant' && (m.metadata as { runId?: string } | undefined)?.runId === run.id)
     const words = (m?: UIMessage) => m?.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n').trim() || undefined
-    const question = at > 0 ? words(messages.slice(0, at).reverse().find((m) => m.role === 'user')) : undefined
-    return json(200, { run: { ...run, ...(question ? { question } : {}), ...(at >= 0 && words(messages[at]) ? { reply: words(messages[at]) } : {}) } })
+    const asked = at > 0 ? messages.slice(0, at).reverse().find((m) => m.role === 'user') : undefined
+    const question = words(asked)
+    // The pictures and files on the question, and whether each is still kept.
+    const files: RunFile[] = await Promise.all(fileParts(asked).map(async ({ stored, ...f }) => {
+      if (!stored) return { ...f, available: Boolean(f.url) }
+      const got = config.files ? await config.files.store.get(identity.tenantId, f.id!).catch(() => null) : null
+      return { ...f, available: Boolean(got && got.threadId === run.threadId) }
+    }))
+    // Each card the reply made, what became of it, and (from the app's `changed`) what applying it changed.
+    const made = (await storage.listCards(run.threadId)).filter((c) => c.runId === run.id)
+    const stepOf = cardSteps(run.steps, made)
+    let adminCtx: Promise<ToolContext<DB>> | undefined
+    const ctxOnce = () => (adminCtx ??= (async () => ({ identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)), ...withFile(fileOf(identity)) }))())
+    const cards: RunCard[] = await Promise.all(made.map(async (c) => {
+      const changed = (config.cards?.[c.kind] as CardApplier | undefined)?.changed
+      let change: RunCard['change']
+      if (changed && (c.status === 'confirmed' || c.status === 'undone')) {
+        try {
+          const r = await changed(c.payload, { undo: c.undo, status: c.status }, await ctxOnce())
+          const link = appLink(r?.link)
+          if (r && typeof r.text === 'string' && r.text.trim()) change = { text: redact(r.text.slice(0, 2000)) as string, ...(link ? { link } : {}) }
+        } catch (e) {
+          config.on?.error?.(e, { identity, threadId: run.threadId })
+          change = { error: 'The app could not say what this changed.' }
+        }
+      }
+      const shown = redact({ before: c.before, after: c.after, lines: c.lines, items: c.items }) as Pick<RunCard, 'before' | 'after' | 'lines' | 'items'>
+      return {
+        id: c.id, kind: c.kind, title: c.title, status: c.status, ...(c.source ? { source: c.source } : {}),
+        ...(stepOf.has(c.id) ? { step: stepOf.get(c.id)! } : {}),
+        ...(c.createdAt ? { createdAt: c.createdAt } : {}), ...(c.decidedBy ? { decidedBy: c.decidedBy } : {}),
+        ...(c.decidedAt ? { decidedAt: c.decidedAt } : {}), ...(c.undoneAt ? { undoneAt: c.undoneAt } : {}),
+        ...Object.fromEntries(Object.entries(shown).filter(([, v]) => v !== undefined && v !== null)),
+        ...(c.untrustedSources?.length ? { untrustedSources: c.untrustedSources } : {}), ...(change ? { change } : {}),
+      }
+    }))
+    return json(200, { run: {
+      ...run, ...(question ? { question } : {}), ...(at >= 0 && words(messages[at]) ? { reply: words(messages[at]) } : {}),
+      files, cards, ...(config.files?.keepDays ? { keepDays: config.files.keepDays } : {}),
+    } })
+  }
+
+  /**
+   * GET …/runs/:id/files/:fileId: a picture or file attached to the question a run answered, for the run viewer.
+   * Admins only, and only a file of that run's conversation; a removed one answers 410.
+   */
+  async function runFileRoute(req: Request, runId: string, fileId: string): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!isAdmin(identity, 'runs')) return denied(identity, 'runs', req)
+    const run = config.storage.getRun ? await config.storage.getRun(identity.tenantId, runId) : null
+    if (!run) return json(404, { error: 'That run was not found.' })
+    const f = config.files ? await config.files.store.get(identity.tenantId, fileId) : null
+    if (!f || f.threadId !== run.threadId) return json(410, { error: `That file is no longer kept${config.files?.keepDays ? `: files are removed after ${config.files.keepDays} days` : ''}.` })
+    await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'runs.viewed', target: { type: 'file', id: f.id }, runId: run.id, summary: `Opened a file sent by ${run.userId}` }, req)
+    return fileResponse(f)
   }
 
   /** Whether this person holds an admin power: `powers[power]` when the app set it, else settingsRoles. */
@@ -4075,6 +4134,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const rs = /\/(runs|threads)\/([0-9a-f-]{36})\/stop$/i.exec(path)
         if (req.method === 'POST' && rs) return stopRoute(req, rs[2]!.toLowerCase(), rs[1] === 'threads' ? 'thread' : 'run')
         if ((req.method === 'GET' || req.method === 'POST') && path.endsWith('/suggestions')) return suggestions(req)
+        const rf = /\/runs\/([0-9a-f-]{36})\/files\/([0-9a-f-]{36})$/i.exec(path)
+        if (req.method === 'GET' && rf) return runFileRoute(req, rf[1]!.toLowerCase(), rf[2]!.toLowerCase())
         const fm = /\/files\/([0-9a-f-]{36})$/i.exec(path)
         if (req.method === 'GET' && fm) return file(req, fm[1]!.toLowerCase())
         if (['GET', 'PUT', 'DELETE'].includes(req.method) && path.endsWith('/settings/model-key')) return modelKeyRoute(req)

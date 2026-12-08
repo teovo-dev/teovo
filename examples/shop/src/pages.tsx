@@ -395,7 +395,7 @@ export function Admin({ user }: { user: string }) {
         </section>
         <section className="card">
           <div className="card-head"><h2>Every reply</h2></div>
-          <p className="muted">What each reply was asked, the tools it ran, what a check refused, and a trace to download.</p>
+          <p className="muted">What each reply was asked (with the pictures sent), the tools it ran, each card and what became of it, what a check refused, and a trace to download.</p>
           <RunViewer locale="en-IN" limit={15} userName={(id) => (id === 'demo-owner' ? 'Nisha (owner)' : id === 'demo-staff' ? 'Ravi (staff)' : id)} />
         </section>
         <section className="card">
