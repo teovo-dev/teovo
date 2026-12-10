@@ -47,6 +47,10 @@ model, with its threats and tests, is `docs/security.md`. Don't loosen one to ma
 - **Links and other sites.** Replies link only to the app's own site unless you list hosts in `links: { hosts }`. If
   the page and the API are on different origins, list the page's origin in `allowedOrigins`, or every change is refused
   with 403. Don't set either to `'*'` to make a problem go away.
+- **Everything a button does, the chat knows about.** When you add a button, switch or form to a screen, add it to
+  that screen's `actions` in the same change: with the tool that does it (a propose tool for any change), or
+  `onScreen: true` when it belongs on the screen only (passwords, sign out, uploads). Run `npx teovo coverage`.
+  Never write in the instructions that the assistant can do "everything the screens can do": list it instead.
 - **Check the setup.** Run `npx teovo audit <file that exports the assistant>`, or assert in a test that
   `teovo.audit()` has no `risk` findings. Fix risks; read the checks. A check you have looked at can go in `auditAccepted` with its reason; a risk can't.
 - **Every AI call goes through Teovo.** Don't call a model from the app's own code: use a reader (one input → one
@@ -161,6 +165,8 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Fill a form from text, a picture or a recording (readers) | `readers: [defineReader({ name, accepts, schema, instructions, after })]`; webhooks: `teovo.read(name, input, { identity, db })` | `useReader(name).read(input)` |
 | Voice to text | `voice: { models, hint }` (Gemini hears audio; `workersAiWhisper(env.AI)` as backup) | `<VoiceButton onText />`; the chat's microphone uses it too |
 | Screen navigation | `screens: [{ path, title, description, filters }]` | `onAction` on the provider |
+| What each screen's buttons do, so the chat can do it or point to it | `screens: [{ …, actions: [{ label: 'Load sample data', tool: 'add_sample_orders' }, { label: 'Change password', onScreen: true }] }]`; `checks: [noDeniedFeatures]`; `npx teovo coverage <module>` (or `teovo.coverage()` in a test) fails while an action has neither | In development the provider warns in the console about buttons on the open screen that `actions` don't name (`checkScreen={false}` turns it off; `data-teovo-ignore` skips a part of the page) |
+| Buttons people see, learned while the app is used (the screen map) | On by default (`screenMap: { people, records, model }`, `false` to turn off); run `npx teovo migrate` (0041). A label seen by 3 people (3 records on `/x/:id` screens) is told to the model as a button it can point to, not press | Nothing: the panel reports labels (`reportScreen={false}` turns it off); `<ScreenMap />` on the admin screen lists them, with Hide |
 | Changes the app applies in the browser | `cards: { kind: { inApp: true } }` | `onCard` on the provider |
 | Forms in chat | `forms: { submitKind: … }` | Works with the built-in views |
 | Limits | `limits: { user: { messages: 200 } }` | The panel shows how many messages are left |

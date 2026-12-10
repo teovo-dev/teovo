@@ -1,4 +1,4 @@
-import { MemoryList, ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, useToolResult, VoiceButton } from '@teovo/react'
+import { MemoryList, ModelKeySettings, RunViewer, ScreenMap, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, useToolResult, VoiceButton } from '@teovo/react'
 import { useEffect, useState } from 'react'
 import { addDays, ago, longDate, money, shortDate, type Expense, type Order, type Product, type Shop, type Status } from './data.js'
 import { Avatar, Empty, Icon, Meter, PageHead, Pill, Stat, Tabs, payState } from './ui.js'
@@ -9,7 +9,8 @@ const go = (to: string) => { location.hash = to }
 
 function AskButton({ text, children }: { text?: string; children: string }) {
   const ask = useAsk()
-  return <button type="button" className="btn btn-soft" onClick={() => ask(text)}><Icon name="spark" size={16} />{children}</button>
+  // data-teovo-ignore: it asks the assistant, so it is no action of the screen's own (the development check skips it).
+  return <button type="button" className="btn btn-soft" data-teovo-ignore onClick={() => ask(text)}><Icon name="spark" size={16} />{children}</button>
 }
 
 function OrderRows({ orders, today, compact }: { orders: Order[]; today: string; compact?: boolean }) {
@@ -25,7 +26,7 @@ function OrderRows({ orders, today, compact }: { orders: Order[]; today: string;
           {orders.map((o) => (
             <tr key={o.no} className="link-row" onClick={() => go(`/orders/${o.no}`)}>
               <td className="mono"><a href={`#/orders/${o.no}`} onClick={(e) => e.stopPropagation()}>#{o.no}</a></td>
-              <td><div className="who"><Avatar name={o.customer} size={26} /><span>{o.customer}</span></div></td>
+              <td><div className="who"><Avatar name={o.customer} size={26} /><span>{o.customer}</span>{o.sample ? <span className="pill pill-gray">Sample</span> : null}</div></td>
               {compact ? null : <td className="hide-sm muted clip">{o.items.map((i) => `${i.qty} × ${i.name}`).join(', ')}</td>}
               <td className="hide-sm muted">{ago(o.date, today)}</td>
               <td><Pill>{o.status}</Pill></td>
@@ -130,7 +131,7 @@ export function Dashboard({ shop, who }: { shop: Shop; who: string }) {
           <p className="muted">The assistant reads the same data you see, and prepares changes for you to confirm.</p>
           <div className="chips">
             {['Who owes the most?', 'What sold best this week?', 'Riya K paid 100 by UPI', 'We baked 24 cinnamon rolls', 'Mark order 161 ready', 'I spent 450 on milk, paid by UPI'].map((t) => (
-              <button key={t} type="button" className="chip" onClick={() => ask(t)}>{t}</button>
+              <button key={t} type="button" className="chip" data-teovo-ignore onClick={() => ask(t)}>{t}</button>
             ))}
           </div>
         </section>
@@ -352,6 +353,42 @@ export function Expenses({ shop }: { shop: Shop }) {
 
 // ---------- Admin ------------------------------------------------------------------------------------------------------
 /** What an app's own admin screen can show from Teovo: the trail of changes, the misses, every reply, and deleting conversations. */
+/**
+ * The owner's settings: sample orders to try the app with, and the account. The server lists what these buttons do
+ * (samples.ts, screens[].actions); in development the chat warns in the console about a button that list doesn't name.
+ */
+export function Settings({ shop, user }: { shop: Shop; user: string }) {
+  useAssistantContext({ path: '/settings', title: 'Settings' })
+  const [note, setNote] = useState('')
+  const samples = shop.orders.filter((o) => o.sample).length
+  const call = async (method: 'POST' | 'DELETE') => {
+    if (method === 'DELETE' && !confirm('Remove every sample order? Real orders stay as they are.')) return
+    const r = await fetch('/api/shop/samples', { method, headers: { 'x-demo-user': user } }).then((x) => x.json() as Promise<{ added?: number; removed?: number; error?: string }>)
+    setNote(r.error ?? (method === 'POST' ? `Added ${r.added} sample orders.` : `Removed ${r.removed} sample orders.`))
+  }
+  return (
+    <>
+      <PageHead title="Settings" sub="Your shop and your account." />
+      <div className="stack">
+        <section className="card">
+          <div className="card-head"><h2>Sample orders</h2></div>
+          <p className="muted">Add five made-up orders to try the app with: payments, statuses, reminders. They are marked Sample; remove them when you are done.</p>
+          <div className="row">
+            <button type="button" className="btn btn-brand-sm" onClick={() => void call('POST')}>Add sample orders</button>
+            <button type="button" className="btn btn-soft" disabled={!samples} onClick={() => void call('DELETE')}>Remove sample orders</button>
+            <span className="muted" role="status">{note || (samples ? `${samples} sample orders in the shop.` : '')}</span>
+          </div>
+        </section>
+        <section className="card">
+          <div className="card-head"><h2>Your account</h2></div>
+          <p className="muted">Signed in as {user === 'owner' ? 'Nisha (owner)' : 'Ravi (staff)'}.</p>
+          <div className="row"><button type="button" className="btn btn-soft" onClick={() => setNote('Passwords are not part of the demo.')}>Change password</button></div>
+        </section>
+      </div>
+    </>
+  )
+}
+
 export function Admin({ user }: { user: string }) {
   const [events, setEvents] = useState<{ title: string; event: string; userId: string; at: string }[]>([])
   const [misses, setMisses] = useState<{ question: string; reason: string; userId: string; at: string }[]>([])
@@ -378,6 +415,11 @@ export function Admin({ user }: { user: string }) {
             <thead><tr><th>When</th><th className="hide-sm">Who</th><th>Asked</th><th>Why not</th></tr></thead>
             <tbody>{misses.map((m, i) => <tr key={i}><td className="muted">{when(m.at)}</td><td className="hide-sm">{m.userId}</td><td>{m.question}</td><td className="muted">{m.reason}</td></tr>)}</tbody>
           </table></div> : <Empty>None yet.</Empty>}
+        </section>
+        <section className="card">
+          <div className="card-head"><h2>Buttons the assistant doesn't know about</h2></div>
+          <p className="muted">Buttons people saw on the shop's screens that its screen list doesn't name. Once enough people have seen one, the assistant can point to it (never press it).</p>
+          <ScreenMap locale="en-IN" />
         </section>
         <section className="card">
           <div className="card-head"><h2>Your own model key</h2></div>

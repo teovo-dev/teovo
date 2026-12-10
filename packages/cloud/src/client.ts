@@ -67,7 +67,7 @@ const STORAGE = [
   'tenantSettings', 'saveTenantSettings', 'tenantKey', 'setTenantKey', 'startRun', 'finishRun', 'rateRun', 'saveStep', 'listRuns', 'getRun',
   'runningRuns', 'threadRun', 'addUsage', 'usage', 'budgets', 'lastAudit', 'appendAudit', 'listAudit', 'auditRange', 'eraseAudit',
   'addCardEvent', 'listCardEvents', 'dashboardRows', 'addMiss', 'listMisses', 'wipe', 'listMemories', 'listBusinessMemories', 'saveMemory',
-  'updateMemory', 'deleteMemory', 'usedMemories', 'saveReport', 'getReport', 'reportVersions',
+  'updateMemory', 'deleteMemory', 'usedMemories', 'saveReport', 'getReport', 'reportVersions', 'addSeenControls', 'listSeenControls', 'hideSeenControl',
 ] as const satisfies readonly (keyof Storage)[]
 const QUEUE = ['enqueue', 'waiting', 'claim', 'claimNext', 'renew', 'release', 'requestStop', 'state', 'active', 'addEvents', 'events'] as const satisfies readonly (keyof RunQueue)[]
 const FILES = ['put', 'get', 'removeOlderThan', 'removeFor'] as const satisfies readonly (keyof FileStore)[]

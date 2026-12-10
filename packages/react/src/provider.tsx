@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { readFile } from './input.js'
 import { isAppPath } from './paths.js'
 import { noteKey, scopedKey, store } from './storage.js'
+import { screenControls, screenWarning, undeclaredControls, type DeclaredScreen } from './screen-check.js'
 import type { Action, AllowanceItem, Card, CardDecision, Page, Policy, Suggestions, TeovoMessage, ThreadSummary, ToolResult } from './types.js'
 
 export interface AssistantProviderProps {
@@ -47,6 +48,20 @@ export interface AssistantProviderProps {
    * screen alone (the server's ctx.show). For one tool on one screen, see useToolResult. Default: none.
    */
   onToolResult?: (result: ToolResult) => void
+  /**
+   * In development, check the open screen's buttons against the screen's actions on the server (screens[].actions)
+   * a second after the screen settles, and warn in the console about buttons the list doesn't name, so a button
+   * added without its assistant side is noticed by the developer, not by a user. Reads button labels only; sends
+   * only the screen's path. Default: on unless process.env.NODE_ENV is 'production'; false turns it off.
+   */
+  checkScreen?: boolean
+  /**
+   * Report the buttons people see on each screen to the server's screen map (decision 0008), so the assistant learns
+   * which screen has what and admins see buttons it doesn't know (`<ScreenMap />`). Once per path while the
+   * provider is mounted, a moment after the screen settles; never a screen the person left out with ×; labels only, not those in table rows or lists. Default: on (the
+   * server keeps nothing when its screenMap is off); false turns it off.
+   */
+  reportScreen?: boolean
   /** Replace fetch, e.g. in tests or to call the handler in-process. */
   fetch?: typeof fetch
   /**
@@ -175,6 +190,11 @@ async function dataUrl(blob: Blob): Promise<string> {
 }
 
 const Ctx = createContext<AssistantState | null>(null)
+
+/** Whether the app runs as a development build (bundlers replace process.env.NODE_ENV). */
+function isDevelopment(): boolean {
+  try { return process.env.NODE_ENV !== 'production' } catch { return false }
+}
 
 /** A reply stream that has been quiet this long while a long-run reply is being written is read again. */
 const STALL_MS = 25_000
@@ -341,6 +361,50 @@ export function AssistantProvider(props: AssistantProviderProps) {
       } catch { /* chips are a nicety; the panel works without them */ }
     })()
   }, [empty, pageKey, props.endpoint])
+
+  // The screen map (reportScreen): the buttons on this screen, once per path while the provider is mounted (the
+  // server keeps one report per person, screen and record in ten minutes). Not a screen the person left out.
+  const reported = useRef(new Set<string>())
+  useEffect(() => {
+    const path = page.current?.path?.split(/[?#]/)[0]
+    if (!path || props.reportScreen === false || typeof document === 'undefined' || reported.current.has(path) || isLeftOut()) return
+    const timer = setTimeout(() => {
+      if (page.current?.path?.split(/[?#]/)[0] !== path || isLeftOut()) return
+      const controls = screenControls(document)
+      reported.current.add(path)
+      if (!controls.length) return
+      void (async () => {
+        const p = latest.current
+        try {
+          const h = typeof p.headers === 'function' ? await p.headers() : (p.headers ?? {})
+          await (p.fetch ?? fetch)(`${p.endpoint.replace(/\/$/, '')}/screens/seen`, { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify({ path, controls }) })
+        } catch { /* the map is a nicety */ }
+      })()
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [pageKey, props.reportScreen])
+
+  // The development check (checkScreen): once per screen path per page load, after the screen has settled.
+  const checkedScreens = useRef(new Set<string>())
+  useEffect(() => {
+    const path = page.current?.path?.split(/[?#]/)[0]
+    if (!path || !(props.checkScreen ?? isDevelopment()) || typeof document === 'undefined' || checkedScreens.current.has(path)) return
+    const timer = setTimeout(() => {
+      checkedScreens.current.add(path)
+      void (async () => {
+        const p = latest.current
+        try {
+          const h = typeof p.headers === 'function' ? await p.headers() : (p.headers ?? {})
+          const res = await (p.fetch ?? fetch)(`${p.endpoint.replace(/\/$/, '')}/screens`, { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify({ path }) })
+          const body = res.ok ? (await res.json()) as { screen: DeclaredScreen | null } : null
+          if (!body?.screen || page.current?.path?.split(/[?#]/)[0] !== path) return
+          const warning = screenWarning(body.screen, undeclaredControls(document, body.screen))
+          if (warning) console.warn(warning)
+        } catch { /* a development aid: never in the way */ }
+      })()
+    }, 1000)
+    return () => clearTimeout(timer)
+  }, [pageKey, props.checkScreen])
 
   const request = useCallback(async (path: string, init: RequestInit = {}) => {
     const p = latest.current

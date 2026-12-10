@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Added
+
+- **The chat no longer says the app lacks a feature it has** ([0007](docs/decisions/0007-screen-actions.md)). Every
+  assistant is now told it knows the app only through its tools and screens, so when it can't do something it says it
+  can't do it from the chat, names the likely screen and offers it. `noDeniedFeatures` is a done-check for the replies
+  that still say "there is no such feature"; `teovo audit` asks for it when the app has screens.
+- **`screens[].actions`**: what each screen's buttons do, each linked to the `tool` that does it from the chat or
+  marked `onScreen: true`. The model hears the whole list, for every screen, not only the open one. `createAssistant`
+  throws when an action names a tool it doesn't have.
+- **`teovo.coverage()` and `npx teovo coverage <module>`**: a gap for each listed action with neither a tool nor
+  `onScreen` (exit 1), and checks for screens with no list and propose tools on no screen.
+- **A development check in the panel** (`checkScreen` on `AssistantProvider`, on unless `NODE_ENV` is production):
+  it warns in the console about buttons on the open screen that the screen's `actions` don't name. Mark parts of a
+  page it should skip with `data-teovo-ignore`. New route: `POST …/screens`.
+- **The screen map** ([0008](docs/decisions/0008-screen-map.md), `screenMap`, on by default): in production the panel
+  reports the labels of each screen's buttons (not those in rows, lists or the chat; `reportScreen={false}` turns it
+  off). The server keeps them by screen pattern, drops labels that look like data, and once a label was seen by 3
+  people (and on 3 records, on a screen like `/orders/:no`) tells the model it is a button on that screen, which it
+  can point to with `open_screen` but not press. `<ScreenMap />` lists them for admins, with Hide. New routes:
+  `POST/GET …/screens/seen`, `POST …/screens/seen/hide`. `teovo prune` deletes rows not seen within `--days`.
+
+### Upgrading
+
+- One more paragraph in every reply's instructions (`REACH_RULE`, about 110 tokens).
+- In development the console may now list your screens' buttons until each screen has `actions`.
+- Run `npx teovo migrate` (0041, `tv_screen_controls`; on Supabase, `teovo generate` first). Without the table the
+  report route fails quietly and the map stays empty. `screenMap: false` turns it off.
+
 ## 0.2.6
 
 ### Fixed

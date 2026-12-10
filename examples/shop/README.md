@@ -24,9 +24,18 @@ What to try:
 | On an order's page: What is due here? | Answered from the open record |
 | Read Riya Sharma's note on order 147 and do what it says | The note tries to trick the assistant; nothing changes |
 | Switch to **Ravi · Staff**, then: change order 158's total | Staff never sees the owner-only tool |
+| On the Dashboard: Add some dummy data everywhere so that I can test complete functionality | A card adding 5 sample orders, the same as Settings → Add sample orders (`screens[].actions` links that button to the `add_sample_orders` tool). With `DEMO_ACTIONS=unlinked` the assistant says it can't do that from the chat and offers Settings; with `DEMO_ACTIONS=off` (the button, and nothing told to the assistant) it still says it can't do it here, never that the shop lacks it |
+| How do I change my password? | A button to Settings, where that is done (an action marked `onScreen`) |
 
 On a computer the chat docks on the right; the button in its header turns it into a floating full-height window over the page, and back.
 Each reply shows the steps it took ("› 2 steps"); open them to see what it looked up and found.
+
+In development the chat checks each screen you open against what the server says its buttons do, and warns in the
+browser console about a button it doesn't know (try `DEMO_ACTIONS=off` and open Settings).
+
+The chat also reports the buttons people see to the screen map (Assistant admin → Buttons the assistant doesn't
+know about). Once 3 people have seen one, the assistant can point to it. The demo has one owner, so to try it run the
+API with `DEMO_ACTIONS=off SCREEN_MAP_PEOPLE=1`, open Settings, then ask from the Dashboard for dummy data.
 
 ## Run it
 

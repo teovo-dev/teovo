@@ -1,7 +1,7 @@
 // A check of an app's Teovo setup against docs/security.md: what it has turned off, and what it has probably
 // forgotten. It reads the config only; it runs nothing. Call `teovo.audit()` in a test, or `npx teovo audit <module>`.
 import type { AssistantConfig } from './assistant.js'
-import { noClaimedChanges } from './checks.js'
+import { noClaimedChanges, noDeniedFeatures } from './checks.js'
 
 export interface AuditFinding {
   /** 'risk': a guard is off or a change can't be taken back. 'check': probably fine, but worth a look. */
@@ -92,6 +92,9 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
   if (!config.limits) add('check', 'no-limits', 'limits are not set: one person or tenant can send as many messages as they like.')
   if (proposes.length && !(config.checks ?? []).some((c) => c === noClaimedChanges || c.name === noClaimedChanges.name)) {
     add('check', 'no-claimed-changes-check', 'There are propose tools but no noClaimedChanges check: a reply can say a change is done while its card still waits.')
+  }
+  if (config.screens?.length && !(config.checks ?? []).some((c) => c === noDeniedFeatures || c.name === noDeniedFeatures.name)) {
+    add('check', 'no-denied-features-check', 'There is no noDeniedFeatures check: a reply can tell someone the app has no such feature when a screen has a button for it. Add noDeniedFeatures to checks.')
   }
   // Checks the app has looked at and accepts, with its reason: by rule, or by rule and subject ('rule:kind').
   for (const f of out) {

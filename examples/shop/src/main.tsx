@@ -4,7 +4,7 @@ import './app.css'
 import { StrictMode, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { useRoute, useShop } from './data.js'
-import { Admin, CustomerPage, Customers, Dashboard, Expenses, OrderPage, Orders, Products } from './pages.js'
+import { Admin, CustomerPage, Settings, Customers, Dashboard, Expenses, OrderPage, Orders, Products } from './pages.js'
 import { Avatar, Icon, Logo } from './ui.js'
 
 type User = 'owner' | 'staff'
@@ -37,6 +37,7 @@ function Shell({ user, setUser }: { user: User; setUser: (u: User) => void }) {
   else if (route === '/products') page = <Products shop={shop} query={query} />
   else if (route === '/expenses') page = <Expenses shop={shop} />
   else if (route === '/admin' && user === 'owner') page = <Admin user={user} />
+  else if (route === '/settings' && user === 'owner') page = <Settings shop={shop} user={user} />
   else page = <Dashboard shop={shop} who={me.name} />
 
   const nav = (extra: string) => (
@@ -56,9 +57,10 @@ function Shell({ user, setUser }: { user: User; setUser: (u: User) => void }) {
           <a className="brand" href="#/dashboard"><Logo /><div><div className="brand-name">Little Oven</div><div className="brand-sub">Bakery · Indiranagar</div></div></a>
           <nav className="side-nav">{nav('side-link')}</nav>
           {user === 'owner' ? <nav className="side-nav side-bottom">
+            <a href="#/settings" className={`side-link ${section === '/settings' ? 'active' : ''}`}><Icon name="admin" size={20} /><span>Settings</span></a>
             <a href="#/admin" className={`side-link ${section === '/admin' ? 'active' : ''}`}><Icon name="admin" size={20} /><span>Assistant admin</span></a>
           </nav> : null}
-          <div className="side-ask">
+          <div className="side-ask" data-teovo-ignore>
             <div className="strong">Ask Teovo</div>
             <p>Questions about orders, money and stock, in plain words.</p>
             <OpenChat />
@@ -68,6 +70,7 @@ function Shell({ user, setUser }: { user: User; setUser: (u: User) => void }) {
           <header className="topbar">
             <a className="brand brand-mobile" href="#/dashboard"><Logo /><span className="brand-name">Little Oven</span></a>
             <div className="grow" />
+            {user === 'owner' ? <a href="#/settings" className="icon-btn mobile-only small strong">Settings</a> : null}
             {user === 'owner' ? <a href="#/admin" className="icon-btn mobile-only" aria-label="Assistant admin"><Icon name="admin" /></a> : null}
             <label className="user">
               <Avatar name={me.name} size={30} />

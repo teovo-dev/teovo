@@ -565,6 +565,8 @@ end $$;`)
       // A person's own memories, and the tenant's business ones (anyone in it may read and write those).
       tv_memories: `tenant_id = ${tenant} and (user_id = ${user} or business)`,
       tv_reports: own,
+      // The screen map is the tenant's: anyone in it adds what they saw; an admin's Hide is a row with no person.
+      tv_screen_controls: `tenant_id = ${tenant}`,
     }
     parts.push(tables.filter((t) => rule[t]).map((t) =>
       `create policy ${t}_server on ${t} for all to ${to} using ((${rule[t]}) and ${notApi}) with check ((${rule[t]}) and ${notApi});`).join('\n'))
@@ -673,6 +675,24 @@ const memoryPins: Migration = {
 const memorySeals: Migration = { id: '0038_memory_seals', sql: `alter table tv_memories add column if not exists seal text;` }
 const cardSeals: Migration = { id: '0039_card_seals', sql: `alter table tv_proposals add column if not exists seal text;` }
 
+/**
+ * The screen map (decision 0008): buttons people saw on each screen, one row per tenant, screen pattern, label, person
+ * and record (a hash of its id, '' for none). A row with user_id '' marks a label an admin hid from the model.
+ */
+const screenControls: Migration = {
+  id: '0041_screen_controls',
+  sql: `create table if not exists tv_screen_controls (
+  tenant_id  text not null,
+  screen     text not null check (length(screen) <= 300),
+  label      text not null check (length(label) <= 60),
+  user_id    text not null,
+  record     text not null default '' check (length(record) <= 64),
+  first_at   timestamptz not null default now(),
+  seen_at    timestamptz not null default now(),
+  primary key (tenant_id, screen, label, user_id, record)
+);`,
+}
+
 /** The migrations for these options, in order. */
 export function migrations(options: SchemaOptions = {}): Migration[] {
   const list: Migration[] = [core]
@@ -703,15 +723,16 @@ export function migrations(options: SchemaOptions = {}): Migration[] {
   list.push(usageGuard, auditTrail, changeLevels, memories, reports, runMode, memoryPins)
   list.push(memorySeals)
   if (options.features?.proposals) list.push(cardSeals)
+  list.push(screenControls)
   // Last: who may do what, over every table above (its id changes when the tables or the rules do).
-  const every = [...tables, ...later, 'tv_run_events', 'tv_audit', 'tv_memories', 'tv_reports']
+  const every = [...tables, ...later, 'tv_run_events', 'tv_audit', 'tv_memories', 'tv_reports', 'tv_screen_controls']
   list.push(accessMigration(every, options.rls))
   return list
 }
 
 /** Tables each feature needs, for the start-up check. */
 export const FEATURE_TABLES: Record<string, string[]> = {
-  core: ['tv_threads', 'tv_messages', 'tv_runs', 'tv_run_steps', 'tv_run_events', 'tv_usage', 'tv_usage_daily', 'tv_budgets', 'tv_tenant_settings', 'tv_card_events', 'tv_misses', 'tv_audit', 'tv_memories', 'tv_reports', 'tv_migrations'],
+  core: ['tv_threads', 'tv_messages', 'tv_runs', 'tv_run_steps', 'tv_run_events', 'tv_usage', 'tv_usage_daily', 'tv_budgets', 'tv_tenant_settings', 'tv_card_events', 'tv_misses', 'tv_audit', 'tv_memories', 'tv_reports', 'tv_screen_controls', 'tv_migrations'],
   proposals: ['tv_proposals'],
   files: ['tv_files'],
 }

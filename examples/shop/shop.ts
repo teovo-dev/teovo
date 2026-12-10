@@ -9,7 +9,7 @@ export interface Product { id: string; name: string; price: number; stock: numbe
 export interface Customer { id: string; name: string; phone: string; type: 'Regular' | 'Walk-in' | 'Business'; since: string }
 export interface Item { productId: string; qty: number; price: number }
 export interface Payment { id: number; amount: number; date: string; method: Method }
-export interface Order { no: number; customerId: string; date: string; status: Status; items: Item[]; total: number; payments: Payment[]; note?: string }
+export interface Order { no: number; customerId: string; date: string; status: Status; items: Item[]; total: number; payments: Payment[]; note?: string; /** Added from Settings → Sample orders. */ sample?: boolean }
 export interface Expense { id: number; amount: number; vendor: string; category: string; date: string; method: Method }
 
 const DAY = 86_400_000
@@ -166,7 +166,7 @@ export function createShop() {
   const orderView = (o: Order) => ({
     no: o.no, customer: customerOf(o).name, customerId: o.customerId, date: o.date, status: o.status,
     items: o.items.map((i) => ({ ...i, name: productName(i.productId) })), payments: o.payments,
-    total: o.total, itemsTotal: o.items.reduce((a, i) => a + i.qty * i.price, 0), paid: paid(o), due: due(o), note: o.note,
+    total: o.total, itemsTotal: o.items.reduce((a, i) => a + i.qty * i.price, 0), paid: paid(o), due: due(o), note: o.note, ...(o.sample ? { sample: true } : {}),
   })
 
   /** What the page shows (GET /api/shop). */

@@ -98,10 +98,10 @@ db('teovo migrate, status and prune on Postgres', () => {
     expect(before.text).toContain('Missing tables: tv_threads')
     const access = migrations({ features: { proposals: true } }).at(-1)!.id
     expect(access).toMatch(/^0040_access_none_[0-9a-f]{8}$/)
-    expect((await p.run('migrate')).text).toBe(`Applied: 0001_core, 0002_proposals, 0003_tenant_formats, 0004_proposal_sources, 0006_proposal_fields, 0007_api_functions, 0009_ratings, 0010_audit_misses, 0011_privacy_switches, 0012_card_items_versions, 0013_card_lines, 0014_run_viewer, 0015_long_runs, 0016_thread_summary, 0017_thread_search, 0018_tenant_model_key, 0019_card_source, 0020_thread_pins, 0031_usage_guard, 0032_audit_trail, 0033_change_levels, 0034_memories, 0035_reports, 0036_run_mode, 0037_memory_pins, 0038_memory_seals, 0039_card_seals, ${access}`)
+    expect((await p.run('migrate')).text).toBe(`Applied: 0001_core, 0002_proposals, 0003_tenant_formats, 0004_proposal_sources, 0006_proposal_fields, 0007_api_functions, 0009_ratings, 0010_audit_misses, 0011_privacy_switches, 0012_card_items_versions, 0013_card_lines, 0014_run_viewer, 0015_long_runs, 0016_thread_summary, 0017_thread_search, 0018_tenant_model_key, 0019_card_source, 0020_thread_pins, 0031_usage_guard, 0032_audit_trail, 0033_change_levels, 0034_memories, 0035_reports, 0036_run_mode, 0037_memory_pins, 0038_memory_seals, 0039_card_seals, 0041_screen_controls, ${access}`)
     expect((await p.run('migrate')).text).toBe('Already up to date.')
     const after = await p.run('status')
-    expect(after).toEqual({ code: 0, text: `done     0001_core\ndone     0002_proposals\ndone     0003_tenant_formats\ndone     0004_proposal_sources\ndone     0006_proposal_fields\ndone     0007_api_functions\ndone     0009_ratings\ndone     0010_audit_misses\ndone     0011_privacy_switches\ndone     0012_card_items_versions\ndone     0013_card_lines\ndone     0014_run_viewer\ndone     0015_long_runs\ndone     0016_thread_summary\ndone     0017_thread_search\ndone     0018_tenant_model_key\ndone     0019_card_source\ndone     0020_thread_pins\ndone     0031_usage_guard\ndone     0032_audit_trail\ndone     0033_change_levels\ndone     0034_memories\ndone     0035_reports\ndone     0036_run_mode\ndone     0037_memory_pins\ndone     0038_memory_seals\ndone     0039_card_seals\ndone     ${access}\nAll tables are there.` })
+    expect(after).toEqual({ code: 0, text: `done     0001_core\ndone     0002_proposals\ndone     0003_tenant_formats\ndone     0004_proposal_sources\ndone     0006_proposal_fields\ndone     0007_api_functions\ndone     0009_ratings\ndone     0010_audit_misses\ndone     0011_privacy_switches\ndone     0012_card_items_versions\ndone     0013_card_lines\ndone     0014_run_viewer\ndone     0015_long_runs\ndone     0016_thread_summary\ndone     0017_thread_search\ndone     0018_tenant_model_key\ndone     0019_card_source\ndone     0020_thread_pins\ndone     0031_usage_guard\ndone     0032_audit_trail\ndone     0033_change_levels\ndone     0034_memories\ndone     0035_reports\ndone     0036_run_mode\ndone     0037_memory_pins\ndone     0038_memory_seals\ndone     0039_card_seals\ndone     0041_screen_controls\ndone     ${access}\nAll tables are there.` })
   })
 
   it('prunes only old conversations, and only with --yes', async () => {
@@ -155,5 +155,27 @@ describe('teovo audit', () => {
     expect((await p.run('audit', 'assistant.js')).text).toContain('teovo: nothing to fix. (1 accepted)')
     p.io.load = async () => ({ nothing: 1 })
     expect((await p.run('audit', 'assistant.js')).text).toContain('exports no assistant')
+  })
+})
+
+describe('teovo coverage', () => {
+  it('prints gaps before checks and exits 1 while there is a gap', async () => {
+    const p = project()
+    writeFileSync(join(p.cwd, 'assistant.js'), '')
+    const found = [
+      { level: 'check', rule: 'screen-without-actions', screen: '/dashboard', message: 'Screen Dashboard lists no actions.' },
+      { level: 'gap', rule: 'action-without-tool', screen: '/settings', subject: 'Add sample orders', message: '"Add sample orders" on Settings can\'t be done from the chat.' },
+    ]
+    p.io.load = async () => ({ teovo: { coverage: () => found, audit: () => [] } })
+    const r = await p.run('coverage', 'assistant.js')
+    expect(r.code).toBe(1)
+    expect(r.text).toBe('teovo:\n  GAP    action-without-tool: "Add sample orders" on Settings can\'t be done from the chat.\n  check  screen-without-actions: Screen Dashboard lists no actions.\n\n1 gap: an action people can do on a screen that the chat can neither do nor knows is screen-only.')
+    p.io.load = async () => ({ teovo: { coverage: () => [found[0]] } })
+    expect((await p.run('coverage', 'assistant.js')).code).toBe(0)
+    p.io.load = async () => ({ teovo: { coverage: () => [] } })
+    expect(await p.run('coverage', 'assistant.js')).toEqual({ code: 0, text: 'teovo: every screen action has a tool or is marked onScreen.' })
+    p.io.load = async () => ({ teovo: { audit: () => [] } })
+    expect((await p.run('coverage', 'assistant.js')).text).toContain('exports no assistant with coverage()')
+    expect((await p.run('coverage')).text).toBe('Say which file exports the assistant: teovo coverage src/assistant.ts')
   })
 })

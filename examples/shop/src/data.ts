@@ -5,7 +5,7 @@ export interface Payment { id: number; amount: number; date: string; method: str
 export interface Order {
   no: number; customer: string; customerId: string; date: string; status: Status
   items: { productId: string; name: string; qty: number; price: number }[]; payments: Payment[]
-  total: number; itemsTotal: number; paid: number; due: number; note?: string
+  total: number; itemsTotal: number; paid: number; due: number; note?: string; sample?: boolean
 }
 export interface Customer { id: string; name: string; phone: string; type: string; since: string; orders: number; spent: number; due: number; lastOrder: string | null }
 export interface Product { id: string; name: string; price: number; stock: number; lowAt: number; unit: string; state: string }
