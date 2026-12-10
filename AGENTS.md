@@ -80,7 +80,7 @@ npx teovo migrate
 The full option list, with a comment on each option, is `AssistantConfig` in `packages/server/src/assistant.ts`. Check it there; don't guess option names. A working example is `examples/shop/server.ts`.
 
 ```ts
-import { createAssistant, defineTool, builtinViews } from '@teovo/server'
+import { createAssistant, defineTool } from '@teovo/server'
 import { postgresStorage } from '@teovo/db'
 import { z } from 'zod'
 
@@ -91,7 +91,7 @@ export const teovo = createAssistant({
   name: 'Teovo',                                     // shown on the button ("Ask Teovo") and told to the model
   instructions: 'You help … Use the tools for every number; never guess. To change anything, use a propose tool.',
   storage: postgresStorage(query),
-  views: builtinViews,
+  // views: the read-only built-in views (chart, table, tiles, record, choices) are on; `views: false` turns them off
   tools: [
     defineTool({
       name: 'list_orders', kind: 'read', description: '…',
@@ -168,7 +168,8 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | What each screen's buttons do, so the chat can do it or point to it | `screens: [{ …, actions: [{ label: 'Load sample data', tool: 'add_sample_orders' }, { label: 'Change password', onScreen: true }] }]`; `checks: [noDeniedFeatures]`; `npx teovo coverage <module>` (or `teovo.coverage()` in a test) fails while an action has neither | In development the provider warns in the console about buttons on the open screen that `actions` don't name (`checkScreen={false}` turns it off; `data-teovo-ignore` skips a part of the page) |
 | Buttons people see, learned while the app is used (the screen map) | On by default (`screenMap: { people, records, model }`, `false` to turn off); run `npx teovo migrate` (0041). A label seen by 3 people (3 records on `/x/:id` screens) is told to the model as a button it can point to, not press | Nothing: the panel reports labels (`reportScreen={false}` turns it off); `<ScreenMap />` on the admin screen lists them, with Hide |
 | Changes the app applies in the browser | `cards: { kind: { inApp: true } }` | `onCard` on the provider |
-| Forms in chat | `forms: { submitKind: … }` | Works with the built-in views |
+| Charts, tables, tiles and record cards in replies | Nothing: on by default (`views: false` turns them off; `views: [...builtinViews, myView]` adds your own) | Nothing: the panel draws them |
+| Forms in chat | `forms: { submitKind: … }` (the form view comes on with it) | Works with the built-in views |
 | Limits | `limits: { user: { messages: 200 } }` | The panel shows how many messages are left |
 | Usage dashboard (replies, people, tokens, top questions, misses, ratings, cards) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only) | `<UsageDashboard />` on the app's admin screen |
 | Run viewer (every reply: the pictures sent, its tools as readable tables, each card's outcome and what it changed, and a trace to download) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only); `cards[kind].changed` says what a confirmed card changed, in the app's words, with a link | `<RunViewer />` on the app's admin screen |
