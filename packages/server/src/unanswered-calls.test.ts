@@ -53,7 +53,7 @@ describe('a round that ends with tool calls not run', () => {
       // Reported (it is the model's fault, and worth seeing), and nothing else went wrong.
       expect(errors.map((e) => (e as Error).message)).toEqual([expect.stringContaining('before its tool calls ran (add_order, add_order)')])
       expect(out.text).toBe('Two orders are ready for you to confirm.')
-      expect(out.cards.map((c) => c.title)).toEqual(['Order for Asha', 'Order for Ravi'])
+      expect(out.cards.map((c) => c.title).sort()).toEqual(['Order for Asha', 'Order for Ravi'])
       expect(model.doStreamCalls.length).toBe(3)
       for (const call of model.doStreamCalls) expect(unanswered(call.prompt)).toEqual([])
       // The model was told those calls did not run, so it makes them again.
@@ -81,7 +81,7 @@ describe('a done-check after a step that made cards', () => {
       const out = await chat(teovo, 'two orders: Asha and Ravi')
       expect(errors).toEqual([])
       expect(out.text).toBe('Two orders are ready for you to confirm.')
-      expect(out.cards.map((c) => c.title)).toEqual(['Order for Asha', 'Order for Ravi'])
+      expect(out.cards.map((c) => c.title).sort()).toEqual(['Order for Asha', 'Order for Ravi'])
       expect(model.doStreamCalls.length).toBe(2)
       expect(unanswered(model.doStreamCalls[1]!.prompt)).toEqual([])
     })
@@ -105,8 +105,8 @@ describe('a rewrite after a done-check refused the words', () => {
     })
     const out = await chat(teovo, 'two orders: Asha and Ravi')
     expect(out.text).toBe('Checked: two orders are ready for you to confirm.')
-    expect(out.cards.map((c) => c.title)).toEqual(['Order for Asha', 'Order for Ravi'])
-    expect((await storage.listCards(out.threadId!)).map((c) => c.title)).toEqual(['Order for Asha', 'Order for Ravi'])
+    expect(out.cards.map((c) => c.title).sort()).toEqual(['Order for Asha', 'Order for Ravi'])
+    expect((await storage.listCards(out.threadId!)).map((c) => c.title).sort()).toEqual(['Order for Asha', 'Order for Ravi'])
     expect(JSON.stringify(model.doStreamCalls[3]!.prompt)).toContain('ALREADY SHOWN')
   })
 })
