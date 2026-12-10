@@ -311,6 +311,24 @@ export function postgresStorage(query: Query): Storage {
       const r = await query(`select * from tv_misses where tenant_id = $1 and ($2::timestamptz is null or at < $2) order by at desc, id desc limit $3`, [tenantId, o.before ?? null, o.limit])
       return r.rows.map(missOf)
     },
+    async addSeenControls(r) {
+      if (!r.labels.length) return
+      await query(`insert into tv_screen_controls (tenant_id, screen, label, user_id, record)
+        select $1, $2, l, $3, $4 from unnest($5::text[]) as l
+        on conflict (tenant_id, screen, label, user_id, record) do update set seen_at = now()`, [r.tenantId, r.screen, r.userId, r.record, r.labels])
+    },
+    async listSeenControls(tenantId) {
+      const r = await query(`select screen, label,
+          count(distinct user_id) filter (where user_id <> '')::int as people,
+          count(distinct record) filter (where user_id <> '' and record <> '')::int as records,
+          min(first_at) as first_at, max(seen_at) as last_at, bool_or(user_id = '') as hidden
+        from tv_screen_controls where tenant_id = $1 group by screen, label order by max(seen_at) desc limit 500`, [tenantId])
+      return r.rows.map((x) => ({ screen: x.screen, label: x.label, people: x.people, records: x.records, firstAt: iso(x.first_at)!, lastAt: iso(x.last_at)!, hidden: x.hidden }))
+    },
+    async hideSeenControl(tenantId, { screen, label, hidden }) {
+      if (hidden) await query(`insert into tv_screen_controls (tenant_id, screen, label, user_id, record) values ($1, $2, $3, '', '') on conflict do nothing`, [tenantId, screen, label])
+      else await query(`delete from tv_screen_controls where tenant_id = $1 and screen = $2 and label = $3 and user_id = ''`, [tenantId, screen, label])
+    },
     async wipe(tenantId, userId) {
       const who = userId === undefined ? 'tenant_id = $1' : 'tenant_id = $1 and user_id = $2'
       const args = userId === undefined ? [tenantId] : [tenantId, userId]
@@ -328,6 +346,7 @@ export function postgresStorage(query: Query): Storage {
       const hasMemories = (await query(`select to_regclass('tv_memories') is not null as ok`)).rows[0].ok as boolean
       if (hasMemories) await query(`delete from tv_memories where ${who}`, args)
       if ((await query(`select to_regclass('tv_reports') is not null as ok`)).rows[0].ok) await query(`delete from tv_reports where ${who}`, args)
+      if ((await query(`select to_regclass('tv_screen_controls') is not null as ok`)).rows[0].ok) await query(`delete from tv_screen_controls where ${who}`, args)
       return { threads: t.rows.length, files }
     },
     async listMemories(tenantId, userId) {

@@ -148,6 +148,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
           missDays ? `${r.misses} unanswered questions older than ${missDays} days` : '',
           auditDays ? `${r.auditEntries} audit entries older than ${auditDays} days` : '',
           suggestionDays ? `${r.suggestions} memory suggestions older than ${suggestionDays} days` : '',
+          r.screenControls ? `${r.screenControls} screen map rows not seen for ${days} days` : '',
         ].filter(Boolean).map((x) => `, ${x}`).join('')
         io.out(values.yes
           ? `Deleted ${r.threads} conversations and ${r.usageRows} usage rows older than ${days} days${extra}.`

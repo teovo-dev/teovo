@@ -33,6 +33,10 @@ Each reply shows the steps it took ("› 2 steps"); open them to see what it loo
 In development the chat checks each screen you open against what the server says its buttons do, and warns in the
 browser console about a button it doesn't know (try `DEMO_ACTIONS=off` and open Settings).
 
+The chat also reports the buttons people see to the screen map (Assistant admin → Buttons the assistant doesn't
+know about). Once 3 people have seen one, the assistant can point to it. The demo has one owner, so to try it run the
+API with `DEMO_ACTIONS=off SCREEN_MAP_PEOPLE=1`, open Settings, then ask from the Dashboard for dummy data.
+
 ## Run it
 
 You need Node 20+, a Gemini API key and a Postgres you can create a schema in (Docker is fine):

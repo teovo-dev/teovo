@@ -204,6 +204,15 @@ export interface Storage {
   dashboardRows?(tenantId: string, since: string, limit: number): Promise<DashboardRows>
   addMiss(m: Miss): Promise<void>
   listMisses(tenantId: string, opts: { limit: number; before?: string }): Promise<Miss[]>
+  /**
+   * Buttons the panel saw on a screen (the screen map, decision 0008): one row per tenant, screen, label, person and
+   * record, seen again updates its time. Optional: without it the screen map is off.
+   */
+  addSeenControls?(seen: SeenReport): Promise<void>
+  /** A tenant's seen buttons, counted by people and records, newest first, at most 500. */
+  listSeenControls?(tenantId: string): Promise<SeenControl[]>
+  /** Keep a label from the model (an admin's Hide), or let it be heard again. */
+  hideSeenControl?(tenantId: string, c: { screen: string; label: string; hidden: boolean }): Promise<void>
 
   /**
    * Delete a person's (or with no userId, a whole tenant's) conversations, cards, run log, usage detail, card events
@@ -294,6 +303,10 @@ export interface RunQueue {
 
 export type CardEventKind = 'proposed' | 'confirmed' | 'skipped' | 'undone' | 'expired'
 export interface CardEvent { cardId: string; threadId: string; tenantId: string; userId: string; kind: string; title: string; event: CardEventKind; at?: string }
+/** What one person saw on one screen: its pattern ('/orders/:no'), a hash of the record ('' for none), the labels. */
+export interface SeenReport { tenantId: string; userId: string; screen: string; record: string; labels: string[] }
+/** A label on a screen, with how many people saw it and on how many records. `hidden`: an admin keeps it from the model. */
+export interface SeenControl { screen: string; label: string; people: number; records: number; firstAt: string; lastAt: string; hidden: boolean }
 export interface Miss { tenantId: string; userId: string; threadId?: string; runId?: string; question: string; reason: string; at?: string }
 
 /**
@@ -372,6 +385,8 @@ export function memoryStorage() {
   const events = new Map<string, RunEvents[]>()   // `${runId}:${attempt}`
   const memories = new Map<string, Memory>()
   const reports = new Map<string, Report>()
+  const seen = new Map<string, SeenReport & { label: string; firstAt: string; lastAt: string }>()   // tenant, screen, label, user, record
+  const hiddenControls = new Set<string>()   // tenant, screen, label
   const sum = (rows: typeof usageRows) => {
     const t: Totals = {}
     for (const r of rows) t[r.unit] = (t[r.unit] ?? 0) + r.amount
@@ -406,6 +421,32 @@ export function memoryStorage() {
       }
     },
     async addMiss(m) { misses.push({ ...m, at: m.at ?? new Date().toISOString() }) },
+    async addSeenControls(r) {
+      const now = new Date().toISOString()
+      for (const label of r.labels) {
+        const k = JSON.stringify([r.tenantId, r.screen, label, r.userId, r.record])
+        const was = seen.get(k)
+        seen.set(k, { ...r, labels: [], label, firstAt: was?.firstAt ?? now, lastAt: now })
+      }
+    },
+    async listSeenControls(tenantId) {
+      const out = new Map<string, SeenControl & { who: Set<string>; recs: Set<string> }>()
+      for (const x of seen.values()) {
+        if (x.tenantId !== tenantId) continue
+        const k = JSON.stringify([x.screen, x.label])
+        const c = out.get(k) ?? { screen: x.screen, label: x.label, people: 0, records: 0, firstAt: x.firstAt, lastAt: x.lastAt, hidden: hiddenControls.has(JSON.stringify([tenantId, x.screen, x.label])), who: new Set<string>(), recs: new Set<string>() }
+        c.who.add(x.userId); if (x.record) c.recs.add(x.record)
+        if (x.firstAt < c.firstAt) c.firstAt = x.firstAt
+        if (x.lastAt > c.lastAt) c.lastAt = x.lastAt
+        out.set(k, c)
+      }
+      return [...out.values()].map(({ who, recs, ...c }) => ({ ...c, people: who.size, records: recs.size }))
+        .sort((a, b) => b.lastAt.localeCompare(a.lastAt)).slice(0, 500)
+    },
+    async hideSeenControl(tenantId, { screen, label, hidden }) {
+      const k = JSON.stringify([tenantId, screen, label])
+      if (hidden) hiddenControls.add(k); else hiddenControls.delete(k)
+    },
     async listMisses(tenantId, o) {
       return misses.map((m, i) => ({ m, i })).filter(({ m }) => m.tenantId === tenantId && (!o.before || m.at! < o.before))
         .sort((a, b) => b.m.at!.localeCompare(a.m.at!) || b.i - a.i).slice(0, o.limit).map(({ m }) => ({ ...m }))
@@ -424,6 +465,7 @@ export function memoryStorage() {
       for (let i = misses.length - 1; i >= 0; i--) if (mine(misses[i]!)) misses.splice(i, 1)
       for (const [id, m] of memories) if (mine(m)) memories.delete(id)
       for (const [id, r] of reports) if (mine(r)) reports.delete(id)
+      for (const [k, x] of seen) if (mine(x)) seen.delete(k)
       return { threads: n }
     },
     async listMemories(tenantId, userId) {

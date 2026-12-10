@@ -53,8 +53,17 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   work for older panels (`paths.test.ts`).
 - **The screen check reads labels and sends only a path.** In development the panel reads the open screen's button
   labels in the browser and posts only the screen's path (`POST …/screens`); the server answers with the actions of
-  that screen this person's role has, and nothing else. Labels never leave the browser and never reach the model
-  (`screen-check.test.tsx`, `screen-actions.test.ts`). Screen actions don't widen what the model may do: an action
+  that screen this person's role has, and nothing else. These labels never reach the model
+  (`screen-check.test.tsx`, `screen-actions.test.ts`).
+- **The screen map keeps button words, not records, and only points.** The panel's report (`POST …/screens/seen`) is
+  kept only for one of the person's own screens, as its pattern and a hash of the record's id, never the path; labels
+  in table rows and lists are not sent, and the server drops any with digits, money, `@`, or more than six words. A
+  label reaches the model only after `people` different people (and `records` records, on a screen with one in its
+  path) saw it, so a customer's name on one record's button does not; and the model is told it cannot press it, only
+  offer `open_screen`, which keeps its own role filter. One report per person, screen and record in ten minutes. The
+  list is for admins (`dashboard` power), Hide needs `settings` and goes in the audit trail; a wipe takes the
+  person's rows; the browser roles get nothing on `tv_screen_controls` (`screen-map.test.ts`, `db.test.ts`,
+  [0008](decisions/0008-screen-map.md)). Screen actions don't widen what the model may do: an action
   names one of the app's tools, which keeps its roles and its cards ([0007](decisions/0007-screen-actions.md)).
 - **A tick list shows what is ticked.** A table with `pick` must show its key column, so the user sees which records
   the card will name; the app's `handle` gets the ids only and reads the records itself (`picks.test.ts`).

@@ -40,9 +40,23 @@ function shown(el: Element): boolean {
  */
 export function undeclaredControls(root: ParentNode, screen: DeclaredScreen): string[] {
   const known = new Set(screen.actions.flatMap((a) => [a.label, ...(a.controls ?? [])]).map(norm))
+  return labelsOf(root, known, false)
+}
+
+/**
+ * The labels to report for the screen map (decision 0008): the screen's buttons and switches as above, but not those
+ * inside table rows or list items, which belong to one record ("Call Riya"), nor tabs, which pick a view of the screen. The server drops anything else that looks
+ * like data. At most 40.
+ */
+export function screenControls(root: ParentNode): string[] {
+  return labelsOf(root, new Set(), true).slice(0, 40)
+}
+
+function labelsOf(root: ParentNode, known: ReadonlySet<string>, skipRows: boolean): string[] {
   const out = new Set<string>()
   for (const el of Array.from(root.querySelectorAll('button, [role="button"], [role="switch"], input[type="submit"], input[type="button"]'))) {
     if (el.closest('.tv-sheet-root, .tv-panel, .tv-header, [data-teovo-ignore]')) continue
+    if (skipRows && el.closest('tr, li, [role="row"], [role="listitem"], [role="option"], [role="gridcell"], [role="tab"], [role="tablist"]')) continue
     if (!shown(el)) continue
     const name = nameOf(el)
     if (!name || name.length > 60 || PLAIN.has(norm(name)) || known.has(norm(name))) continue

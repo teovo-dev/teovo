@@ -207,7 +207,7 @@ suite('Teovo tables against the browser (anon, authenticated)', () => {
       ]
       for (const [sql, params] of steps) expect(await as(query, 'authenticated', sql, params)).toMatchObject({ ok: true, count: 1 })
 
-      expect(await migrate(query, { features: FEATURES, rls: RLS })).toEqual(['0030_files_outlive_threads', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', '0036_run_mode', '0037_memory_pins', '0038_memory_seals', '0039_card_seals', expect.stringMatching(/^0040_access_rls_/)])
+      expect(await migrate(query, { features: FEATURES, rls: RLS })).toEqual(['0030_files_outlive_threads', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', '0036_run_mode', '0037_memory_pins', '0038_memory_seals', '0039_card_seals', '0041_screen_controls', expect.stringMatching(/^0040_access_rls_/)])
       for (const [sql, params] of steps) expect(await as(query, 'authenticated', sql, params)).toEqual(refused)
       // Teovo's old for-all policies are gone; only the server's write policies are left.
       const policies = (await query(`select policyname from pg_policies where schemaname = current_schema() and policyname like '%\\_own'`)).rows

@@ -14,6 +14,7 @@ import { fenceFields, ToolError, toolsFor, type Action, type Identity, type Reco
 import { makeUntrusted, untrustedIn, UNTRUSTED_RULE } from './untrusted.js'
 import { auditConfig, type AuditFinding } from './audit.js'
 import { coverageOf, type CoverageFinding } from './coverage.js'
+import { cleanLabels, counts, declaredLabels, recordKey, screenMapOptions, seenByScreen, type ScreenMapConfig } from './screen-map.js'
 import { proxyAddress, signInGuard, type SignInRules } from './signins.js'
 import { appendTrail, verifyTrail, type AuditEntry, type AuditInput, type TrailStore } from './trail.js'
 
@@ -328,6 +329,15 @@ export interface AssistantConfig<DB = unknown> {
   completions?: (ctx: { identity: Identity; db: DB }) => Promise<string[]> | string[]
   /** The cannot_help tool, which logs what people asked for and couldn't get (GET …/misses). Default on; false to leave it out. */
   misses?: boolean
+  /**
+   * The screen map (decision 0008): the panel reports the buttons people see on each screen; a label seen the same way
+   * by `people` different people (and on `records` records, on a screen with a record in its path) is told to the
+   * model as a button on that screen it can point to but not press, and admins see the whole map (GET …/screens/seen,
+   * `<ScreenMap />`). Labels that look like data (digits, money, emails, more than six words) are never kept. Needs a
+   * storage that keeps it (memory, Postgres or Supabase; migration 0041). Default: on, with people 3 and records 3;
+   * `{ model: false }` keeps the labels from the model; false turns it off.
+   */
+  screenMap?: ScreenMapConfig | boolean
   /**
    * Done-checks: rules every reply must pass before the user sees it. With any set, the reply's words are held until
    * the checks pass (steps, cards and buttons still show as they happen). A refused reply is written again with the
@@ -1030,6 +1040,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   if (repOpts && (!config.storage.saveReport || !config.storage.getReport || !config.storage.reportVersions)) throw new Error('createAssistant: reports need a storage that keeps reports (memoryStorage, postgresStorage or supabaseStorage, migration 0035)')
   const memoryOn = (settings: TenantSettings) => Boolean(memOpts) && settings.privacy?.memory !== false
   if (config.screens?.length && config.tools.some((t) => t.name === 'open_screen')) throw new Error('createAssistant: a tool named open_screen clashes with the screens map; drop one')
+  const mapOpts = config.storage.addSeenControls && config.storage.listSeenControls ? screenMapOptions(config.screenMap) : null
   const actionProblem = screenActionsProblem(config.screens ?? [], config.tools)
   if (actionProblem) throw new Error(`createAssistant: ${actionProblem}`)
   const formatProblem = checkFormats(config.formats ?? {})
@@ -1717,8 +1728,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // Screens this person's role may open: the others are never mentioned, and open_screen refuses them.
     const myScreens = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
     const toolRoles = new Map(config.tools.map((t) => [t.name, { ...(t.roles ? { roles: t.roles } : {}) }]))
+    // The screen map: buttons people saw on these screens, once they are the app's own (kept five minutes per tenant).
+    const seenMap = mapOpts?.model && myScreens.length
+      ? seenByScreen(await seenControls(identity.tenantId).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return [] }), myScreens, mapOpts)
+      : undefined
     const myName = await nameFor(identity)
-    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens, { role: identity.role, tools: toolRoles, off: new Set(settings.toolsOff ?? []) })}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.replyTool ? `\n\n${config.followUps !== false ? REPLY_TOOL_RULE : REPLY_TOOL_RULE.replace(/, and give reply up to 3 follow_ups:[^.]*\./, '.')}` : config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
+    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens, { role: identity.role, tools: toolRoles, off: new Set(settings.toolsOff ?? []), ...(seenMap?.size ? { seen: seenMap } : {}) })}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.replyTool ? `\n\n${config.followUps !== false ? REPLY_TOOL_RULE : REPLY_TOOL_RULE.replace(/, and give reply up to 3 follow_ups:[^.]*\./, '.')}` : config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}\n\n${myScreens.length ? REACH_RULE : REACH_RULE_NO_SCREENS}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
     // What this person and the business asked it to remember: the most relevant to this question.
@@ -3003,6 +3018,70 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
   const who = (i: Identity) => `${i.tenantId}\u0000${i.userId}`
 
+  /** A tenant's screen map, kept five minutes (every reply reads it). */
+  const seenControls = (tenantId: string) => cached(`seen\u0000${tenantId}`, 300_000, () => config.storage.listSeenControls!(tenantId))
+  /** When each person last reported each screen and record: once in ten minutes is kept. */
+  const lastReport = new Map<string, number>()
+
+  /**
+   * POST …/screens/seen { path, controls }: the buttons the panel saw on the open screen (decision 0008). Kept only for
+   * one of the person's screens, as its pattern and a hash of the record, with labels that look like data dropped.
+   */
+  async function seenRoute(req: Request): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!mapOpts) return json(200, { kept: 0 })
+    let body: { path?: unknown; controls?: unknown }
+    try { body = (await readJson(req, 64 * 1024)) as typeof body } catch { return json(400, { error: 'Bad request.' }) }
+    const path = typeof body?.path === 'string' ? body.path.split(/[?#]/)[0]!.slice(0, 300).replace(/(.)\/+$/, '$1') : ''
+    const mine = (config.screens ?? []).filter((x) => !x.roles || x.roles.includes(identity.role))
+    const found = path ? findScreen(mine, path) : null
+    if (!found) return json(200, { kept: 0 })
+    const settings = (await config.storage.tenantSettings(identity.tenantId)) ?? DEFAULT_SETTINGS
+    if (settings.enabled === false) return json(200, { kept: 0 })
+    const labels = cleanLabels(body.controls, declaredLabels(found.screen))
+    if (!labels.length) return json(200, { kept: 0 })
+    const record = await recordKey(identity.tenantId, found.values)
+    const key = [who(identity), found.screen.path, record].join('\u0000')
+    if (Date.now() - (lastReport.get(key) ?? 0) < 600_000) return json(200, { kept: 0 })
+    lastReport.set(key, Date.now())
+    if (lastReport.size > 50_000) lastReport.delete(lastReport.keys().next().value!)
+    await config.storage.addSeenControls!({ tenantId: identity.tenantId, userId: identity.userId, screen: found.screen.path, record, labels })
+    return json(200, { kept: labels.length })
+  }
+
+  /**
+   * GET …/screens/seen: the tenant's screen map for admins (the dashboard power): each label, who saw it and whether
+   * the model is told. POST …/screens/seen/hide { screen, label, hidden }: keep one from the model (the settings power).
+   */
+  async function seenListRoute(req: Request, hide: boolean): Promise<Response> {
+    const identity = await identify(req)
+    if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
+    if (!isAdmin(identity, hide ? 'settings' : 'dashboard')) return denied(identity, hide ? 'screens/seen/hide' : 'screens/seen', req)
+    if (!mapOpts) return json(501, { error: 'The screen map is off.' })
+    const screens = config.screens ?? []
+    if (hide) {
+      let b: { screen?: unknown; label?: unknown; hidden?: unknown }
+      try { b = (await readJson(req, 4096)) as typeof b } catch { return json(400, { error: 'Bad request.' }) }
+      if (typeof b?.screen !== 'string' || typeof b.label !== 'string' || !screens.some((x) => x.path === b.screen)) return json(400, { error: 'Say which screen and label.' })
+      const hidden = b.hidden !== false
+      await config.storage.hideSeenControl!(identity.tenantId, { screen: b.screen, label: b.label.slice(0, 60), hidden })
+      shortCache.delete(`seen\u0000${identity.tenantId}`)
+      await record({ tenantId: identity.tenantId, actor: actorOf(identity), action: hidden ? 'screen-map.hidden' : 'screen-map.shown', target: { type: 'screen', id: b.screen },
+        summary: `${hidden ? 'Hid' : 'Showed'} the button "${b.label.slice(0, 60)}" on ${b.screen} ${hidden ? 'from' : 'to'} the assistant` }, req)
+      return json(200, { ok: true })
+    }
+    const rows = await config.storage.listSeenControls!(identity.tenantId)
+    return json(200, {
+      people: mapOpts.people, records: mapOpts.records, model: mapOpts.model,
+      controls: rows.flatMap((r) => {
+        const s = screens.find((x) => x.path === r.screen)
+        if (!s || declaredLabels(s).has(r.label.replace(/\s+/g, ' ').trim().toLowerCase())) return []
+        return [{ ...r, title: s.title, withRecord: s.path.includes(':'), told: mapOpts.model && counts(r, s, mapOpts) }]
+      }),
+    })
+  }
+
   /**
    * POST …/screens { path } (or GET ?path=): the screen a path is on and the actions this person has there, for the panel's
    * development check (decision 0007). Only screens and actions the person's role has; nothing else about the app.
@@ -4220,6 +4299,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         const rs = /\/(runs|threads)\/([0-9a-f-]{36})\/stop$/i.exec(path)
         if (req.method === 'POST' && rs) return stopRoute(req, rs[2]!.toLowerCase(), rs[1] === 'threads' ? 'thread' : 'run')
         if ((req.method === 'GET' || req.method === 'POST') && path.endsWith('/suggestions')) return suggestions(req)
+        if (req.method === 'POST' && path.endsWith('/screens/seen/hide')) return seenListRoute(req, true)
+        if (req.method === 'POST' && path.endsWith('/screens/seen')) return seenRoute(req)
+        if (req.method === 'GET' && path.endsWith('/screens/seen')) return seenListRoute(req, false)
         if ((req.method === 'GET' || req.method === 'POST') && path.endsWith('/screens')) return screensRoute(req)
         const rf = /\/runs\/([0-9a-f-]{36})\/files\/([0-9a-f-]{36})$/i.exec(path)
         if (req.method === 'GET' && rf) return runFileRoute(req, rf[1]!.toLowerCase(), rf[2]!.toLowerCase())

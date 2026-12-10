@@ -1,4 +1,4 @@
-import { MemoryList, ModelKeySettings, RunViewer, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, useToolResult, VoiceButton } from '@teovo/react'
+import { MemoryList, ModelKeySettings, RunViewer, ScreenMap, UsageDashboard, useAssistant, useAssistantContext, useBrowserTool, useReader, useToolResult, VoiceButton } from '@teovo/react'
 import { useEffect, useState } from 'react'
 import { addDays, ago, longDate, money, shortDate, type Expense, type Order, type Product, type Shop, type Status } from './data.js'
 import { Avatar, Empty, Icon, Meter, PageHead, Pill, Stat, Tabs, payState } from './ui.js'
@@ -415,6 +415,11 @@ export function Admin({ user }: { user: string }) {
             <thead><tr><th>When</th><th className="hide-sm">Who</th><th>Asked</th><th>Why not</th></tr></thead>
             <tbody>{misses.map((m, i) => <tr key={i}><td className="muted">{when(m.at)}</td><td className="hide-sm">{m.userId}</td><td>{m.question}</td><td className="muted">{m.reason}</td></tr>)}</tbody>
           </table></div> : <Empty>None yet.</Empty>}
+        </section>
+        <section className="card">
+          <div className="card-head"><h2>Buttons the assistant doesn't know about</h2></div>
+          <p className="muted">Buttons people saw on the shop's screens that its screen list doesn't name. Once enough people have seen one, the assistant can point to it (never press it).</p>
+          <ScreenMap locale="en-IN" />
         </section>
         <section className="card">
           <div className="card-head"><h2>Your own model key</h2></div>

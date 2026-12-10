@@ -67,7 +67,13 @@ export function screenActionsProblem(screens: readonly ScreenInfo[], tools: read
 }
 
 /** How the model may do a screen's action for this person: with a tool, or only on the screen. */
-export interface ActionsFor { role: string; tools: ReadonlyMap<string, { roles?: readonly string[] }>; off?: ReadonlySet<string> }
+export interface ActionsFor {
+  role: string
+  tools: ReadonlyMap<string, { roles?: readonly string[] }>
+  off?: ReadonlySet<string>
+  /** Buttons people saw on each screen, by its path (the screen map, decision 0008). */
+  seen?: ReadonlyMap<string, readonly string[]>
+}
 
 /** A screen's actions this person has, each with the tool that does it from the chat (none: on the screen only). */
 export function actionsFor(s: ScreenInfo, who: ActionsFor): { label: string; tool?: string }[] {
@@ -150,16 +156,21 @@ export function screenPath(screens: readonly ScreenInfo[], name: string, params:
 /** The screens map for the model; with `who`, each screen's actions this person has and how to do them. */
 export function screensText(screens: readonly ScreenInfo[], who?: ActionsFor): string {
   if (!screens.length) return ''
-  let any = false
+  let any = false, anySeen = false
   const lines = screens.map((s) => {
     const acts = who ? actionsFor(s, who) : []
     if (acts.length) any = true
     const does = acts.length ? `; can: ${acts.map((a) => `${a.label} [${a.tool ? `tool ${a.tool}` : 'on screen only'}]`).join(', ')}` : ''
-    return `- ${s.title}: ${s.path}${s.description ? ` (${s.description})` : ''}${s.filters ? `; filters: ${Object.entries(s.filters).map(([k, d]) => `${k} (${d})`).join(', ')}` : ''}${does}`
+    const seen = who?.seen?.get(s.path) ?? []
+    if (seen.length) anySeen = true
+    const saw = seen.length ? `; buttons seen there: ${seen.map((l) => `"${l}"`).join(', ')}` : ''
+    return `- ${s.title}: ${s.path}${s.description ? ` (${s.description})` : ''}${s.filters ? `; filters: ${Object.entries(s.filters).map(([k, d]) => `${k} (${d})`).join(', ')}` : ''}${does}${saw}`
   })
-  const actionsNote = any
+  const actionsNote = (any
     ? ' After "can:" are what a screen\'s buttons do: do one marked with a tool by calling that tool (from any screen); for one marked "on screen only", say it is done on that screen and offer it with open_screen.'
-    : ''
+    : '') + (anySeen
+    ? ' After "buttons seen there:" are labels of buttons people saw on that screen: you cannot press them and do not know exactly what they do; when one fits what the user wants, say it is on that screen and offer it with open_screen.'
+    : '')
   return `\n\nScreens in this app. Only open_screen puts a button under your reply: never write a button, link or tool call in your text. When the user asks to go to or open a screen, call open_screen. Otherwise a button is an extra, never the answer: when the user asks about something, look it up with your tools and answer (or show it); then offer a screen with open_screen if it helps.${actionsNote}\n${lines.join('\n')}`
 }
 

@@ -276,6 +276,9 @@ const teovo = createAssistant({
   // The shop's screens, each with what its buttons do (samples.ts). Settings → Add sample orders is linked to the
   // add_sample_orders tool, so the chat can do it from any screen; DEMO_ACTIONS=off or unlinked shows the cases before.
   screens: shopScreens(actionsMode()),
+  // The screen map (decision 0008): buttons people see are counted, and told to the model once 3 people saw them.
+  // The demo has one owner, so SCREEN_MAP_PEOPLE=1 lets you try it on the owner-only Settings screen.
+  screenMap: { people: Number(process.env.SCREEN_MAP_PEOPLE) || 3 },
   // Readers: fill the expense form from a note, a recording or a bill photo (Expenses → Quick add). Same models and
   // limits as the chat; the form is filled for the user to check, nothing is saved until they press Save.
   readers: [

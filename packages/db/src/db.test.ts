@@ -31,7 +31,7 @@ suite('@teovo/db on Postgres', () => {
 
   it('creates core tables only, adds a feature later, and never repeats a migration', async () => {
     const { query, client } = await freshSchema()
-    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', '0036_run_mode', '0037_memory_pins', '0038_memory_seals', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
+    expect(await migrate(query)).toEqual(['0001_core', '0003_tenant_formats', '0007_api_functions', '0009_ratings', '0010_audit_misses', '0011_privacy_switches', '0014_run_viewer', '0015_long_runs', '0016_thread_summary', '0017_thread_search', '0018_tenant_model_key', '0020_thread_pins', '0031_usage_guard', '0032_audit_trail', '0033_change_levels', '0034_memories', '0035_reports', '0036_run_mode', '0037_memory_pins', '0038_memory_seals', '0041_screen_controls', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
     expect(await missingTables(query, { proposals: true })).toEqual(['tv_proposals'])
     // A new table: the access migration runs again for it (its id carries a hash of the tables).
     expect(await migrate(query, { features: { proposals: true } })).toEqual(['0002_proposals', '0004_proposal_sources', '0006_proposal_fields', '0012_card_items_versions', '0013_card_lines', '0019_card_source', '0039_card_seals', expect.stringMatching(/^0040_access_none_[0-9a-f]{8}$/)])
@@ -341,7 +341,7 @@ suite('@teovo/db on Postgres', () => {
     expect((await query('select size from tv_files')).rows).toEqual([{ size: 3 }])
 
     await query(`update tv_files set created_at = now() - interval '40 days'`)
-    expect(await prune(query, { days: 365, fileDays: 30, dryRun: true })).toEqual({ threads: 0, usageRows: 0, files: 1, filesInStore: 0, cardEvents: 0, misses: 0, auditEntries: 0, suggestions: 0 })
+    expect(await prune(query, { days: 365, fileDays: 30, dryRun: true })).toEqual({ threads: 0, usageRows: 0, files: 1, filesInStore: 0, cardEvents: 0, misses: 0, auditEntries: 0, suggestions: 0, screenControls: 0 })
     expect(await prune(query, { days: 365, fileDays: 30 })).toMatchObject({ files: 1 })
     expect(await files.get('shop-1', id)).toBeNull()
     await files.put({ id: crypto.randomUUID(), tenantId: 'shop-1', userId: 'u1', threadId: t.id, mediaType: 'image/png', bytes: new Uint8Array([1]) })
@@ -365,6 +365,18 @@ suite('@teovo/db on Postgres', () => {
     expect(await s.listCardEvents('shop-2', { limit: 10 })).toEqual([])
     await s.addMiss({ tenantId: 'shop-1', userId: 'u1', threadId: t1.id, question: 'refund?', reason: 'no tool' })
     expect(await s.listMisses('shop-1', { limit: 5 })).toEqual([expect.objectContaining({ question: 'refund?', reason: 'no tool', threadId: t1.id })])
+    // The screen map: rows per person and record, counted; a repeat only moves its time; Hide is a row with no person.
+    await s.addSeenControls!({ tenantId: 'shop-1', userId: 'u1', screen: '/orders/:no', record: 'a', labels: ['Send bill', 'Demo data'] })
+    await s.addSeenControls!({ tenantId: 'shop-1', userId: 'u1', screen: '/orders/:no', record: 'a', labels: ['Send bill'] })
+    await s.addSeenControls!({ tenantId: 'shop-1', userId: 'u2', screen: '/orders/:no', record: 'b', labels: ['Send bill'] })
+    await s.addSeenControls!({ tenantId: 'shop-2', userId: 'u1', screen: '/orders/:no', record: 'a', labels: ['Send bill'] })
+    await s.hideSeenControl!('shop-1', { screen: '/orders/:no', label: 'Demo data', hidden: true })
+    expect(await s.listSeenControls!('shop-1')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'Send bill', people: 2, records: 2, hidden: false }),
+      expect.objectContaining({ label: 'Demo data', people: 1, records: 1, hidden: true }),
+    ]))
+    await s.hideSeenControl!('shop-1', { screen: '/orders/:no', label: 'Demo data', hidden: false })
+    expect((await s.listSeenControls!('shop-1')).find((c) => c.label === 'Demo data')?.hidden).toBe(false)
 
     await query(`insert into tv_files (id, tenant_id, user_id, thread_id, media_type, size, bytes) values ($1, 'shop-1', 'u1', $2, 'image/png', 3, '\\x010203')`, [crypto.randomUUID(), t1.id])
     expect(await s.wipe('shop-1', 'u1')).toEqual({ threads: 1, files: 1 })
@@ -372,6 +384,7 @@ suite('@teovo/db on Postgres', () => {
     expect(await s.listThreads('shop-1', 'u1', 10)).toEqual([])
     expect(await s.listThreads('shop-1', 'u2', 10)).toHaveLength(1)
     expect(await s.listMisses('shop-1', { limit: 5 })).toEqual([])
+    expect((await s.listSeenControls!('shop-1')).map((c) => [c.label, c.people])).toEqual([['Send bill', 1]])
     expect((await s.listCardEvents('shop-1', { limit: 10 })).map((e) => e.userId)).toEqual(['u2'])
     expect(await s.wipe('shop-1')).toEqual({ threads: 1, files: 0 })
     expect(await s.listThreads('shop-2', 'u1', 10)).toHaveLength(1)   // another tenant untouched

@@ -40,6 +40,8 @@ export interface PruneResult {
   auditEntries: number
   /** Memory suggestions nobody reviewed. */
   suggestions: number
+  /** Screen map rows (tv_screen_controls) nobody saw again within `days`. */
+  screenControls: number
 }
 
 const daysOk = (name: string, n: number | undefined) => {
@@ -84,5 +86,7 @@ export async function prune(query: Query, opts: PruneOptions): Promise<PruneResu
   }
   const suggestions = suggestionDays === undefined || !(await has('tv_memories')) ? 0
     : await run(`delete from tv_memories where status = 'suggested' and ${older('created_at')}`, [suggestionDays])
-  return { threads, usageRows, files: filesGone, filesInStore, cardEvents, misses, auditEntries, suggestions }
+  // The screen map: a label nobody saw again within `days` goes (an admin's Hide marker, user_id '', stays).
+  const screenControls = !(await has('tv_screen_controls')) ? 0 : await run(`delete from tv_screen_controls where user_id <> '' and ${older('seen_at')}`, [days])
+  return { threads, usageRows, files: filesGone, filesInStore, cardEvents, misses, auditEntries, suggestions, screenControls }
 }

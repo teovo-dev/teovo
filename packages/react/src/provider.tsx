@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { readFile } from './input.js'
 import { isAppPath } from './paths.js'
 import { noteKey, scopedKey, store } from './storage.js'
-import { screenWarning, undeclaredControls, type DeclaredScreen } from './screen-check.js'
+import { screenControls, screenWarning, undeclaredControls, type DeclaredScreen } from './screen-check.js'
 import type { Action, AllowanceItem, Card, CardDecision, Page, Policy, Suggestions, TeovoMessage, ThreadSummary, ToolResult } from './types.js'
 
 export interface AssistantProviderProps {
@@ -55,6 +55,13 @@ export interface AssistantProviderProps {
    * only the screen's path. Default: on unless process.env.NODE_ENV is 'production'; false turns it off.
    */
   checkScreen?: boolean
+  /**
+   * Report the buttons people see on each screen to the server's screen map (decision 0008), so the assistant learns
+   * which screen has what and admins see buttons it doesn't know (`<ScreenMap />`). Once per path while the
+   * provider is mounted, a moment after the screen settles; never a screen the person left out with ×; labels only, not those in table rows or lists. Default: on (the
+   * server keeps nothing when its screenMap is off); false turns it off.
+   */
+  reportScreen?: boolean
   /** Replace fetch, e.g. in tests or to call the handler in-process. */
   fetch?: typeof fetch
   /**
@@ -354,6 +361,28 @@ export function AssistantProvider(props: AssistantProviderProps) {
       } catch { /* chips are a nicety; the panel works without them */ }
     })()
   }, [empty, pageKey, props.endpoint])
+
+  // The screen map (reportScreen): the buttons on this screen, once per path while the provider is mounted (the
+  // server keeps one report per person, screen and record in ten minutes). Not a screen the person left out.
+  const reported = useRef(new Set<string>())
+  useEffect(() => {
+    const path = page.current?.path?.split(/[?#]/)[0]
+    if (!path || props.reportScreen === false || typeof document === 'undefined' || reported.current.has(path) || isLeftOut()) return
+    const timer = setTimeout(() => {
+      if (page.current?.path?.split(/[?#]/)[0] !== path || isLeftOut()) return
+      const controls = screenControls(document)
+      reported.current.add(path)
+      if (!controls.length) return
+      void (async () => {
+        const p = latest.current
+        try {
+          const h = typeof p.headers === 'function' ? await p.headers() : (p.headers ?? {})
+          await (p.fetch ?? fetch)(`${p.endpoint.replace(/\/$/, '')}/screens/seen`, { method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify({ path, controls }) })
+        } catch { /* the map is a nicety */ }
+      })()
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [pageKey, props.reportScreen])
 
   // The development check (checkScreen): once per screen path per page load, after the screen has settled.
   const checkedScreens = useRef(new Set<string>())

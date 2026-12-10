@@ -371,6 +371,31 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       const rows = await ok(q.order('at', { ascending: false }).order('id', { ascending: false }).limit(o.limit))
       return rows.map(missOf)
     },
+    async addSeenControls(r) {
+      if (!r.labels.length) return
+      const now = new Date().toISOString()
+      await ok(db.from('tv_screen_controls').upsert(r.labels.map((label) => ({ tenant_id: r.tenantId, screen: r.screen, label, user_id: r.userId, record: r.record, seen_at: now })),
+        { onConflict: 'tenant_id,screen,label,user_id,record' }))
+    },
+    async listSeenControls(tenantId) {
+      // Counted here: PostgREST has no group by without a view. A tenant's map is a few thousand rows at most.
+      const rows = await ok(db.from('tv_screen_controls').select('screen,label,user_id,record,first_at,seen_at').eq('tenant_id', tenantId).order('seen_at', { ascending: false }).limit(20_000))
+      const out = new Map<string, { screen: string; label: string; who: Set<string>; recs: Set<string>; firstAt: string; lastAt: string; hidden: boolean }>()
+      for (const x of rows as any[]) {
+        const k = JSON.stringify([x.screen, x.label])
+        const c = out.get(k) ?? { screen: x.screen, label: x.label, who: new Set<string>(), recs: new Set<string>(), firstAt: iso(x.first_at)!, lastAt: iso(x.seen_at)!, hidden: false }
+        if (x.user_id === '') c.hidden = true
+        else { c.who.add(x.user_id); if (x.record) c.recs.add(x.record) }
+        if (iso(x.first_at)! < c.firstAt) c.firstAt = iso(x.first_at)!
+        if (iso(x.seen_at)! > c.lastAt) c.lastAt = iso(x.seen_at)!
+        out.set(k, c)
+      }
+      return [...out.values()].map(({ who, recs, ...c }) => ({ ...c, people: who.size, records: recs.size })).sort((a, b) => b.lastAt.localeCompare(a.lastAt)).slice(0, 500)
+    },
+    async hideSeenControl(tenantId, { screen, label, hidden }) {
+      if (hidden) await ok(db.from('tv_screen_controls').upsert({ tenant_id: tenantId, screen, label, user_id: '', record: '' }, { onConflict: 'tenant_id,screen,label,user_id,record', ignoreDuplicates: true }))
+      else await ok(db.from('tv_screen_controls').delete().eq('tenant_id', tenantId).eq('screen', screen).eq('label', label).eq('user_id', ''))
+    },
     async wipe(tenantId, userId) {
       const scope = (q: any) => (userId === undefined ? q.eq('tenant_id', tenantId) : q.eq('tenant_id', tenantId).eq('user_id', userId))
       // Picture rows first (they no longer go with their conversation); the server has already called the file
@@ -382,6 +407,8 @@ export function supabaseStorage(db: SupabaseLike): Storage {
       // Everything the person wrote or was offered, business memories they wrote included. Missing table: no memory yet.
       const rep = await scope(db.from('tv_reports').delete())
       if (rep.error && !/tv_reports|schema cache|does not exist/i.test(rep.error.message)) throw new Error(`Teovo storage: ${rep.error.message}`)
+      const seen = await scope(db.from('tv_screen_controls').delete())
+      if (seen.error && !/tv_screen_controls|schema cache|does not exist/i.test(seen.error.message)) throw new Error(`Teovo storage: ${seen.error.message}`)
       const mem = await scope(db.from('tv_memories').delete())
       if (mem.error && !/tv_memories|schema cache|does not exist/i.test(mem.error.message)) throw new Error(`Teovo storage: ${mem.error.message}`)
       return { threads: (gone as unknown[]).length, files: pics.error ? 0 : (pics.data as unknown[]).length }

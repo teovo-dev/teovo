@@ -6,7 +6,7 @@ import { cleanup, render } from '@testing-library/react'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AssistantPanel, AssistantProvider, screenWarning, undeclaredControls, useAssistantContext, type DeclaredScreen } from './index'
+import { AssistantPanel, AssistantProvider, ScreenMap, screenWarning, undeclaredControls, useAssistantContext, type DeclaredScreen } from './index'
 
 const settings: DeclaredScreen = { path: '/settings', title: 'Settings', listed: true, actions: [
   { label: 'Add sample orders', how: 'tool', controls: ['Load samples'] }, { label: 'Change password', how: 'screen' }, { label: 'Export everything', how: 'none' },
@@ -72,5 +72,49 @@ describe('the provider in development', () => {
     await new Promise((res) => setTimeout(res, 1300))
     expect(bodies).toHaveLength(1)
     expect(warn).not.toHaveBeenCalled()
+  })
+})
+
+describe('the screen map from the panel', () => {
+  it('reports the screen\'s buttons once, not those in rows or the chat, and nothing with reportScreen={false}', async () => {
+    const seen: unknown[] = []
+    const teovo = createAssistant({ identify: () => ({ tenantId: 't', userId: 'u', role: 'owner' }), asUser: () => null, tools: [], instructions: '', storage: memoryStorage(), models: [new MockLanguageModelV4()], screens: [{ path: '/settings', title: 'Settings' }] })
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/screens/seen')) seen.push(JSON.parse(String(init?.body)))
+      return teovo.fetch(new Request(new URL(String(input), 'https://app.test'), init))
+    }) as typeof globalThis.fetch
+    function Settings() {
+      useAssistantContext({ path: '/settings', title: 'Settings' })
+      return <main><button>Demo data</button><ul><li><button>Call Riya</button></li></ul><table><tbody><tr><td><button>Remind</button></td></tr></tbody></table><div role="tablist"><button role="tab">Unpaid</button></div></main>
+    }
+    const r = render(<AssistantProvider endpoint="/api/assistant" fetch={fetch} checkScreen={false}><Settings /><AssistantPanel /></AssistantProvider>)
+    await vi.waitFor(() => expect(seen).toHaveLength(1), { timeout: 3000 })
+    expect(seen[0]).toEqual({ path: '/settings', controls: ['Demo data'] })
+    r.rerender(<AssistantProvider endpoint="/api/assistant" fetch={fetch} checkScreen={false}><Settings /><AssistantPanel /></AssistantProvider>)
+    await new Promise((res) => setTimeout(res, 1700))
+    expect(seen).toHaveLength(1)
+    r.unmount()
+    render(<AssistantProvider endpoint="/api/assistant" fetch={fetch} checkScreen={false} reportScreen={false}><Settings /><AssistantPanel /></AssistantProvider>)
+    await new Promise((res) => setTimeout(res, 1700))
+    expect(seen).toHaveLength(1)
+  })
+
+  it('shows admins the map with who saw each button, and hides one', async () => {
+    const storage = memoryStorage()
+    const teovo = createAssistant({
+      identify: () => ({ tenantId: 't', userId: 'u', role: 'owner' }), asUser: () => null, tools: [], instructions: '', storage, models: [new MockLanguageModelV4()],
+      screens: [{ path: '/settings', title: 'Settings' }], screenMap: { people: 2 },
+    })
+    await storage.addSeenControls!({ tenantId: 't', userId: 'a', screen: '/settings', record: '', labels: ['Demo data'] })
+    await storage.addSeenControls!({ tenantId: 't', userId: 'b', screen: '/settings', record: '', labels: ['Demo data', 'Sync now'] })
+    await storage.addSeenControls!({ tenantId: 't', userId: 'b', screen: '/gone', record: '', labels: ['Old'] })
+    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => teovo.fetch(new Request(new URL(String(input), 'https://app.test'), init))) as typeof globalThis.fetch
+    const r = render(<AssistantProvider endpoint="/api/assistant" fetch={fetch} checkScreen={false} reportScreen={false}><ScreenMap /></AssistantProvider>)
+    await r.findByText('Sync now')
+    expect(r.getByText('The assistant knows it is here')).toBeTruthy()
+    expect(r.getByText('Waiting for 1 more person to see it')).toBeTruthy()
+    expect(r.queryByText('Old')).toBeNull()
+    r.getAllByRole('button', { name: 'Hide' })[0]!.click()
+    await r.findByText('Hidden from the assistant')
   })
 })
