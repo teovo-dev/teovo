@@ -1,9 +1,12 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import type { Formats, TeovoMessage } from './types.js'
+import { Html } from './html.js'
 
 export type Cell = string | number | boolean | null
 
-export interface ViewPart<D = any> { id: string; view: string; data: D; submitted?: string; values?: Record<string, Cell | number[]> }
+export interface ViewPart<D = any> { id: string; view: string; data: D; submitted?: string; values?: Record<string, Cell | number[]>
+  /** The reply read outside text before this view (customer notes, uploads, the web). */
+  outside?: boolean }
 
 /** What a view component gets. `ask` sends text as the user's next message; `submit` sends a form. */
 export interface ViewProps<D = any> {
@@ -286,7 +289,7 @@ function Chart(props: ViewProps<ChartData>) {
 }
 
 /** The panel's own drawing of the built-in views. Pass `views` to AssistantPanel to replace or add to them. */
-export const defaultViews: Record<string, ViewComponent> = { choices: Choices, table: Table, record: Record, form: Form, chart: Chart, tiles: Tiles }
+export const defaultViews: Record<string, ViewComponent> = { choices: Choices, table: Table, record: Record, form: Form, chart: Chart, tiles: Tiles, html: Html }
 
 /** True when no user message came after this one. */
 export const isCurrent = (messages: TeovoMessage[], id: string) => {

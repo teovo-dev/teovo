@@ -27,6 +27,15 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   address is shown as plain text. A `mailto` link goes only to the app's own domain or a listed host, loses its
   `?subject`, `body`, `cc` and `bcc`, and shows the address beside it. In a reply that read outside text, a link to the
   app loses its query and fragment (`markdown.test.tsx`, `hardening.test.tsx`).
+- **Model-written HTML can only draw** (`html: true`, off by default, [0009](decisions/0009-html-view.md)). It is shown
+  in an `<iframe sandbox="">` with every flag off (no scripts, forms, popups, top navigation or same-origin access,
+  so no reach to the page, its cookies, storage or login token), and its document starts with a policy that loads
+  nothing (`default-src 'none'`, pictures and fonts only as `data:`). The server refuses markup with script or
+  embedding tags, form controls, `on…=` handlers, links or sources other than `#…` and inline PNG/JPEG/GIF/WebP, and CSS
+  that loads, and the panel checks it again and draws nothing when it fails. Its actions are the panel's chips outside
+  the frame, which only put a sentence in the message box; changes still go through cards. At most 2 drawings and
+  30 000 characters per reply. Each frame says "Drawn by the assistant", and "after reading outside text" when the
+  reply did (`html-view.test.ts`, `html.test.tsx`).
 - **Buttons and links open only the app's own screens.** Every path handed to `onAction` as `navigate` (read tools'
   `links`, help pages' `path`, a card's after-confirm `link`, action tools' and `open_screen`'s buttons) must pass
   `isAppPath`: one leading `/`, no backslash, control character or whitespace, and the same origin when read against a

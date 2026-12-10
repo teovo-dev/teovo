@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Model-written HTML** ([0009](docs/decisions/0009-html-view.md), `html: true`, off by default): `show_html` draws
+  what the views can't, a timeline, a week calendar, a heat map, a diagram, as HTML, CSS and SVG in an
+  `<iframe sandbox="">` with no scripts and a policy that loads nothing. The markup is checked on the server (the
+  model is told what to fix) and again in the panel. Each drawing has a `summary` (read aloud, shared and printed in
+  its place) and up to 4 `actions`, drawn as chips outside the frame. `{ maxChars, perReply }` (defaults 30 000 and
+  2). `teovo audit` lists it as a check. React: `Html`, `safeMarkup` and `htmlDocument` are exported, and the panel
+  draws `html` views by default.
+
 ## 0.2.8
 
 ### Changed

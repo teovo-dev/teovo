@@ -274,6 +274,9 @@ const teovo = createAssistant({
     name: 'orders', description: 'Whenever you show orders with their status (up to 8), use this view instead of a table: it keeps each status current while the person looks at it.',
     data: z.object({ orders: z.array(z.object({ no: z.number(), customer: z.string().max(60), status: z.string().max(30) })).min(1).max(8) }),
   }), refresh: (d: { orders: { no: number; customer: string; status: string }[] }, ctx: { db: Db }) => ({ orders: d.orders.map((o) => { try { return { ...o, status: sh(ctx).order(o.no).status } } catch { return { ...o, status: 'Removed' } } }) }), refreshSeconds: 10 }] }),
+  // Drawings the views can't make (a week calendar, a heat map), in a frame with no scripts and no network
+  // (decision 0009). Off by default in Teovo; SHOP_HTML=off turns it off here.
+  html: process.env.SHOP_HTML !== 'off',
   // The shop's screens, each with what its buttons do (samples.ts). Settings → Add sample orders is linked to the
   // add_sample_orders tool, so the chat can do it from any screen; DEMO_ACTIONS=off or unlinked shows the cases before.
   screens: shopScreens(actionsMode()),

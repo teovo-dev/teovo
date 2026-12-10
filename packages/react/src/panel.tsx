@@ -489,7 +489,7 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
           const id = p.id ?? String(i)
           const draw = (data: unknown) => (
             <>
-              <Draw part={{ ...v, data, id }} current={isCurrent(chat.messages, message.id)} ask={ask} formats={message.metadata?.formats}
+              <Draw part={{ ...v, data, id, ...(message.metadata?.outside === true ? { outside: true } : {}) }} current={isCurrent(chat.messages, message.id)} ask={ask} formats={message.metadata?.formats}
                 submit={(values) => submitForm(message.id, id, values)} />
               {props.share !== false && !(busy && last) ? <ViewExport view={{ view: v.view, data }} formats={message.metadata?.formats} at={message.metadata?.at} /> : null}
             </>

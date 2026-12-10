@@ -42,6 +42,10 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
     if (h.risk === 'low' && h.reach === 'outside') add('check', 'low-reaches-outside', `Cards of kind "${kind}" reach outside the app and are applied without Confirm when no outside text was read. Make sure Undo really takes them back.`, kind)
   }
 
+  if (config.html) {
+    add('check', 'model-written-html', 'html is on: the model draws with its own HTML and CSS in a frame with no scripts and no network (decision 0009). It can look like part of the app; make sure that is fine for what people do with the chat.')
+  }
+
   if (config.cache?.share === 'tenant' || config.cache?.share === 'everyone') {
     add('check', 'shared-answers', `cache.share is '${config.cache.share}': an answer written with one person's access to data is given to ${config.cache.share === 'tenant' ? 'others in the tenant' : 'people in every tenant'} with the same role. Make sure everyone it reaches may see the same data (public facts, a help guide), and put whatever else an answer depends on in cache.key.`)
   }

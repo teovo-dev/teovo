@@ -84,6 +84,10 @@ export function viewBlocks(view: Pick<View, 'view' | 'data'>, formats: Formats |
     const fields = (d.fields as unknown[]).filter(isObject)
     return [{ type: 'pairs', title: String(d.title ?? ''), pairs: fields.map((f) => [String(f.label ?? ''), formatValue(f.value as Cell, f.format as CellFormat, formats)]) }]
   }
+  // A drawing is not run outside its frame: its title and summary stand in for it.
+  if (view.view === 'html' && typeof d.summary === 'string') {
+    return [...(typeof d.title === 'string' && d.title ? [{ type: 'text' as const, text: d.title, style: 'h' as const }] : []), { type: 'text', text: `${d.summary} (drawing in the chat)`, style: 'p' }]
+  }
   if (view.view === 'tiles' && Array.isArray(d.tiles)) {
     const pct = (n: number) => new Intl.NumberFormat(formats?.locale, { maximumFractionDigits: 1 }).format(n)
     const tiles = (d.tiles as unknown[]).filter(isObject).map((x) => {
