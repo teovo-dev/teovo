@@ -22,6 +22,61 @@ export interface ScreenInfo {
   filters?: Record<string, string>
   /** Roles that may be sent to this screen. Omitted: every role. Others never hear of it. */
   roles?: readonly string[]
+  /**
+   * What people can do on this screen with its buttons and switches, so the model knows the whole list: it does an
+   * action with a `tool` from the chat, and offers the screen for the rest. List every action, even ones the chat
+   * can't do (`onScreen: true`); `teovo.coverage()` and `npx teovo coverage` report actions with neither, and in
+   * development the panel warns about buttons on the open screen that this list doesn't name. Default: none listed.
+   */
+  actions?: readonly ScreenAction[]
+}
+
+/**
+ * One thing a screen's buttons do, e.g. { label: 'Load sample data', tool: 'add_sample_orders' } or
+ * { label: 'Change password', onScreen: true }. Give `tool` or `onScreen`, not both; with neither it is a gap that
+ * `teovo.coverage()` reports (the model still hears it is on that screen).
+ */
+export interface ScreenAction {
+  /** What it does, in the words of its button, e.g. 'Load sample data'. */
+  label: string
+  /** The tool that does it from the chat (any kind). It must be one of the assistant's tools. */
+  tool?: string
+  /** Left to the screen on purpose (a password, sign out, a photo upload): the model offers the screen instead. */
+  onScreen?: true
+  /** Roles that have this action. Default: its tool's roles, or everyone who may open the screen. */
+  roles?: readonly string[]
+  /** Other labels the same action has on screen (the development check matches buttons by their words). */
+  controls?: readonly string[]
+}
+
+/** What is wrong with the screens' actions (a tool that doesn't exist, both tool and onScreen), or null. */
+export function screenActionsProblem(screens: readonly ScreenInfo[], tools: readonly { name: string }[]): string | null {
+  const names = new Set(tools.map((t) => t.name))
+  for (const s of screens) {
+    const seen = new Set<string>()
+    for (const a of s.actions ?? []) {
+      const where = `screen ${s.path} action "${a.label}"`
+      if (!a.label?.trim()) return `screen ${s.path} has an action with no label`
+      if (seen.has(a.label.trim().toLowerCase())) return `${where} is listed twice`
+      seen.add(a.label.trim().toLowerCase())
+      if (a.tool !== undefined && a.onScreen) return `${where} has both tool and onScreen; give one`
+      if (a.tool !== undefined && !names.has(a.tool)) return `${where} names tool "${a.tool}", which is not one of the assistant's tools`
+    }
+  }
+  return null
+}
+
+/** How the model may do a screen's action for this person: with a tool, or only on the screen. */
+export interface ActionsFor { role: string; tools: ReadonlyMap<string, { roles?: readonly string[] }>; off?: ReadonlySet<string> }
+
+/** A screen's actions this person has, each with the tool that does it from the chat (none: on the screen only). */
+export function actionsFor(s: ScreenInfo, who: ActionsFor): { label: string; tool?: string }[] {
+  return (s.actions ?? []).flatMap((a) => {
+    const t = a.tool ? who.tools.get(a.tool) : undefined
+    const roles = a.roles ?? t?.roles
+    if (roles && !roles.includes(who.role)) return []
+    return [{ label: a.label, ...(a.tool && t && !who.off?.has(a.tool) ? { tool: a.tool } : {}) }]
+  })
 }
 
 const SAFE = /^[\w .,:@-]{1,64}$/
@@ -92,10 +147,20 @@ export function screenPath(screens: readonly ScreenInfo[], name: string, params:
   return { path: q ? `${path}?${q}` : path, title: s.title }
 }
 
-/** The screens map for the model. */
-export function screensText(screens: readonly ScreenInfo[]): string {
+/** The screens map for the model; with `who`, each screen's actions this person has and how to do them. */
+export function screensText(screens: readonly ScreenInfo[], who?: ActionsFor): string {
   if (!screens.length) return ''
-  return `\n\nScreens in this app. Only open_screen puts a button under your reply: never write a button, link or tool call in your text. When the user asks to go to or open a screen, call open_screen. Otherwise a button is an extra, never the answer: when the user asks about something, look it up with your tools and answer (or show it); then offer a screen with open_screen if it helps.\n${screens.map((s) => `- ${s.title}: ${s.path}${s.description ? ` (${s.description})` : ''}${s.filters ? `; filters: ${Object.entries(s.filters).map(([k, d]) => `${k} (${d})`).join(', ')}` : ''}`).join('\n')}`
+  let any = false
+  const lines = screens.map((s) => {
+    const acts = who ? actionsFor(s, who) : []
+    if (acts.length) any = true
+    const does = acts.length ? `; can: ${acts.map((a) => `${a.label} [${a.tool ? `tool ${a.tool}` : 'on screen only'}]`).join(', ')}` : ''
+    return `- ${s.title}: ${s.path}${s.description ? ` (${s.description})` : ''}${s.filters ? `; filters: ${Object.entries(s.filters).map(([k, d]) => `${k} (${d})`).join(', ')}` : ''}${does}`
+  })
+  const actionsNote = any
+    ? ' After "can:" are what a screen\'s buttons do: do one marked with a tool by calling that tool (from any screen); for one marked "on screen only", say it is done on that screen and offer it with open_screen.'
+    : ''
+  return `\n\nScreens in this app. Only open_screen puts a button under your reply: never write a button, link or tool call in your text. When the user asks to go to or open a screen, call open_screen. Otherwise a button is an extra, never the answer: when the user asks about something, look it up with your tools and answer (or show it); then offer a screen with open_screen if it helps.${actionsNote}\n${lines.join('\n')}`
 }
 
 /**

@@ -157,3 +157,25 @@ describe('teovo audit', () => {
     expect((await p.run('audit', 'assistant.js')).text).toContain('exports no assistant')
   })
 })
+
+describe('teovo coverage', () => {
+  it('prints gaps before checks and exits 1 while there is a gap', async () => {
+    const p = project()
+    writeFileSync(join(p.cwd, 'assistant.js'), '')
+    const found = [
+      { level: 'check', rule: 'screen-without-actions', screen: '/dashboard', message: 'Screen Dashboard lists no actions.' },
+      { level: 'gap', rule: 'action-without-tool', screen: '/settings', subject: 'Add sample orders', message: '"Add sample orders" on Settings can\'t be done from the chat.' },
+    ]
+    p.io.load = async () => ({ teovo: { coverage: () => found, audit: () => [] } })
+    const r = await p.run('coverage', 'assistant.js')
+    expect(r.code).toBe(1)
+    expect(r.text).toBe('teovo:\n  GAP    action-without-tool: "Add sample orders" on Settings can\'t be done from the chat.\n  check  screen-without-actions: Screen Dashboard lists no actions.\n\n1 gap: an action people can do on a screen that the chat can neither do nor knows is screen-only.')
+    p.io.load = async () => ({ teovo: { coverage: () => [found[0]] } })
+    expect((await p.run('coverage', 'assistant.js')).code).toBe(0)
+    p.io.load = async () => ({ teovo: { coverage: () => [] } })
+    expect(await p.run('coverage', 'assistant.js')).toEqual({ code: 0, text: 'teovo: every screen action has a tool or is marked onScreen.' })
+    p.io.load = async () => ({ teovo: { audit: () => [] } })
+    expect((await p.run('coverage', 'assistant.js')).text).toContain('exports no assistant with coverage()')
+    expect((await p.run('coverage')).text).toBe('Say which file exports the assistant: teovo coverage src/assistant.ts')
+  })
+})

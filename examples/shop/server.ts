@@ -5,7 +5,7 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
 import { migrate, postgresFiles, postgresStorage, prune } from '@teovo/db'
-import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, postAlert, postTrace, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
+import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, noDeniedFeatures, postAlert, postTrace, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
 import { existsSync, readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,7 @@ import pg from 'pg'
 import { z } from 'zod'
 import { guide } from './help.js'
 import { addressOf, fromOwnPage, publicDemo, staticFiles } from './demo.js'
+import { actionsMode, addSamples, removeSamples, sampleOrdersCard, sampleOrdersTool, shopScreens } from './samples.js'
 import { createShop, daysAgo, due, paid, stockState, STATUSES, today, type Method, type Shop, type Status } from './shop.js'
 
 // .env next to this file: GEMINI_API_KEY and TEOVO_DATABASE_URL. Never committed.
@@ -227,6 +228,8 @@ const teovo = createAssistant({
   // still waits for Confirm; the shop's own refuses an amount in rupees when no tool was asked for one.
   checks: [
     noClaimedChanges,
+    // A reply must not say the shop's app has no such feature: the model knows it only through its tools and screens.
+    noDeniedFeatures,
     defineCheck({
       name: 'amounts-from-tools',
       // Amounts read from a document the person shared count as looked up, and so do amounts when they shared a
@@ -270,15 +273,9 @@ const teovo = createAssistant({
     name: 'orders', description: 'Whenever you show orders with their status (up to 8), use this view instead of a table: it keeps each status current while the person looks at it.',
     data: z.object({ orders: z.array(z.object({ no: z.number(), customer: z.string().max(60), status: z.string().max(30) })).min(1).max(8) }),
   }), refresh: (d: { orders: { no: number; customer: string; status: string }[] }, ctx: { db: Db }) => ({ orders: d.orders.map((o) => { try { return { ...o, status: sh(ctx).order(o.no).status } } catch { return { ...o, status: 'Removed' } } }) }), refreshSeconds: 10 }],
-  screens: [
-    { path: '/dashboard', title: 'Dashboard', description: 'sales, money to collect, today\'s orders and low stock at a glance' },
-    { path: '/orders', title: 'Orders', description: 'all orders, their status and what is due', filters: { unpaid: "'yes' to show only orders with money due", status: 'New, Baking, Ready or Delivered' } },
-    { path: '/orders/:no', title: 'Order', description: 'one order: items, payments, note' },
-    { path: '/customers', title: 'Customers', description: 'everyone who orders, with what they spent and owe' },
-    { path: '/customers/:id', title: 'Customer', description: 'one customer and their orders' },
-    { path: '/products', title: 'Products', description: 'prices and stock', filters: { low: "'yes' to show only products running low or out of stock" } },
-    { path: '/expenses', title: 'Expenses', description: 'money spent, by category' },
-  ],
+  // The shop's screens, each with what its buttons do (samples.ts). Settings → Add sample orders is linked to the
+  // add_sample_orders tool, so the chat can do it from any screen; DEMO_ACTIONS=off or unlinked shows the cases before.
+  screens: shopScreens(actionsMode()),
   // Readers: fill the expense form from a note, a recording or a bill photo (Expenses → Quick add). Same models and
   // limits as the chat; the form is filled for the user to check, nothing is saved until they press Save.
   readers: [
@@ -423,6 +420,8 @@ const teovo = createAssistant({
         },
       },
     }),
+    // Settings → Add sample orders, from the chat (samples.ts). Not with DEMO_ACTIONS=off or unlinked.
+    ...(actionsMode() === 'linked' ? [sampleOrdersTool] : []),
   ]),
   // Tick lists: "which of these paid?" shows the unpaid orders with tick boxes; the ticked ones become one card.
   picks: {
@@ -512,6 +511,7 @@ const teovo = createAssistant({
       apply: ({ no, total }: { no: number; total: number }, ctx) => { sh(ctx).order(no).total = total },
       restore: (saved, { no }: { no: number }, ctx) => { sh(ctx).order(no).total = (saved as { total: number }).total },
     },
+    ...(actionsMode() === 'linked' ? { add_sample_orders: sampleOrdersCard } : {}),
     add_expense: {
       apply: (v: Record<string, string | number | null>, ctx) => {
         return { undo: sh(ctx).addExpense({ amount: Number(v.amount), vendor: String(v.vendor ?? ''), category: String(v.category ?? 'Other'), date: String(v.date || today()), method: (String(v.method ?? 'Cash') as Method) }) }
@@ -647,6 +647,15 @@ createServer(async (req, res) => {
       const text = (x: unknown, max: number) => (typeof x === 'string' ? x.trim().slice(0, max) : '')
       const id = shop.addExpense({ amount: Number(v.amount), vendor: text(v.vendor, 80), category: text(v.category, 40), date: /^\d{4}-\d{2}-\d{2}$/.test(String(v.date)) ? v.date : undefined, method: (['Cash', 'UPI', 'Card', 'Bank'] as const).find((m) => m === v.method) })
       return json(res, 200, { id })
+    }
+    if (path === '/api/shop/samples' && (req.method === 'POST' || req.method === 'DELETE')) {
+      // Settings → Sample orders: the owner's buttons. (The demo knows who is signed in from the page's own header.)
+      if (demo && !fromOwnPage(req.headers, trustProxy)) return json(res, 403, { error: 'This request came from another site.' })
+      if (req.headers['x-demo-user'] !== 'owner') return json(res, 403, { error: 'Only the owner can do that.' })
+      const shop = mine()
+      if (!shop) return json(res, 401, { error: 'No demo session.' })
+      if (req.method === 'POST') return json(res, 200, { added: shop.orders.filter((o) => o.sample).length >= 50 ? 0 : addSamples(shop).length })
+      return json(res, 200, { removed: removeSamples(shop) })
     }
     if (path === '/api/shop' && req.method === 'GET') {
       const shop = mine()

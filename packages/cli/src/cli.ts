@@ -18,12 +18,14 @@ export interface Io {
   /** Opens a database connection. Injected so tests and other drivers can supply their own. */
   connect: (url: string) => Promise<{ query: Query; close: () => Promise<void> }>
   now?: () => Date
-  /** Loads the app's module for `audit`. Default: a dynamic import. */
+  /** Loads the app's module for `audit` and `coverage`. Default: a dynamic import. */
   load?: (path: string) => Promise<Record<string, unknown>>
 }
 
 interface Finding { level: 'risk' | 'check'; rule: string; message: string; subject?: string; accepted?: string }
 type Auditable = { audit: () => Finding[] }
+interface Gap { level: 'gap' | 'check'; rule: string; message: string; screen?: string; subject?: string }
+type Coverable = { coverage: () => Gap[] }
 
 const HELP = `Usage: teovo <command> [options]
 
@@ -36,6 +38,8 @@ Commands
   audit       Check an assistant's setup against Teovo's security model: teovo audit <module>
               (the file that exports your createAssistant result; .ts needs Node 23.6+ or tsx).
               Exits 1 when a guard is turned off.
+  coverage    Check that every action on the app's screens (screens[].actions) has a tool or is marked
+              onScreen: teovo coverage <module>. Exits 1 when one has neither.
 
 Options
   --url <postgres-url>     Instead of TEOVO_DATABASE_URL / DATABASE_URL
@@ -153,10 +157,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
       }
       case 'audit': {
         const file = positionals[1]
-        if (!file) throw new UserError('Say which file exports the assistant: teovo audit src/assistant.ts')
-        const path = resolve(io.cwd, file)
-        if (!existsSync(path)) throw new UserError(`No file at ${path}`)
-        const mod = await (io.load ?? ((p) => import(pathToFileURL(p).href)))(path)
+        const mod = await loadModule(io, file, 'audit')
         const found = Object.entries(mod).filter(([, v]) => v && typeof (v as Auditable).audit === 'function') as [string, Auditable][]
         if (!found.length) throw new UserError(`${file} exports no assistant. Export the result of createAssistant (e.g. export const teovo = createAssistant(…)).`)
         let risks = 0
@@ -176,6 +177,22 @@ export async function main(argv: string[], io: Io): Promise<number> {
         if (risks) io.out(`\n${risks} risk${risks === 1 ? '' : 's'}: a guard is off or a change can't be taken back. See docs/security.md.`)
         return risks ? 1 : 0
       }
+      case 'coverage': {
+        const mod = await loadModule(io, positionals[1], 'coverage')
+        const found = Object.entries(mod).filter(([, v]) => v && typeof (v as Coverable).coverage === 'function') as [string, Coverable][]
+        if (!found.length) throw new UserError(`${positionals[1]} exports no assistant with coverage(). Export the result of createAssistant (Teovo 0.2.7 or later).`)
+        let gaps = 0
+        for (const [name, a] of found) {
+          const all = a.coverage()
+          gaps += all.filter((f) => f.level === 'gap').length
+          io.out(all.length ? `${name}:` : `${name}: every screen action has a tool or is marked onScreen.`)
+          for (const f of [...all].sort((x, y) => (x.level === y.level ? 0 : x.level === 'gap' ? -1 : 1))) {
+            io.out(`  ${f.level === 'gap' ? 'GAP  ' : 'check'}  ${f.rule}: ${f.message}`)
+          }
+        }
+        if (gaps) io.out(`\n${gaps} gap${gaps === 1 ? '' : 's'}: an action people can do on a screen that the chat can neither do nor knows is screen-only.`)
+        return gaps ? 1 : 0
+      }
       default:
         io.out(`Unknown command: ${command}\n\n${HELP}`)
         return 1
@@ -187,6 +204,14 @@ export async function main(argv: string[], io: Io): Promise<number> {
 }
 
 class UserError extends Error {}
+
+/** The app's module that exports the assistant, for audit and coverage. */
+async function loadModule(io: Io, file: string | undefined, command: string): Promise<Record<string, unknown>> {
+  if (!file) throw new UserError(`Say which file exports the assistant: teovo ${command} src/assistant.ts`)
+  const path = resolve(io.cwd, file)
+  if (!existsSync(path)) throw new UserError(`No file at ${path}`)
+  return (io.load ?? ((p) => import(pathToFileURL(p).href)))(path)
+}
 
 /** Supabase migration names start with a UTC timestamp: 20261127093000. */
 const stamp = (d: Date) => d.toISOString().replace(/[-:T]/g, '').slice(0, 14)

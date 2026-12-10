@@ -118,3 +118,42 @@ export const noClaimedChanges: DoneCheck = {
     return null
   },
 }
+
+/**
+ * A ready-made check: the reply must not say the app lacks a feature. The model knows the app only through its tools
+ * and the screens map, so "there is no such feature" is a guess, and a wrong one whenever a screen has a button for it
+ * (decision 0007). It asks once for "I can't do that from the chat" and the likely screen; on the retry it lets the
+ * reply through, so a phrase it matched by mistake never costs the person their answer. Quoted and fenced words don't
+ * count. Saying "I can't" or "I don't have a tool for that" is fine: that is about the chat, not the app.
+ */
+export const noDeniedFeatures: DoneCheck = {
+  name: 'no-denied-features',
+  check: (r) => {
+    if (r.attempt > 0) return null
+    return deniesFeature(ownWords(r.text))
+      ? 'It says the app has no such feature or cannot do this, but you know the app only through your tools and the screens list, and its screens can do more. ' +
+        'Say you cannot do it from this chat (not that the app cannot), name the screen where it most likely is, and offer it with open_screen.'
+      : null
+  },
+}
+
+const APP = String.raw`(?:the|this|our|your)\s+(?:app|application|system|software|platform|portal)`
+const THING = String.raw`(?:feature|option|setting|functionality|function|capability|way\s+(?:to|of)|button|tool\s+in\s+the\s+app)`
+const DENIALS = [
+  // "there isn't a built-in feature to …", "there is no option for …", "there's no such setting"
+  new RegExp(String.raw`\bthere(?:\s+is|['’]s|\s+isn['’]t|\s+is\s+not|\s+are)\s+(?:no|not\s+(?:a|an|any)|n['’]t\s+(?:a|an|any))\s+(?:\w+[\s-]+){0,3}?${THING}`, 'i'),
+  new RegExp(String.raw`\bthere\s+isn['’]t\s+(?:a|an|any)\s+(?:\w+[\s-]+){0,3}?${THING}`, 'i'),
+  // "the app doesn't support / have / offer / allow / let you …"
+  new RegExp(String.raw`\b${APP}\s+(?:doesn['’]t|does\s+not|can['’]t|cannot|can\s+not|has\s+no|lacks|won['’]t)\b`, 'i'),
+  // "… is not supported / not available in the app", "not possible in this app"
+  new RegExp(String.raw`\bnot\s+(?:supported|available|possible|offered)\s+(?:in|by|with|through)\s+${APP}`, 'i'),
+  // "that isn't a feature (of the app)", "no such feature"
+  new RegExp(String.raw`\b(?:isn['’]t|is\s+not)\s+(?:a|an)\s+(?:\w+\s+){0,2}?(?:feature|option|setting)\b`, 'i'),
+  new RegExp(String.raw`\bno\s+such\s+${THING}`, 'i'),
+  new RegExp(String.raw`\b(?:doesn['’]t|does\s+not)\s+(?:have|offer|support)\s+(?:a|an|any|that|this|such\s+a)\s+(?:\w+\s+){0,2}?(?:feature|option|setting|functionality)\b`, 'i'),
+]
+
+/** Whether the words say the app lacks a feature (not the chat: "I can't do that here" is fine). */
+export function deniesFeature(text: string): boolean {
+  return DENIALS.some((d) => d.test(text))
+}
