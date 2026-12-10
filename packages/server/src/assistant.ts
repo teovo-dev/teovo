@@ -22,6 +22,7 @@ import { makeRedactor, type RedactOptions } from './redact.js'
 import { alertWatch, type AlertRules } from './alerts.js'
 import { dashboard } from './dashboard.js'
 import { checkKey, keyInfo, openAny, sealKey, secretsOf, type TenantKeys } from './keys.js'
+import { htmlOptions, htmlView, type HtmlConfig } from './html-view.js'
 import { checkForm, formHandler, formsText, missingFields, picksText, viewsFor, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules, type StoredFile } from './files.js'
@@ -308,6 +309,12 @@ export interface AssistantConfig<DB = unknown> {
    * from builtinViews to add your own).
    */
   views?: readonly TeovoView[] | false
+  /**
+   * Model-written HTML (decision 0009): `show_html` draws what the other views can't (a timeline, a calendar, a heat
+   * map, a diagram) in a frame with no scripts, no network and no reach into the page; the markup is checked here and
+   * again in the panel. `{ maxChars, perReply }` (defaults 30 000 and 2). Default off: see the decision for why.
+   */
+  html?: boolean | HtmlConfig
   /** Turn a submitted form into a card, keyed by the form's submit.kind. A form whose kind isn't here can't be shown. */
   forms?: Record<string, FormHandler<DB> | FormSpec<DB>>
   /**
@@ -1049,7 +1056,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   if (actionProblem) throw new Error(`createAssistant: ${actionProblem}`)
   const formatProblem = checkFormats(config.formats ?? {})
   if (formatProblem) throw new Error(`createAssistant: ${formatProblem}`)
-  const views = viewsFor(config.views, config.forms)
+  const htmlOpts = htmlOptions(config.html)
+  if (htmlOpts && viewsFor(config.views, config.forms).some((v) => v.name === 'html')) throw new Error('createAssistant: html: true adds the html view; the app has its own view named html. Drop one.')
+  const views: readonly TeovoView[] = [...viewsFor(config.views, config.forms), ...(htmlOpts ? [htmlView(htmlOpts)] : [])]
   for (const v of views) {
     if (config.tools.some((t) => t.name === `show_${v.name}`)) throw new Error(`createAssistant: tool show_${v.name} clashes with the view ${v.name}`)
   }
@@ -1948,11 +1957,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             },
           })
         }
+        let drawn = 0
         for (const v of views) {
           tools[`show_${v.name}`] = tool({
             description: v.description,
             inputSchema: v.data,
             execute: async (data: unknown, { toolCallId }: { toolCallId: string }) => {
+              if (v.name === 'html' && htmlOpts && ++drawn > htmlOpts.perReply) throw new Error(`One reply can draw at most ${htmlOpts.perReply} pictures with show_html. Say the rest in words, or use a table or chart.`)
               if (v.name === 'form') {
                 const kind = (data as FormData).submit.kind
                 const mine = allowed(config.forms, identity!.role)

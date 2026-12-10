@@ -134,6 +134,13 @@
 .tv-choices-options { display: flex; flex-wrap: wrap; gap: 8px; }
 .tv-chart { --tv-chart-1: var(--tv-accent); --tv-chart-2: #0f9d8a; --tv-chart-3: #8a63d2; }
 .tv-chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.tv-html { margin: 4px 0; }
+.tv-html-title { font-weight: 600; margin: 0 0 6px; }
+.tv-html-frame { display: block; width: 100%; border: 1px dashed var(--tv-border); border-radius: 10px; background: var(--tv-bg); }
+.tv-html-note { font-size: 0.75em; color: var(--tv-muted); margin-top: 4px; }
+.tv-html-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.tv-html-actions .tv-chip { white-space: normal; text-align: left; }
+.tv-html-refused { font-size: 0.875em; color: var(--tv-muted); border: 1px dashed var(--tv-border); border-radius: 10px; padding: 10px 12px; }
 .tv-view-export { display: flex; justify-content: flex-end; align-items: baseline; gap: 12px; margin-top: -4px; padding-right: 2px; }
 .tv-view-export button { background: none; border: 0; padding: 2px 0; font: inherit; font-size: 0.75em; font-weight: 600; letter-spacing: 0.03em; color: var(--tv-muted); cursor: pointer; }
 .tv-view-export button:hover, .tv-view-export button:focus-visible { color: var(--tv-accent); text-decoration: underline; }

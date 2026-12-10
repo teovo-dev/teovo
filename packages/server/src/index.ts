@@ -33,3 +33,4 @@ export { appendTrail, canonical, memoryTrail, verifyTrail, type AuditAction, typ
 export { MEMORY_KINDS, MEMORY_TOOLS, RECALL_TOOL, type BusinessMemoryRules, type MemoryConfig, type MemoryEvent } from './memory.js'
 export { checkSections, tableCsv, type ReportsConfig, type ReportSection } from './reports.js'
 export { cardSteps, fileParts, type RunCard, type RunFile } from './run-detail.js'
+export { checkMarkup, HTML_CSP, htmlView, type HtmlConfig, type HtmlData } from './html-view.js'
