@@ -111,8 +111,19 @@ export const tilesView = defineView({
   }).refine((d) => d.tiles.every((t) => t.format !== 'money' || isMoney(t.value)), { message: SCALED }),
 })
 
-/** The views every app gets: `views: builtinViews`, or add your own with `[...builtinViews, myView]`. */
+/** Every built-in view, the form included: `views: builtinViews`, or add your own with `[...builtinViews, myView]`. */
 export const builtinViews: readonly TeovoView[] = [choicesView, tableView, recordView, formView, chartView, tilesView]
+
+/**
+ * What an assistant shows with no `views` option: the built-in views that only show what a reply already has (choices,
+ * table, record, chart, tiles), plus the form when the app gives `forms` handlers (a form with none can't be shown).
+ * `false` turns them all off; an array is used as given.
+ */
+export function viewsFor(views: readonly TeovoView[] | false | undefined, forms?: Record<string, unknown>): readonly TeovoView[] {
+  if (views === false) return []
+  if (views) return views
+  return forms && Object.keys(forms).length ? builtinViews : builtinViews.filter((v) => v.name !== 'form')
+}
 
 /** Turns a submitted form into the card the user confirms. Keyed by the form's `submit.kind`. Throw to refuse with a sentence. */
 export type FormHandler<DB = any> = (values: Record<string, string | number | null>, ctx: ToolContext<DB>) => Promise<Proposal> | Proposal

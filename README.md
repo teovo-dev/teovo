@@ -60,7 +60,7 @@ On Supabase, use `--supabase` instead of `--user-sql`, then `npx teovo generate`
 **2. Set up the server.**
 
 ```ts
-import { createAssistant, defineTool, builtinViews } from '@teovo/server'
+import { createAssistant, defineTool } from '@teovo/server'
 import { postgresStorage } from '@teovo/db'
 import { google } from '@ai-sdk/google'
 import { z } from 'zod'
@@ -71,7 +71,7 @@ export const teovo = createAssistant({
   models: [google('gemini-2.5-flash'), google('gemini-2.5-flash-lite')], // tried in order
   instructions: 'You help run the shop. Use the tools for every number.',
   storage: postgresStorage(query),
-  views: builtinViews,
+  // charts, tables, tiles and record cards are on by default (views: false turns them off)
   tools: [
     defineTool({
       name: 'list_orders', kind: 'read', description: 'Orders, newest first.',

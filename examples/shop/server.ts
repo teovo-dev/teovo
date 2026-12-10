@@ -268,11 +268,12 @@ const teovo = createAssistant({
   ...(demo ? {} : { files: { store: postgresFiles(query), keepDays: 30 } }),
   redact: { fields: ['phone'], patterns: ['phone', 'email', 'upi'] },
   // The built-in views, and a live one: orders with their status, read again every 10 s while shown, so an order
-  // moved on elsewhere shows its new status in the chat too.
-  views: [...builtinViews, { ...defineView({
+  // moved on elsewhere shows its new status in the chat too. SHOP_VIEWS=default leaves the line out (the read-only
+  // views Teovo turns on by itself), SHOP_VIEWS=off is views: false.
+  ...(process.env.SHOP_VIEWS === 'default' ? {} : process.env.SHOP_VIEWS === 'off' ? { views: false as const } : { views: [...builtinViews, { ...defineView({
     name: 'orders', description: 'Whenever you show orders with their status (up to 8), use this view instead of a table: it keeps each status current while the person looks at it.',
     data: z.object({ orders: z.array(z.object({ no: z.number(), customer: z.string().max(60), status: z.string().max(30) })).min(1).max(8) }),
-  }), refresh: (d: { orders: { no: number; customer: string; status: string }[] }, ctx: { db: Db }) => ({ orders: d.orders.map((o) => { try { return { ...o, status: sh(ctx).order(o.no).status } } catch { return { ...o, status: 'Removed' } } }) }), refreshSeconds: 10 }],
+  }), refresh: (d: { orders: { no: number; customer: string; status: string }[] }, ctx: { db: Db }) => ({ orders: d.orders.map((o) => { try { return { ...o, status: sh(ctx).order(o.no).status } } catch { return { ...o, status: 'Removed' } } }) }), refreshSeconds: 10 }] }),
   // The shop's screens, each with what its buttons do (samples.ts). Settings → Add sample orders is linked to the
   // add_sample_orders tool, so the chat can do it from any screen; DEMO_ACTIONS=off or unlinked shows the cases before.
   screens: shopScreens(actionsMode()),

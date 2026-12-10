@@ -5,7 +5,7 @@ chat's tool loop, cards the user confirms (with undo), readers that fill forms f
 voice to text, model fallback, per-tenant and per-user limits, usage and logs.
 
 ```ts
-import { createAssistant, defineTool, defineReader, builtinViews, noClaimedChanges } from '@teovo/server'
+import { createAssistant, defineTool, defineReader, noClaimedChanges } from '@teovo/server'
 
 export const teovo = createAssistant({
   identify: async (req) => ({ tenantId, userId, role }),   // null → 401; throw IdentifyError(403, '…') to refuse
@@ -13,7 +13,7 @@ export const teovo = createAssistant({
   models: [primaryModel, fallbackModel],                   // Vercel AI SDK models, tried in order
   instructions: 'You help … Use the tools for every number; never guess.',   // or ({ identity, page, db }) => …
   storage: postgresStorage(query),                         // from @teovo/db
-  views: builtinViews,
+  // views: chart, table, tiles, record and choices are on by default; false turns them off
   tools: [/* defineTool({ name, kind: 'read' | 'propose' | 'action', input, run }) */],
   readers: [/* defineReader({ name, accepts, schema, instructions, after }) */],
   checks: [noClaimedChanges],                              // rules a reply must pass before the user sees it

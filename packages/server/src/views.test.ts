@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { createAssistant, type AssistantConfig } from './assistant'
 import { memoryStorage } from './storage'
 import type { Identity } from './tools'
-import { builtinViews } from './views'
+import { builtinViews, chartView } from './views'
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
 const s = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
@@ -65,10 +65,26 @@ describe('views', () => {
     expect(JSON.stringify(t.model.doStreamCalls[2]!.prompt)).toContain('There is no form for \\"refund\\". Use one of: expense.')
   })
 
-  it('offers no show tools when the app has no views', async () => {
+  const shows = (t: ReturnType<typeof setup>) => (t.model.doStreamCalls[0]!.tools ?? []).map((x) => x.name).filter((n) => n.startsWith('show_'))
+  it('offers the read-only views when the app names none, and the form only with forms', async () => {
     const t = setup([say('ok')], { views: undefined })
     await t.chat('hi')
-    expect((t.model.doStreamCalls[0]!.tools ?? []).map((x) => x.name).filter((n) => n.startsWith('show_'))).toEqual([])
+    expect(shows(t)).toEqual(['show_choices', 'show_table', 'show_record', 'show_form', 'show_chart', 'show_tiles'])
+    const plain = setup([say('ok')], { views: undefined, forms: undefined, cards: {} })
+    await plain.chat('hi')
+    expect(shows(plain)).toEqual(['show_choices', 'show_table', 'show_record', 'show_chart', 'show_tiles'])
+    expect(JSON.stringify(plain.model.doStreamCalls[0]!.prompt[0])).toContain('When you show a view')
+  })
+  it('offers no show tools and no views rule with views: false', async () => {
+    const t = setup([say('ok')], { views: false })
+    await t.chat('hi')
+    expect(shows(t)).toEqual([])
+    expect(JSON.stringify(t.model.doStreamCalls[0]!.prompt[0])).not.toContain('When you show a view')
+  })
+  it('keeps an app\'s own list as given', async () => {
+    const t = setup([say('ok')], { views: [chartView] })
+    await t.chat('hi')
+    expect(shows(t)).toEqual(['show_chart'])
   })
 })
 

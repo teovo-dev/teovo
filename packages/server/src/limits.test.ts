@@ -86,10 +86,10 @@ describe('limits', () => {
     gate = new Promise((r) => { open = r })
     const m = new MockLanguageModelV4({ doStream: async ({ prompt }) => {
       const p = JSON.stringify(prompt)
-      return p.includes('wait') && !p.includes('tool-result') ? call('slow', {}) : say('done')
+      return p.includes('slow-please') && !p.includes('tool-result') ? call('slow', {}) : say('done')
     } })
     const { send } = setup([m], { limits: { maxRunning: 1 } })
-    const first = send(u1, 'wait')
+    const first = send(u1, 'slow-please')
     await new Promise((r) => setTimeout(r, 20))
     const second = await send(u1)
     expect(second.status).toBe(429)

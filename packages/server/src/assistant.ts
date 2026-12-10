@@ -22,7 +22,7 @@ import { makeRedactor, type RedactOptions } from './redact.js'
 import { alertWatch, type AlertRules } from './alerts.js'
 import { dashboard } from './dashboard.js'
 import { checkKey, keyInfo, openAny, sealKey, secretsOf, type TenantKeys } from './keys.js'
-import { checkForm, formHandler, formsText, missingFields, picksText, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
+import { checkForm, formHandler, formsText, missingFields, picksText, viewsFor, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules, type StoredFile } from './files.js'
 import { cardSteps, fileParts, type RunCard, type RunFile } from './run-detail.js'
@@ -302,8 +302,12 @@ export interface AssistantConfig<DB = unknown> {
   reports?: boolean | ReportsConfig
   /** The clock, for tests. */
   now?: () => Date
-  /** Views the model can show inside a reply (tables, forms, choices, records). Start from builtinViews. */
-  views?: readonly TeovoView[]
+  /**
+   * Views the model can show inside a reply. Default: the read-only built-in views (choices, table, record, chart,
+   * tiles), plus the form when `forms` has handlers. `false` turns views off; an array replaces the default (start
+   * from builtinViews to add your own).
+   */
+  views?: readonly TeovoView[] | false
   /** Turn a submitted form into a card, keyed by the form's submit.kind. A form whose kind isn't here can't be shown. */
   forms?: Record<string, FormHandler<DB> | FormSpec<DB>>
   /**
@@ -1045,7 +1049,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   if (actionProblem) throw new Error(`createAssistant: ${actionProblem}`)
   const formatProblem = checkFormats(config.formats ?? {})
   if (formatProblem) throw new Error(`createAssistant: ${formatProblem}`)
-  for (const v of config.views ?? []) {
+  const views = viewsFor(config.views, config.forms)
+  for (const v of views) {
     if (config.tools.some((t) => t.name === `show_${v.name}`)) throw new Error(`createAssistant: tool show_${v.name} clashes with the view ${v.name}`)
   }
   for (const [kind, h] of Object.entries(config.cards ?? {})) {
@@ -1495,7 +1500,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (!config.answer) return undefined
     try {
       const raw = await config.answer({ identity: q.identity, ...(q.page ? { page: q.page } : {}), db: q.db, text: q.text, history: q.history, when: q.when })
-      return (raw ? checkAnswer(raw, config.views ?? []) : null) ?? undefined
+      return (raw ? checkAnswer(raw, views) : null) ?? undefined
     } catch (e) {
       config.on?.error?.(e, { identity: q.identity, threadId: q.threadId })
       return undefined
@@ -1733,7 +1738,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       ? seenByScreen(await seenControls(identity.tenantId).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return [] }), myScreens, mapOpts)
       : undefined
     const myName = await nameFor(identity)
-    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens, { role: identity.role, tools: toolRoles, off: new Set(settings.toolsOff ?? []), ...(seenMap?.size ? { seen: seenMap } : {}) })}${config.views?.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || config.views?.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.replyTool ? `\n\n${config.followUps !== false ? REPLY_TOOL_RULE : REPLY_TOOL_RULE.replace(/, and give reply up to 3 follow_ups:[^.]*\./, '.')}` : config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
+    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens, { role: identity.role, tools: toolRoles, off: new Set(settings.toolsOff ?? []), ...(seenMap?.size ? { seen: seenMap } : {}) })}${views.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || views.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.replyTool ? `\n\n${config.followUps !== false ? REPLY_TOOL_RULE : REPLY_TOOL_RULE.replace(/, and give reply up to 3 follow_ups:[^.]*\./, '.')}` : config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
     const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}\n\n${myScreens.length ? REACH_RULE : REACH_RULE_NO_SCREENS}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
     // What this person and the business asked it to remember: the most relevant to this question.
@@ -1943,7 +1948,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             },
           })
         }
-        for (const v of config.views ?? []) {
+        for (const v of views) {
           tools[`show_${v.name}`] = tool({
             description: v.description,
             inputSchema: v.data,
@@ -3281,7 +3286,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const messages = await storage.listMessages(thread.id)
     const message = messages.find((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'data-view' && 'id' in p && p.id === viewId))
     const part = message?.parts.find((p) => p.type === 'data-view' && 'id' in p && p.id === viewId) as { id: string; data: { view: string; data: unknown } } | undefined
-    const view = part ? config.views?.find((v) => v.name === part.data.view) : undefined
+    const view = part ? views.find((v) => v.name === part.data.view) : undefined
     if (!message || !part || !view?.refresh) return json(404, { error: 'That view is not live.' })
     const ctx: ToolContext<DB> = { identity, db: await config.asUser(identity, req), untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)) }
     let fresh: unknown
@@ -3897,7 +3902,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       ...(config.attachments && p.pictures !== false ? { attachTypes: [...(config.attachments.types ?? IMAGE_TYPES)] } : {}),
       voice: Boolean(config.voice),
       ...(repOpts ? { reports: true } : {}),
-      ...((config.views ?? []).some((v) => v.refresh) ? { liveViews: Object.fromEntries((config.views ?? []).filter((v) => v.refresh).map((v) => [v.name, Math.max(5, v.refreshSeconds ?? 30)])) } : {}),
+      ...(views.some((v) => v.refresh) ? { liveViews: Object.fromEntries(views.filter((v) => v.refresh).map((v) => [v.name, Math.max(5, v.refreshSeconds ?? 30)])) } : {}),
       ...(config.midReply === 'queue' ? { midReply: 'queue' } : {}),
       ...(memOpts && p.memory !== false ? { memory: true } : {}),
       ...(queue ? { longRuns: true } : {}),

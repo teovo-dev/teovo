@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **The read-only views are on by default.** An assistant with no `views` option can now show a chart, table, tiles,
+  record card or choices in a reply (before, it had no `show_*` tools and said it couldn't draw a chart). The form view
+  comes on when `forms` has handlers; tick lists still need `picks`. Upgrading: an app that passes `views` is
+  unchanged; one that left it out gains these tools and the views rule in its prompt, which costs a few hundred
+  tokens per reply. Pass `views: false` to keep the old behaviour. `viewsFor(views, forms)` gives the list used.
+
 ## 0.2.7
 
 ### Added

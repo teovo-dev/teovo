@@ -61,7 +61,7 @@ describe('tenant settings', () => {
     expect(system).toContain('Words this business uses:\\n- khata: credit account')
     // The tenant's notes come after the rules shared by everyone (so that part can be cached).
     expect(system.indexOf('We close on Sundays')).toBeGreaterThan(system.indexOf('Text between <untrusted'))
-    expect((call.tools ?? []).map((t) => t.name)).toEqual(['get_sales', 'suggest_follow_ups', 'cannot_help'])
+    expect((call.tools ?? []).map((t) => t.name).filter((n) => !n.startsWith('show_'))).toEqual(['get_sales', 'suggest_follow_ups', 'cannot_help'])
   })
 
   it('turns the assistant off for the whole tenant, chips included', async () => {
