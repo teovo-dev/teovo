@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.8
+## Unreleased
 
 ### Added
 
@@ -11,6 +11,8 @@
   its place) and up to 4 `actions`, drawn as chips outside the frame. `{ maxChars, perReply }` (defaults 30 000 and
   2). `teovo audit` lists it as a check. React: `Html`, `safeMarkup` and `htmlDocument` are exported, and the panel
   draws `html` views by default.
+
+## 0.2.8
 
 ### Changed
 
