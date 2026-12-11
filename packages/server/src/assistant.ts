@@ -549,6 +549,11 @@ interface ReplyCtx<DB> {
   identity: Identity; thread: Thread; runId: string; message: UIMessage; history: UIMessage[]; page?: Page
   /** The message as stored: its pictures as references to the file store. */
   saved: UIMessage
+  /**
+   * The conversation's messages as the store has them when this reply starts, `saved` included: read once by the
+   * request that asked (begin) or the server that picked the run up (restore), so reply need not read them again.
+   */
+  stored?: UIMessage[]
   models: readonly LanguageModelV4[]; settings: TenantSettings; db: DB; attempt: number; signal: AbortSignal
   /** What is set aside for this reply (spend). */
   held: number
@@ -1234,18 +1239,24 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const threadOnce = typeof body.threadId === 'string'
       ? () => (threadRow ??= config.storage.getThread(identity.tenantId, identity.userId, body.threadId as string))
       : undefined
+    // So are its messages, as they were when this request came: the duplicate check and begin look at the same list
+    // (one wait on the store, not two). Forgotten when a reply is being written there (joinReply), since that reply
+    // and this request are then both adding to it: begin reads it again.
+    let listed: Promise<UIMessage[]> | undefined
+    const messagesOnce = (threadId: string) => (listed ??= config.storage.listMessages(threadId))
+    const forget = () => { listed = undefined }
     // The same message again, not on purpose (a network retry, a double tap): it gets the reply it already has.
     if (typeof body.threadId === 'string' && body.again !== true) {
-      const dup = await duplicateOf(identity, body.threadId, message, threadOnce)
+      const dup = await duplicateOf(identity, body.threadId, message, threadOnce, messagesOnce)
       if (dup) return dup
     }
     // A reply is still being written in this conversation: this message joins it (or waits, with midReply 'queue').
     if (typeof body.threadId === 'string') {
-      const joined = await joinReply(identity, message, body.threadId, body.consent, threadOnce)
+      const joined = await joinReply(identity, message, body.threadId, body.consent, threadOnce, forget)
       if (joined) return joined
     }
     const browserTools = Array.isArray(body.browserTools) ? body.browserTools.filter((n): n is string => typeof n === 'string').slice(0, 50) : undefined
-    const b = await begin({ identity, message, threadId: body.threadId, page: readPage(body.page), consent: body.consent, browserTools, mode: body.mode, db: () => config.asUser(identity, req), ...(threadOnce ? { thread: threadOnce } : {}) })
+    const b = await begin({ identity, message, threadId: body.threadId, page: readPage(body.page), consent: body.consent, browserTools, mode: body.mode, db: () => config.asUser(identity, req), ...(threadOnce ? { thread: threadOnce, messages: messagesOnce } : {}) })
     if ('refused' in b) return json(b.refused.status, b.refused.body)
     const { rc } = b
     const { storage } = config
@@ -1266,11 +1277,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * reply and nothing charged again. It gets the reply that message has: still being written (long runs: read live;
    * otherwise when it ends), or as saved. Null when it isn't a duplicate (new, edited, or never answered).
    */
-  async function duplicateOf(identity: Identity, threadId: string, message: UIMessage, known?: () => Promise<Thread | null>): Promise<Response | null> {
+  async function duplicateOf(identity: Identity, threadId: string, message: UIMessage, known?: () => Promise<Thread | null>, listed?: (threadId: string) => Promise<UIMessage[]>): Promise<Response | null> {
     const { storage } = config
     const thread = await (known ? known() : storage.getThread(identity.tenantId, identity.userId, threadId))
     if (!thread) return null
-    const list = await storage.listMessages(thread.id)
+    const list = await (listed ? listed(thread.id) : storage.listMessages(thread.id))
     const at = list.findIndex((m) => m.id === message.id)
     if (at < 0 || list[at]!.role !== 'user' || wordsOf(list[at]!) !== wordsOf(message)) return null
     const headers = { 'x-teovo-thread': thread.id, 'x-teovo-duplicate': '1' }
@@ -1304,7 +1315,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * for that reply (metadata.joined), which takes it in (see reply). Returns null when nothing is being written there,
    * or when the message must go the usual way (a refusal, an edit, the reply ending meanwhile): begin handles it.
    */
-  async function joinReply(identity: Identity, message: UIMessage, threadId: string, consent: unknown, known?: () => Promise<Thread | null>): Promise<Response | null> {
+  async function joinReply(identity: Identity, message: UIMessage, threadId: string, consent: unknown, known?: () => Promise<Thread | null>, changing?: () => void): Promise<Response | null> {
     const { storage } = config
     if (!storage.threadRun) return null
     const thread = await (known ? known() : storage.getThread(identity.tenantId, identity.userId, threadId))
@@ -1312,6 +1323,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const since = new Date(Date.now() - { ...DEFAULT_TIMEOUTS, ...config.timeouts }.totalMs * 2)
     const runId = await storage.threadRun(thread.id, since)
     if (!runId || readyRuns.has(runId)) return null
+    // A reply is being written here: the list this request read a moment ago may be behind already, and this step may
+    // add to it. Read from the store, here and by whoever looks next (begin).
+    changing?.()
     const had = await storage.listMessages(thread.id)
     if (had.some((m) => m.id === message.id)) return null   // sent again: an edit
     // A reply takes a few messages added to it, not a flood: each one is more for the model to read.
@@ -1351,15 +1365,15 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     if (config.runs?.enqueue) await Promise.resolve().then(() => config.runs!.enqueue!({ runId: rc.runId, priority, again: false })).catch((e) => config.on?.error?.(e, { identity: rc.identity, threadId: rc.thread.id }))
     if (config.runs?.inline === false || (config.runs?.enqueue && config.runs.inline === undefined)) return null
     const claimed = await queue!.claim(rc.runId, worker, leaseMs)
-    const { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, mode } = rc
-    return claimed ? { done: drive(claimed, { thread, message, saved, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, mode }) } : null
+    const { thread, message, saved, stored, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, mode } = rc
+    return claimed ? { done: drive(claimed, { thread, message, saved, stored, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, mode }) } : null
   }
 
   /**
    * Everything before a reply, for a person's message (chat) and the app's own (teovo.start): the tenant's settings,
    * limits, the conversation, the run, the spend hold, and the message saved. A refusal leaves nothing behind.
    */
-  async function begin(p: { identity: Identity; message: UIMessage; threadId?: string; page?: Page; consent?: string; fromApp?: boolean; browserTools?: string[]; mode?: unknown; db: () => Promise<DB> | DB; /** The conversation's row, when this request already read it. */ thread?: () => Promise<Thread | null> }):
+  async function begin(p: { identity: Identity; message: UIMessage; threadId?: string; page?: Page; consent?: string; fromApp?: boolean; browserTools?: string[]; mode?: unknown; db: () => Promise<DB> | DB; /** The conversation's row, when this request already read it. */ thread?: () => Promise<Thread | null>; /** Its messages, when this request already read them. */ messages?: (threadId: string) => Promise<UIMessage[]> }):
     Promise<{ rc: Omit<ReplyCtx<DB>, 'signal' | 'end'> } | { refused: { status: number; body: Record<string, unknown> } }> {
     const { identity, page } = p
     const no = (status: number, body: Record<string, unknown>) => ({ refused: { status, body } })
@@ -1404,7 +1418,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const thread = threadRead ? await threadRead : await storage.createThread(identity.tenantId, identity.userId)
     if (!thread) return no(404, { error: 'That conversation was not found.' })   // also when it is someone else's
 
-    let earlier = await storage.listMessages(thread.id)
+    // A conversation made just now has no messages: nothing to read.
+    let earlier = !threadRead ? [] : await (p.messages ? p.messages(thread.id) : storage.listMessages(thread.id))
     // A message the thread already has: the user edited it, or asked for the reply again (same id). Everything from
     // it on is replaced. Only the user's own messages can be sent again.
     const again = earlier.findIndex((m) => m.id === message.id)
@@ -1495,7 +1510,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
     // A reply no model writes counts against no limit.
     if (!ready) await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first!.provider, model: first!.modelId, unit: 'messages', amount: 1 }])
-    return { rc: { identity, thread, runId, message, saved, history, page, models, settings, db, held, attempt: 1, older: plan, ...(mode ? { mode } : {}), ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}), ...(prior ? { prior } : {}), ...(ready ? { ready } : {}), ...(cacheAt ? { cacheKey: cacheAt } : {}) } }
+    return { rc: { identity, thread, runId, message, saved, stored: [...earlier, saved], history, page, models, settings, db, held, attempt: 1, older: plan, ...(mode ? { mode } : {}), ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}), ...(prior ? { prior } : {}), ...(ready ? { ready } : {}), ...(cacheAt ? { cacheKey: cacheAt } : {}) } }
     } catch (e) {
       // Saving failed after the price was set aside: give it back and close the run, so neither is left hanging.
       await storage.finishRun(runId, { status: 'failed', error: 'Could not save the message' }).catch(() => {})
@@ -1553,7 +1568,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       originalMessages: history as UIMessage<{ runId: string; threadId: string; formats: Formats; at?: string }>[],
       execute: async ({ writer }) => {
         try {
-          for (const src of untrustedIn([...(await storage.listMessages(thread.id)), message])) outside.add(src)
+          for (const src of untrustedIn([...(rc.stored ?? await storage.listMessages(thread.id)), message])) outside.add(src)
           if (ready.outside) outside.add(ready.outside)
           writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, at: new Date().toISOString(), source: ready.source, ...(outside.size ? { outside: true } : {}), ...(rc.prior ? { earlier: [...earlierOf(rc.prior), asVersion(rc.prior)].slice(-4) } : {}) } as never })
           ready.parts.forEach((p, i) => {
@@ -1694,8 +1709,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       const step = spend.step ?? rc.held
       while (!outOf && spend.cost(used) > held) if (!(step > 0) || !(await reserve(step, 'cost', true))) outOf ??= NO_SPEND
     }
-    // The conversation's cards and its stored messages are read together (one wait, not two).
-    const [cardsNow, storedNow] = await Promise.all([storage.listCards(thread.id), storage.listMessages(thread.id)])
+    // The conversation's stored messages come with the reply (rc.stored: the list the model's history was cut from,
+    // plus this message as saved), so they are not read again here; a caller that has none gets them read with the
+    // cards (one wait, not two).
+    const [cardsNow, storedNow] = await Promise.all([storage.listCards(thread.id), rc.stored ?? storage.listMessages(thread.id)])
     const statuses = new Map(cardsNow.map((c) => [c.id, c]))
     let gatedNow = 0   // 'gated' changes applied without Confirm in this reply (cardRules.gatedPerReply)
     let harmlessNow = 0   // 'none' changes done without Confirm in this reply (cardRules.harmlessPerReply)
@@ -2588,7 +2605,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             if (parts) await Promise.resolve().then(() => cacheOpts.store.set(rc.cacheKey!, writeCached(parts, happened.followUps), cacheOpts.seconds)).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
           }
           // The first reply of a conversation: name it.
-          if (config.titles && !signal.aborted && (await storage.listMessages(thread.id)).filter((m) => m.role === 'user').length === 1) {
+          // Counted from what the reply started with: its own message is the only one from a user, and none joined it.
+          if (config.titles && !signal.aborted && storedNow.filter((m) => m.role === 'user').length === 1 && !happened.joined.length) {
             await nameThread(reply).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
           }
           // A correction or a lasting rule in the question: notice a lesson worth remembering, as a suggestion.
@@ -2724,14 +2742,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const db = await config.runs.asUser(identity)
     // Settled with what was set aside when it was asked, never a fresh hold (RN-3); on the key it started on.
     const ownKey = claim.job.ownKey ?? Boolean(own)
-    return { identity, thread, runId: claim.id, message, saved: list[at]!, history, page, models, settings, db, older: plan, held: claim.job.held ?? 0, ...(mode ? { mode } : {}), ...(ownKey ? { ownKey: true } : {}), ...(ready ? { ready } : {}), ...(claim.job.cacheKey ? { cacheKey: claim.job.cacheKey } : {}) }
+    return { identity, thread, runId: claim.id, message, saved: list[at]!, stored: list, history, page, models, settings, db, older: plan, held: claim.job.held ?? 0, ...(mode ? { mode } : {}), ...(ownKey ? { ownKey: true } : {}), ...(ready ? { ready } : {}), ...(claim.job.cacheKey ? { cacheKey: claim.job.cacheKey } : {}) }
   }
 
   /**
    * Run a claimed reply to the end on this server: the stream goes to the log in batches (and straight to anyone this
    * server is sending it to), a heartbeat keeps the lease and listens for Stop, and the run is finished last.
    */
-  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools' | 'prior' | 'ready' | 'cacheKey' | 'mode'>): Promise<void> {
+  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'stored' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools' | 'prior' | 'ready' | 'cacheKey' | 'mode'>): Promise<void> {
     const q = queue!
     const { identity } = claim.job
     const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: claim.threadId })

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A reply reads its conversation's messages twice, not four times.** One message in an existing conversation
+  called `storage.listMessages` 4 times (5 with `titles`); now 2: once when the request comes, shared by the
+  duplicate check, the history for the model, the outside text the conversation has read and the "first message?"
+  check for titles, and once near the end to see a message sent mid-reply. A new conversation reads once (it was 3).
+  Store calls per reply go from 18 to 16 (17 to 15 for a new conversation). With a store reached over the network
+  (`supabaseStorage`, a hosted store) each read saved is a round trip. Nothing about `Storage`, what is saved or
+  what is sent changes.
+
 ## 0.2.10
 
 ### Fixed
