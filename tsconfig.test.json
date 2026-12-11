@@ -19,12 +19,6 @@
       "@teovo/react": [
         "./packages/react/src/index.ts"
       ],
-      "@teovo/cloud/projects": [
-        "./packages/cloud/src/projects.ts"
-      ],
-      "@teovo/cloud/endpoint": [
-        "./packages/cloud/src/endpoint.ts"
-      ],
       "@teovo/cloud": [
         "./packages/cloud/src/index.ts"
       ],
