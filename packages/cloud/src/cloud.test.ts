@@ -130,7 +130,12 @@ describe('cloudStorage and cloudFiles', () => {
     await s.createThread('shop-1', 'u1')
     expect(seen).toHaveLength(1)
     expect(seen[0]!.url).toBe(`${URL_}/v1/data`)
-    expect(seen[0]!.redirect).toBe('error')
+    expect(seen[0]!.redirect).toBe('manual')
+    // A redirect is an error, not somewhere to go: the key is never sent on to another address.
+    let asked = 0
+    const moved = cloudStorage({ key: 'key-a', url: URL_, secret, fetch: async () => { asked++; return new Response(null, { status: 302, headers: { location: 'https://elsewhere.example/v1/data' } }) } })
+    await expect(moved.createThread('shop-1', 'u1')).rejects.toMatchObject({ name: 'CloudError', status: 302 })
+    expect(asked).toBe(1)
     expect(seen[0]!.headers.get('authorization')).toBe('Bearer key-a')
     expect(await seen[0]!.text()).not.toContain('key-a')
 
