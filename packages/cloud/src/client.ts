@@ -48,7 +48,9 @@ function caller(o: CloudOptions) {
       method: 'POST',
       headers: { authorization: `Bearer ${o.key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ m: method, a: encode(args.slice(0, n)) }),
-      redirect: 'error',
+      // Never followed: a redirect comes back as it is and is refused below, so the key goes nowhere else. 'manual'
+      // and not 'error', which Cloudflare Workers doesn't have.
+      redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     }))
     type Answer = { r?: unknown; error?: { code?: unknown; message?: unknown } } | null
