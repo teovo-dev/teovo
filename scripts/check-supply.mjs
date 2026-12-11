@@ -23,12 +23,13 @@ const allowed = {
   '@teovo/server': ['dist/', 'src/'],
   '@teovo/react': ['dist/', 'src/', 'styles.css'],
   '@teovo/db': ['dist/', 'src/'],
+  '@teovo/cloud': ['dist/', 'src/'],
   teovo: ['dist/', 'src/'],
 }
 const always = ['package.json', 'README.md', 'LICENSE']
 const never = [/\.test\.tsx?$/, /(^|\/)\.env/, /(^|\/)fixtures\//, /(^|\/)trials\//, /\.log$/]
 
-for (const dir of ['server', 'react', 'db', 'cli']) {
+for (const dir of ['server', 'react', 'db', 'cloud', 'cli']) {
   const out = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: `${root}packages/${dir}`, encoding: 'utf8' })
   const [pack] = JSON.parse(out)
   const ok = allowed[pack.name]
