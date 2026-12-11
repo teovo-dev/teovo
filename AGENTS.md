@@ -33,13 +33,13 @@ model, with its threats and tests, is `docs/security.md`. Don't loosen one to ma
   customer text in it with `ctx.untrusted` instead. Start replies from webhooks with `teovo.start({ …, untrusted: 'WhatsApp message' })`.
   A tool's own refusal ("No Search Console is connected.") is thrown as `new ToolError(sentence)` so it doesn't count;
   never put record, customer or web text in a `ToolError`.
-- **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi'] }` to keep it out of the model's input and the run log.
+- **Personal data is hidden from the model.** Use `redact: { fields: [...], patterns: ['phone', 'email', 'upi', 'card'] }` to keep it out of the model's input and the run log.
 - **Read tools don't write.** A `read` tool never changes data.
 - **Rules on the change, and a second person.** Put limits that depend on the change itself in the applier's `allow`
   (`(p, ctx) => p.amount <= 500 || 'Refunds over ₹500 need an owner.'`). Add `approval: { roles: ['owner'] }` to send
   refused changes to an approver instead (or `always: true` for four eyes). Approvers use `<Approvals />`. Nobody
   approves their own request; the change runs as the approver. Split admin powers with `powers` (settings, modelKey,
-  runs, audit, dashboard, wipe) when they shouldn't all go to the same roles.
+  runs, audit, dashboard, wipe, memory) when they shouldn't all go to the same roles.
 - **Roles hold at Confirm, not just when a card is made.** Confirm and Undo check the role against what made the card
   (its tool, or a form or tick list's `roles`), the applier's `roles`, and, when the applier names none, the propose
   tool of the same name. They are refused if the assistant, the tenant or that tool was switched off since, or the
@@ -126,7 +126,7 @@ if (url.pathname.startsWith('/api/assistant/')) return teovo.fetch(request)
 import { AssistantProvider, AssistantSheet, AssistantPanel, useAssistantContext } from '@teovo/react'
 
 <AssistantProvider endpoint="/api/assistant" userKey={user.id} headers={() => ({ authorization: `Bearer ${token}` })}
-  onAction={(a) => a.action === 'navigate' && router.push(a.args.to)}>
+  onAction={(a) => { if (a.action === 'navigate' && typeof a.args?.to === 'string') router.push(a.args.to) }}>
   <AssistantSheet label="Ask">
     <AssistantPanel stepLabels={{ list_orders: 'Looking at orders' }} />
   </AssistantSheet>
@@ -153,7 +153,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 
 | Feature | Server option | React side |
 |---|---|---|
-| Pictures | `attachments: {}` with `files: { store, keepDays }` | `<AssistantPanel attach />` |
+| Pictures | `attachments: {}` with `files: { store, keepDays }`. `postgresFiles` needs the `files` tables (`npx teovo init --features proposals,files`, or `features: { files: true }` in `migrate`). `keepDays` deletes nothing by itself: call `teovo.removeOldFiles()` on a schedule (with `postgresFiles`, `npx teovo prune --file-days <n>` does it too) | `<AssistantPanel attach />` |
 | Limits per reply (steps, seconds, model fees; the model is warned before its last step) | Defaults: 8 steps, 180 s; raise with `replyLimits: { steps, seconds, cost, prices }` or a function of `{ identity }` | Nothing: the run viewer shows a reached limit |
 | Share and download (a reply as a picture for WhatsApp; a table or chart as CSV or PDF) | Nothing: made in the browser from what the reply shows | Nothing: on by default; `<AssistantPanel share={false} />` turns it off |
 | Reports (documents to keep: text, tiles, charts, tables; versions; CSV) | `reports: true` (or `{ perReply, cost }`); run `npx teovo migrate` (0035) | Nothing: a card opens it in the panel; `<ReportView id />` for a page of its own |
@@ -163,26 +163,26 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Recall of earlier conversations ("what did we decide about Chand Bakers last week?") | `memory: { recall: true }`: the read tool `recall` searches the person's own conversations; what it finds is outside text, so later cards in that conversation wait for Confirm | Nothing needed |
 | Documents (PDF, Word, PowerPoint, Excel, OpenDocument, RTF, HTML, text, Markdown, CSV, TSV, JSON) | `attachments: { types: [...IMAGE_TYPES, ...DOCUMENT_TYPES] }`; Office files and text are read into text (fenced as outside text, kept for later questions), a PDF goes to the model as it is unless `readText` reads it | `<AssistantPanel attach />` (takes the server's types) |
 | Fill a form from text, a picture or a recording (readers) | `readers: [defineReader({ name, accepts, schema, instructions, after })]`; webhooks: `teovo.read(name, input, { identity, db })` | `useReader(name).read(input)` |
-| Voice to text | `voice: { models, hint }` (Gemini hears audio; `workersAiWhisper(env.AI)` as backup) | `<VoiceButton onText />`; the chat's microphone uses it too |
+| Voice to text | `voice: { models, hint }` (Gemini hears audio; `workersAiWhisper(env.AI)`, imported from `@teovo/server/workers-ai`, as backup) | `<VoiceButton onText />`; the chat's microphone uses it too |
 | Screen navigation | `screens: [{ path, title, description, filters }]` | `onAction` on the provider |
 | What each screen's buttons do, so the chat can do it or point to it | `screens: [{ …, actions: [{ label: 'Load sample data', tool: 'add_sample_orders' }, { label: 'Change password', onScreen: true }] }]`; `checks: [noDeniedFeatures]`; `npx teovo coverage <module>` (or `teovo.coverage()` in a test) fails while an action has neither | In development the provider warns in the console about buttons on the open screen that `actions` don't name (`checkScreen={false}` turns it off; `data-teovo-ignore` skips a part of the page) |
-| Buttons people see, learned while the app is used (the screen map) | On by default (`screenMap: { people, records, model }`, `false` to turn off); run `npx teovo migrate` (0041). A label seen by 3 people (3 records on `/x/:id` screens) is told to the model as a button it can point to, not press | Nothing: the panel reports labels (`reportScreen={false}` turns it off); `<ScreenMap />` on the admin screen lists them, with Hide |
-| Changes the app applies in the browser | `cards: { kind: { inApp: true } }` | `onCard` on the provider |
-| Charts, tables, tiles and record cards in replies | Nothing: on by default (`views: false` turns them off; `views: [...builtinViews, myView]` adds your own) | Nothing: the panel draws them |
+| Buttons people see, learned while the app is used (the screen map) | On by default (`screenMap: { people, records, model }`, `false` to turn off), but it only works with `screens` set (labels are kept for those screens only) and a storage that keeps it (memory, Postgres or Supabase); run `npx teovo migrate` (0041). A label seen by 3 people (3 records on `/x/:id` screens) is told to the model as a button it can point to, not press | Nothing: the panel reports labels (`reportScreen={false}` turns it off); `<ScreenMap />` on the admin screen lists them, with Hide |
+| Changes the app applies in the browser | `cards: { kind: { inApp: true } }`: the server only records the decision | `onCard` on the provider. It is called for Confirm, Skip and Undo on every card, not only `inApp` kinds: for a kind the server applies, the server's `apply` still runs after it, and a refusal from the server is not shown on the card. So set `onCard` only when every kind is `inApp`; to react to cards the server applies, use `onCardDecided` |
+| Charts, tables, tiles and record cards in replies | Nothing: on by default (`views: false` turns them off; `views: [...builtinViews, myView]` adds your own) | Nothing for the built-in views: the panel draws them. A view of your own needs its component, by the view's name: `<AssistantPanel views={{ myView: MyView }} />`, or the panel draws nothing for it |
 | Drawings the views can't make (a timeline, a week calendar, a heat map, a diagram) | `html: true` (or `{ maxChars, perReply }`): `show_html` with markup checked here, in a frame with no scripts and no network ([0009](docs/decisions/0009-html-view.md)); off by default | Nothing: the panel draws it, says "Drawn by the assistant", and its actions are chips |
-| Forms in chat | `forms: { submitKind: … }` (the form view comes on with it) | Works with the built-in views |
+| Forms in chat | `forms: { add_expense: { fields: ['amount', 'vendor'], description?, roles?, handle: (values, ctx) => proposal } }` (or just the `handle` function). The key is the form's `submit.kind`; a form whose kind isn't there can't be shown. The proposal `handle` returns has its own `kind`, usually a different one, which needs its `cards` entry. The form view comes on with it | Works with the built-in views |
 | Limits | `limits: { user: { messages: 200 } }` | The panel shows how many messages are left |
 | Usage dashboard (replies, people, tokens, top questions, misses, ratings, cards) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only) | `<UsageDashboard />` on the app's admin screen |
 | Run viewer (every reply: the pictures sent, its tools as readable tables, each card's outcome and what it changed, and a trace to download) | Nothing: needs `postgresStorage` or `supabaseStorage` (admins only); `cards[kind].changed` says what a confirmed card changed, in the app's words, with a link | `<RunViewer />` on the app's admin screen |
-| Long runs (a reply goes on when the panel closes, Stop works from any server, a reply whose server stopped is carried on by another) | `runs: { asUser }`; then `teovo.startWorker()` in Node, or `teovo.work()` from a cron on Workers (and `teovo.fetch(req, ctx)`); `inline: false` to leave replies to workers | Nothing: Stop and reload just work |
+| Long runs (a reply goes on when the panel closes, Stop works from any server, a reply whose server stopped is carried on by another) | `runs: {}`, after `npx teovo migrate` (0015). Add `runs: { asUser }` so another server can carry on a reply whose server stopped (without it that reply fails with a sentence); `asUser` is required with `inline: false` or `enqueue`. Then `teovo.startWorker()` in Node, or `teovo.work()` from a cron on Workers (and `teovo.fetch(req, ctx)`); `inline: false` to leave replies to workers | Nothing: Stop and reload just work |
 | Long runs on the app's own job queue (pg-boss, BullMQ…) | `runs: { asUser, enqueue: (job) => queue.send('teovo-reply', job) }`; the job calls `teovo.runQueued(job.runId)`; schedule `teovo.sweep()` every 30 s | Nothing needed |
 | Hosts that hold back streams (Firebase Hosting, some proxies) | Long runs (`runs`) | `<AssistantProvider transport="poll">` |
 | Replies nobody typed (a schedule, a heartbeat, a webhook) | `await teovo.start({ identity, text, label, db })` from the app's job; throws `StartError` when refused | Nothing: the panel labels the app's message |
 | A switch to another model partway through a reply (analyst → writer) | `roles: { writer: { description, models, takesOver } }`: the model's `hand_over` or the app's `takesOver` plan | Nothing: the steps show "Handed over to the writer" |
-| Conversations named by the model (History shows them; its search box finds words too) | `titles: true`; search needs `npx teovo migrate` (0017) on Supabase, rename and pin need 0019 | Nothing: `ThreadList` has the search box (`search={false}` hides it) |
-| Long conversations keep early facts | `summary: true` (needs `npx teovo migrate` for tv_threads.summary) | Nothing needed |
+| Conversations named by the model (History shows them; its search box finds words too) | `titles: true`; search needs `npx teovo migrate` (0017) on Supabase, pinning a conversation needs 0020 | Nothing: `ThreadList` has the search box (`search={false}` hides it) |
+| Long conversations keep early facts | `summary: true`; run `npx teovo migrate` (0016, for tv_threads.summary) | Nothing needed |
 | Charging for replies (credits, a wallet) | `spend: { hold, reserve, settle, cost? }`: the app's wallet holds before a reply, `ctx.reserve(n)` in a tool raises it, `settle` charges at the end | Nothing: a refusal shows the app's sentence |
-| Done-checks (rules a reply must pass before the user sees it) | `checks: [noClaimedChanges, defineCheck({ name, check })]`, `checkRetries` | Nothing: the panel gets only the reply that passed |
+| Done-checks (rules a reply must pass before the user sees it) | `checks: [noClaimedChanges, defineCheck({ name, check })]`, `checkRetries`. No check runs unless listed, `noClaimedChanges` included (the audit asks for it when there are propose tools) | Nothing: the panel gets only the reply that passed |
 | Questions the app's read tools don't cover (a guarded query) | `tools: [queryTool({ tables: { name: { description, columns, rows \| from, scope } }, sql? })]`: the model fills in a checked query, never SQL | Nothing needed |
 | Answers from the app's own help | `tools: [helpTool({ docs: [{ title, text (Markdown), path?, roles? }], embeddings? })]` | Nothing: the help page shows as a link under the answer |
 | Tick several rows, get one card (mark these paid) | `picks: { kind: { description, key, handle: (ids, ctx) => proposal, label? } }` with `views` | Nothing: the table gets tick boxes |
@@ -198,7 +198,7 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 | Alerts when the backup model takes over or replies fail | `alerts: { send: postAlert(webhookUrl) }` (or your own `send`) | Nothing needed |
 | Every reply's trace sent to an OpenTelemetry collector (Tempo, Honeycomb, Langfuse, a Collector) | `traces: { send: postTrace(url, { headers }) }`: names, timings, tokens and ids only; `content: true` adds tool inputs and results (redacted as in the run log). On Workers call `teovo.fetch(req, ctx)` | Nothing needed |
 | Monitoring | `on: { error, usage, miss, rating, … }`, `promptVersion` | Nothing needed |
-| Doing something when a reply ends (learn what the person asked for, analytics, follow-up work) | `on.reply(event)`: status, question, answer, tools, cards, reports, usage | `onReply(message)` on the provider, e.g. to reload the app's screens |
+| Doing something when a reply ends (learn what the person asked for, analytics, follow-up work) | `on.reply(event)`: status, question, answer, tools, cards, reports, usage | `onReply(reply, { stopped, failed })` on the provider, e.g. to reload the app's screens |
 
 Delete old conversations with:
 
