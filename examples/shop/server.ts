@@ -530,11 +530,12 @@ const teovo = createAssistant({
       }),
     },
   },
-  // What the open record is, so "what is due here?" needs no look-up.
+  // What the open record is, so "what is due here?" needs no look-up. It is the shop's own data except the
+  // customer's note, wrapped as outside text: so only a screen with a note marks the reply (screenTrusted).
   screen: (page, ctx) => {
     if (page.record?.type === 'order') {
       const o = sh(ctx).orders.find((x) => x.no === Number(page.record!.id))
-      return o ? `Order #${o.no} for ${sh(ctx).customerOf(o).name}: ${o.status}, total ₹${o.total}, paid ₹${paid(o)}, due ₹${due(o)}, placed ${o.date}.` : null
+      return o ? `Order #${o.no} for ${sh(ctx).customerOf(o).name}: ${o.status}, total ₹${o.total}, paid ₹${paid(o)}, due ₹${due(o)}, placed ${o.date}.${o.note ? ` Note: ${ctx.untrusted(o.note, 'customer note')}` : ''}` : null
     }
     if (page.record?.type === 'customer') {
       const c = sh(ctx).customers.find((x) => x.id === page.record!.id)
@@ -544,6 +545,7 @@ const teovo = createAssistant({
     }
     return null
   },
+  screenTrusted: true,
   // The message box completes customer and product names and the shop's own words as people type (no model call).
   completions: (ctx) => sh(ctx).customers.map((c) => c.name).concat(sh(ctx).products.map((p) => p.name), ['Milk depot', 'UPI', 'Cash', 'unpaid orders', 'expenses this week', 'running low']),
   suggestions: ({ page, after }) => {

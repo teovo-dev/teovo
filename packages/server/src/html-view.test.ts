@@ -21,7 +21,7 @@ const week = '<style>.d{display:grid;grid-template-columns:repeat(7,1fr);gap:4px
   '<svg viewBox="0 0 10 10"><defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs><rect fill="url(#g)" width="10" height="10"/></svg>' +
   '<img alt="dot" src="data:image/png;base64,iVBORw0KGgo=">' +
   '<details><summary>More</summary>Tuesday is busiest.</details><p>Priority one = high</p>'
-const good = { title: 'Deliveries this week', summary: 'Two deliveries on Monday, none after.', html: week, actions: [{ label: 'Show Monday', ask: 'Show Monday\'s deliveries' }] }
+const good = { title: 'Deliveries this week', summary: 'Two deliveries on Monday, none after.', height: 200, html: week, actions: [{ label: 'Show Monday', ask: 'Show Monday\'s deliveries' }] }
 
 function setup(steps: ReturnType<typeof say>[], extra: Partial<AssistantConfig<null>> = {}) {
   const storage = memoryStorage()
@@ -79,6 +79,16 @@ describe('html view', () => {
     await t.chat('draw it')
     expect((t.model.doStreamCalls[0]!.tools ?? []).map((x) => x.name)).not.toContain('show_html')
     expect(auditConfig({ identify: () => null, asUser: () => null, models: [], instructions: '', storage: memoryStorage(), tools: [] }).some((f) => f.rule === 'model-written-html')).toBe(false)
+  })
+
+  it('asks the model for the height it worked out, so the frame fits the drawing', () => {
+    const schema = htmlView().data as unknown as { safeParse: (x: unknown) => { success: boolean; error?: { issues: { path: unknown[] }[] } } }
+    const { height: _h, ...noHeight } = { ...good, height: 200 }
+    const r = schema.safeParse(noHeight)
+    expect(r.success).toBe(false)
+    expect(r.error!.issues.map((i) => i.path.join('.'))).toContain('height')
+    expect(schema.safeParse({ ...good, height: 184 }).success).toBe(true)
+    expect(JSON.stringify((htmlView().data as unknown as { shape: { height: { description: string } } }).shape.height.description)).toMatch(/worked out from what you drew/)
   })
 
   it('shows a checked drawing, refuses a bad one with the reason, and keeps it in the run log', async () => {

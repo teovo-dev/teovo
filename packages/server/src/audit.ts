@@ -97,6 +97,10 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
   if (proposes.length && !(config.checks ?? []).some((c) => c === noClaimedChanges || c.name === noClaimedChanges.name)) {
     add('check', 'no-claimed-changes-check', 'There are propose tools but no noClaimedChanges check: a reply can say a change is done while its card still waits.')
   }
+  // The usual reason every card says "after reading screen": a summary that counts as outside text as a whole.
+  if (config.screen && !config.screenTrusted) {
+    add('check', 'screen-untrusted', 'What `screen` returns counts as outside text, so every reply on a screen is marked as having read it: each card says "after reading screen" and none applies by itself. If only some of it is written outside the app (customer notes), wrap just that with ctx.untrusted and set screenTrusted: true; the mark then shows only when such text is on screen.')
+  }
   if (config.screens?.length && !(config.checks ?? []).some((c) => c === noDeniedFeatures || c.name === noDeniedFeatures.name)) {
     add('check', 'no-denied-features-check', 'There is no noDeniedFeatures check: a reply can tell someone the app has no such feature when a screen has a button for it. Add noDeniedFeatures to checks.')
   }

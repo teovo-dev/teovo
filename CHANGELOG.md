@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A drawing's frame fits it.** `show_html` now asks the model for `height`, worked out from what it drew (a rule
+  per line, grid row and box, plus about 10%), instead of an optional guess with a 360 px default. Calendars and
+  timelines that left half the frame blank are now within about 15 px of the drawing. The frame can't measure its
+  drawing, because it runs no scripts and shares no origin with the page.
+- **The "after reading" line only where outside text was read.** The audit has a new check, `screen-untrusted`, for
+  a `screen` without `screenTrusted`: the whole summary then counts as outside text, so every card on a screen says
+  "after reading screen" and none applies by itself. Upgrading: if only part of the summary comes from outside the
+  app (a customer's note), wrap that part with `ctx.untrusted(note, 'customer note')` and set `screenTrusted: true`.
+  The line then shows, naming the note, only when such text is on screen. Nothing changes for apps that leave it as
+  it is. examples/shop now does this.
+
 ## 0.2.9
 
 ### Added
