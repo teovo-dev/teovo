@@ -3,7 +3,13 @@
 Keep [Teovo](https://github.com/teovo-dev/teovo)'s data in a hosted store instead of your own tables: conversations,
 cards, the run log, usage, settings, the audit trail, memory, reports, the long-run queue and files. No migrations.
 
-**Private beta: not on npm yet.** The service is at [cloud.teovo.dev](https://cloud.teovo.dev). See
+**Beta.** The service is at [cloud.teovo.dev](https://cloud.teovo.dev): create a project there to get a key.
+
+```bash
+npm install @teovo/cloud
+```
+
+See
 [decision 0006](../../docs/decisions/0006-teovo-cloud.md) and the Teovo Cloud section of
 [the security model](../../docs/security.md), which lists what is built and what is still a gap.
 

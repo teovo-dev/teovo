@@ -19,6 +19,26 @@ Teovo has three pieces. You need all of them:
 
 Models come from the Vercel AI SDK (for example `@ai-sdk/google`). Tool inputs are zod schemas.
 
+**Or let Teovo Cloud keep the data.** With `@teovo/cloud` the app needs no Teovo tables, so skip Step 1 and
+`@teovo/db`. Only the server changes; the browser side (Step 3) is the same.
+
+1. Create a project at https://cloud.teovo.dev and copy its key (shown once).
+2. Set three server secrets: `TEOVO_CLOUD_KEY` (the key), `TEOVO_CLOUD_URL` (`https://cloud.teovo.dev`) and
+   `TEOVO_CLOUD_SECRET` (the app's own, 32+ characters: `openssl rand -base64 32`). The secret signs what is stored
+   and never leaves the app; keep it as long as the data, or stored cards and settings can no longer be read. Never
+   put the key or the secret in browser code: `cloudStorage` refuses to start in a browser.
+3. In `createAssistant`:
+
+```ts
+import { cloudStorage, cloudFiles } from '@teovo/cloud'
+const cloud = { key: env.TEOVO_CLOUD_KEY, url: env.TEOVO_CLOUD_URL, secret: env.TEOVO_CLOUD_SECRET }
+createAssistant({ /* … */ storage: cloudStorage(cloud), files: { store: cloudFiles(cloud) } })
+```
+
+Models, tools, `asUser` and cards run in the app's server as before, with the app's own model keys; Teovo Cloud only
+stores. Switching an app that already has Teovo tables starts the assistant's history fresh: earlier conversations
+and the audit trail stay in the old tables. Works on Node and Cloudflare Workers.
+
 ### Rules that keep it safe (read these first)
 
 Teovo is built to be the most secure way to put an assistant in an app. These rules are what keep it so; the full

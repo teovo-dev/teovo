@@ -1,7 +1,6 @@
 {
   "name": "@teovo/cloud",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.2.11",
   "description": "Teovo Cloud client: keep Teovo's conversations, cards, runs and files in Teovo Cloud instead of your own tables",
   "license": "MIT",
   "type": "module",
@@ -31,10 +30,21 @@
     "prepack": "node ../../scripts/prepack.mjs"
   },
   "dependencies": {
-    "@teovo/server": "^0.2.2",
+    "@teovo/server": "^0.2.11",
     "ai": "^7.0.183"
   },
   "engines": {
     "node": ">=20"
+  },
+  "keywords": [
+    "teovo",
+    "assistant",
+    "ai",
+    "storage",
+    "hosted"
+  ],
+  "homepage": "https://cloud.teovo.dev",
+  "publishConfig": {
+    "access": "public"
   }
 }

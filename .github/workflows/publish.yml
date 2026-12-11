@@ -31,7 +31,7 @@ jobs:
       - name: The tag matches every package's version
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          for p in server react db cli; do
+          for p in server react db cloud cli; do
             v=$(node -p "require('./packages/$p/package.json').version")
             [ "$v" = "$tag" ] || { echo "packages/$p is $v, the tag is $tag"; exit 1; }
           done
@@ -40,7 +40,8 @@ jobs:
       - run: node scripts/check-supply.mjs
       - run: npm run typecheck
       - run: npm test
-      # Public straight away: pushing the tag is the approval. In order, because db needs server and the CLI needs db.
+      # Public straight away: pushing the tag is the approval. In order, because db and cloud need server and the CLI
+      # needs db.
       # Provenance is added automatically.
       - run: |
-          for p in server db react cli; do (cd packages/$p && npm publish .); done
+          for p in server db react cloud cli; do (cd packages/$p && npm publish .); done

@@ -183,7 +183,7 @@ The model never writes. It can only propose. The write happens in your `apply` f
 | | Options |
 |---|---|
 | Models | Anything in the [Vercel AI SDK](https://ai-sdk.dev). Gemini is what the example uses. A team can bring its own key. |
-| Storage | Postgres (`postgresStorage`), or Supabase through its API (`supabaseStorage`) |
+| Storage | Postgres (`postgresStorage`), Supabase through its API (`supabaseStorage`), or [Teovo Cloud](https://cloud.teovo.dev) (`cloudStorage` in `@teovo/cloud`: no tables or migrations) |
 | Files | Postgres, Supabase Storage or Cloudflare R2 |
 | Login | Your own `identify`, or `supabaseLogin` for Supabase tokens |
 | Servers | Anything that handles a web `Request`: Node, Cloudflare Workers, Cloud Run. For hosts that hold back streams, use `transport="poll"`. |

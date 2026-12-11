@@ -2,6 +2,15 @@
 
 ## 0.2.11
 
+### Added
+
+- **`@teovo/cloud` on npm.** The client for [Teovo Cloud](https://cloud.teovo.dev), which keeps the assistant's data
+  (conversations, cards, the run log, usage, settings, the audit trail, memory, reports, the long-run queue, files)
+  so the app needs no Teovo tables or migrations: `storage: cloudStorage({ key, url, secret })` and
+  `files: { store: cloudFiles(…) }`. Models, tools and cards still run in the app's own server. Published after the
+  other packages' 0.2.11, at the same version. Its data endpoint is part of the hosted service and is not in this
+  repository.
+
 ### Changed
 
 - **A reply reads its conversation's messages twice, not four times.** One message in an existing conversation
