@@ -12,9 +12,9 @@
   },
   "dependencies": {
     "@ai-sdk/google": "4.0.129",
-    "@teovo/db": "^0.2.10",
-    "@teovo/react": "^0.2.10",
-    "@teovo/server": "^0.2.10",
+    "@teovo/db": "^0.2.11",
+    "@teovo/react": "^0.2.11",
+    "@teovo/server": "^0.2.11",
     "ai": "7.0.186",
     "pg": "^8.23.1",
     "react": "^19.3.1",
