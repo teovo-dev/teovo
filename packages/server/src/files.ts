@@ -5,7 +5,7 @@ import type { UIMessage } from 'ai'
  * so the database stays small and a picture is downloaded only when someone looks at it.
  *
  * Teovo ships memoryFiles (tests), and in @teovo/db: postgresFiles (a tv_files table), supabaseFiles (Supabase
- * Storage) and r2Files (Cloudflare R2). Any object store fits this interface.
+ * Storage), r2Files (Cloudflare R2) and gcsFiles (Google Cloud Storage). Any object store fits this interface.
  */
 export interface FileStore {
   put(file: StoredFile): Promise<void>

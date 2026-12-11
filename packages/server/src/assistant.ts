@@ -244,13 +244,13 @@ export interface AssistantConfig<DB = unknown> {
    * the app decides them; names that aren't a host or '*.host' are dropped. In a reply that read outside text, only
    * the app's own links are drawn, whatever this says.
    */
+  links?: { hosts?: readonly string[] | '*' | ((identity: Identity) => readonly string[] | Promise<readonly string[]>) }
   /**
    * Audit checks the app has looked at and accepts, each with its reason, by rule (`'no-limits'`) or by rule and the
    * card kind or tool it names (`'gated-change:queue_work'`). `teovo.audit()` still lists them, marked `accepted`, and
    * `teovo audit` shows them apart. Only checks: createAssistant refuses an accepted 'risk' (fix those instead).
    */
   auditAccepted?: Record<string, string>
-  links?: { hosts?: readonly string[] | '*' | ((identity: Identity) => readonly string[] | Promise<readonly string[]>) }
   /**
    * Readers: one input (text, a picture or a recording) in, one answer in a fixed shape out, e.g. a WhatsApp order →
    * an order draft, a bill photo → an expense draft. Same models, fallback, limits and usage as the chat; no
@@ -330,7 +330,7 @@ export interface AssistantConfig<DB = unknown> {
    * Who holds each admin power, when they shouldn't all go together. Each one left out falls back to settingsRoles.
    * settings: the tenant's assistant settings. modelKey: the team's own model key. runs: read everyone's questions and
    * replies, stop anyone's reply. audit: the audit trail and the miss log. dashboard: usage. wipe: delete other people's
-   * conversations. E.g. `{ audit: ['owner', 'auditor'], runs: ['owner'], wipe: ['owner'] }`.
+   * conversations. memory: edit the business-wide memories. E.g. `{ audit: ['owner', 'auditor'], runs: ['owner'], wipe: ['owner'] }`.
    */
   powers?: Partial<Record<AdminPower, readonly string[]>>
   /**
