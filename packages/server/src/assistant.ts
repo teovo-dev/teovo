@@ -3904,6 +3904,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     }
   }
 
+  const serverCards = Object.entries(config.cards ?? {}).filter(([, h]) => !('inApp' in h)).map(([kind]) => kind)
+
   async function policy(req: Request): Promise<Response> {
     const identity = await identify(req)
     if (!identity) return json(401, { error: 'Sign in to use the assistant.' })
@@ -3917,6 +3919,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       ...(config.midReply === 'queue' ? { midReply: 'queue' } : {}),
       ...(memOpts && p.memory !== false ? { memory: true } : {}),
       ...(queue ? { longRuns: true } : {}),
+      // Kinds applied here: the panel sends their Confirm, Skip and Undo here even when the app set onCard.
+      ...(serverCards.length ? { serverCards } : {}),
       readers: (config.readers ?? []).filter((r) => !r.roles || r.roles.includes(identity.role)).map((r) => r.name),
       // The modes this person may pick: names and words only, never which models are behind them.
       ...(modesFor(identity.role).length ? { modes: modesFor(identity.role).map(([name, m]) => ({ name, label: m.label, ...(m.description ? { description: m.description } : {}) })), mode: modeFor(identity.role, undefined) } : {}),

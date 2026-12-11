@@ -18,9 +18,11 @@ export interface AssistantProviderProps {
   /** Extra headers on every request (e.g. the app's auth token or tenant id). */
   headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>)
   /**
-   * Replace how Confirm, Skip and Undo reach the app. Default: POST `${endpoint}/cards/:id/:decision`, which
-   * runs the appliers given to createAssistant({ cards }). Throw to show the error on the card. Return { reversible: true }
-   * when the app can undo it. After it succeeds the decision is recorded on the server (mark the kind { inApp: true }).
+   * Apply cards in the app: called for Confirm, Skip and Undo on every card whose kind the server doesn't apply
+   * itself (a kind marked { inApp: true } in createAssistant({ cards }), or with no entry there). Throw to show the
+   * error on the card. Return { reversible: true } when the app can undo it. After it succeeds the decision is
+   * recorded on the server (mark the kind { inApp: true }). A kind with an applier on the server still goes there:
+   * POST `${endpoint}/cards/:id/:decision`, the default for every card without this.
    */
   onCard?: (card: Card, decision: CardDecision) => Promise<Partial<Card> | void> | Partial<Card> | void
   /**
@@ -237,6 +239,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const [policy, setPolicy] = useState<Policy>({ pictures: true })
   const longRuns = useRef(false)
   longRuns.current = Boolean(policy.longRuns)
+  const serverCards = useRef(policy.serverCards)
+  serverCards.current = policy.serverCards
   const latestModes = useRef(policy.modes)
   latestModes.current = policy.modes
   const consent = useRef<string | undefined>(undefined)
@@ -667,10 +671,12 @@ export function AssistantProvider(props: AssistantProviderProps) {
 
   const decideCard = useCallback(async (card: Card, decision: CardDecision): Promise<Partial<Card>> => {
     const p = latest.current
-    if (p.onCard) {
+    // A kind the server applies goes to the server whatever the app set: calling onCard too would apply it twice,
+    // and a refusal there (a role, a rule on the change) would never reach the card.
+    if (p.onCard && !serverCards.current?.includes(card.kind)) {
       const done = (await p.onCard(card, decision)) ?? {}
       // The app applied it; tell the server what happened, so the card keeps its state after a reload and the
-      // assistant knows the outcome. Servers that apply cards themselves (no { inApp: true }) refuse this harmlessly.
+      // assistant knows the outcome. A server with no entry for the kind refuses this harmlessly.
       const h = typeof p.headers === 'function' ? await p.headers() : (p.headers ?? {})
       await (p.fetch ?? fetch)(`${p.endpoint.replace(/\/$/, '')}/cards/${card.id}/${decision}`, {
         method: 'POST', headers: { ...h, 'content-type': 'application/json' }, body: JSON.stringify({ reversible: done.reversible === true }),
