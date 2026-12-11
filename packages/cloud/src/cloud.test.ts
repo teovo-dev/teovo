@@ -1,26 +1,39 @@
-import { createAssistant, defineTool, memoryFiles, memoryStorage, type Storage } from '@teovo/server'
+import { createAssistant, defineTool, memoryFiles, memoryStorage, type FileStore, type Storage } from '@teovo/server'
 import { callTool, chat, say, scriptedModel } from '@teovo/server/testing'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { dataEndpoint, type DataEndpointOptions } from './endpoint'
 import { CloudError, cloudFiles, cloudStorage } from './index'
 import { decode, encode } from './wire'
 
 const URL_ = 'https://data.teovo.test'
 const secret = 'an-app-secret-of-at-least-32-chars!'
 
-/** Two projects, each with a store of its own, behind one endpoint. */
-function service(more: Partial<DataEndpointOptions> = {}) {
+/** Two projects, each with a store of its own, behind one stand-in service. */
+function service() {
   const a = { id: 'proj-a', storage: memoryStorage(), files: memoryFiles() }
   const b = { id: 'proj-b', storage: memoryStorage(), files: memoryFiles() }
   const seen: Request[] = []
-  const endpoint = dataEndpoint({ project: (key) => (key === 'key-a' ? a : key === 'key-b' ? b : null), ...more })
+  const endpoint = fakeService((key) => (key === 'key-a' ? a : key === 'key-b' ? b : null))
   const fetch = (req: Request) => { seen.push(req.clone()); return endpoint(req) }
   return { a, b, endpoint, fetch, seen }
 }
-const post = (endpoint: (r: Request) => Promise<Response>, body: unknown, headers: Record<string, string> = {}, init: RequestInit = {}) =>
-  endpoint(new Request(`${URL_}/v1/data`, { method: 'POST', headers: { authorization: 'Bearer key-a', 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body), ...init }))
-const errorOf = async (res: Response) => ({ status: res.status, code: ((await res.json()) as { error: { code: string } }).error.code })
+
+/**
+ * A stand-in for Teovo Cloud's data service, for these tests only: it takes a call off the wire and runs it on the
+ * store the key opens. The real service, with its limits, checks and projects, is not part of this package.
+ */
+function fakeService(project: (key: string) => { storage: Storage; files?: FileStore } | null) {
+  return async (req: Request): Promise<Response> => {
+    const key = /^Bearer (.+)$/.exec(req.headers.get('authorization') ?? '')?.[1]
+    const p = key ? project(key) : null
+    if (!p) return Response.json({ error: { code: 'unauthorized', message: 'The project key is missing or not known.' } }, { status: 401 })
+    const { m, a } = JSON.parse(await req.text()) as { m: string; a: unknown[] }
+    const [group, name] = m.split('.') as [string, string]
+    const target = (group === 'storage' ? p.storage : group === 'queue' ? p.storage.queue : p.files) as unknown as Record<string, (...args: unknown[]) => unknown>
+    try { return Response.json({ r: encode(await target[name]!(...(decode(a) as unknown[]))) }) }
+    catch { return Response.json({ error: { code: 'failed', message: 'The data service could not do that.' } }, { status: 500 }) }
+  }
+}
 
 describe('the wire format', () => {
   it('keeps dates, bytes and left-out arguments, which JSON would lose', () => {
@@ -40,68 +53,6 @@ describe('the wire format', () => {
     expect(({} as { admin?: boolean }).admin).toBeUndefined()
     expect(Object.getPrototypeOf(hostile)).toBe(Object.prototype)
     expect(() => decode({ '~tv': 'zzz' })).toThrow()
-  })
-})
-
-describe('the data endpoint', () => {
-  it('refuses a missing or unknown key, a browser, and anything but POST to its path', async () => {
-    const { endpoint } = service()
-    const call = { m: 'storage.listThreads', a: ['shop-1', 'u1', 10] }
-    expect(await errorOf(await post(endpoint, call, { authorization: '' }))).toEqual({ status: 401, code: 'unauthorized' })
-    expect(await errorOf(await post(endpoint, call, { authorization: 'Bearer nobody' }))).toEqual({ status: 401, code: 'unauthorized' })
-    expect(await errorOf(await post(endpoint, call, { authorization: 'key-a' }))).toEqual({ status: 401, code: 'unauthorized' })
-    expect(await errorOf(await post(endpoint, call, { origin: 'https://app.example' }))).toEqual({ status: 403, code: 'browser' })
-    expect(await errorOf(await post(endpoint, call, { 'content-type': 'text/plain' }))).toEqual({ status: 415, code: 'content_type' })
-    expect((await endpoint(new Request(`${URL_}/v1/data`, { headers: { authorization: 'Bearer key-a' } }))).status).toBe(405)
-    expect((await endpoint(new Request(`${URL_}/v1/other`, { method: 'POST', headers: { authorization: 'Bearer key-a' } }))).status).toBe(404)
-    const ok = await post(endpoint, call)
-    expect(ok.status).toBe(200)
-    expect(ok.headers.get('cache-control')).toBe('no-store')
-  })
-
-  it("passes on only the storage's listed calls, with arguments of the right kind", async () => {
-    const { endpoint, a } = service()
-    // memoryStorage carries its maps as properties; none of them, and nothing inherited, can be reached.
-    for (const m of ['storage.threads', 'storage.constructor', 'storage.__proto__', 'storage.toString', 'queue.constructor', 'files.files', 'getThread', '__proto__', 'storage.queue'])
-      expect(await errorOf(await post(endpoint, { m, a: [] })), m).toEqual({ status: 404, code: 'unknown_method' })
-    for (const args of [[], ['shop-1'], ['shop-1', 'u1', '10'], ['shop-1', 'u1', 10, 'extra'], [{ $ne: null }, 'u1', 10], ['shop-1', null, 10]])
-      expect(await errorOf(await post(endpoint, { m: 'storage.listThreads', a: args })), JSON.stringify(args)).toEqual({ status: 400, code: 'bad_arguments' })
-    expect(await errorOf(await post(endpoint, { m: 'storage.listThreads' }))).toEqual({ status: 400, code: 'bad_request' })
-    expect(await errorOf(await post(endpoint, '{not json'))).toEqual({ status: 400, code: 'bad_request' })
-    expect(await errorOf(await post(endpoint, { m: 'storage.runningRuns', a: ['shop-1', 'u1', { '~tv': 'd', v: 'yesterday' }] }))).toEqual({ status: 400, code: 'bad_request' })
-    expect(a.storage.threads.size).toBe(0)
-  })
-
-  it('stops reading a body past the limit', async () => {
-    const { endpoint } = service({ maxBytes: 1000 })
-    const big = { m: 'storage.saveMessages', a: ['t', [{ id: 'm', role: 'user', parts: [{ type: 'text', text: 'x'.repeat(5000) }] }]] }
-    expect(await errorOf(await post(endpoint, big))).toEqual({ status: 413, code: 'too_large' })
-    // The same with no honest content-length: a stream.
-    const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(JSON.stringify(big))); c.close() } })
-    expect(await errorOf(await post(endpoint, '', {}, { body: stream, duplex: 'half' } as RequestInit))).toEqual({ status: 413, code: 'too_large' })
-  })
-
-  it("answers a storage failure with a fixed sentence, never the error's own words", async () => {
-    const errors: unknown[] = []
-    const calls: unknown[] = []
-    const { endpoint, a } = service({ onError: (e, c) => errors.push([(e as Error).message, c.method]), onCall: (c) => { calls.push([c.projectId, c.method, c.ok]); throw new Error('counting broke') } })
-    a.storage.listThreads = async () => { throw new Error('duplicate key value violates "tv_threads_pkey": (tenant)=(other-shop secret)') }
-    const res = await post(endpoint, { m: 'storage.listThreads', a: ['shop-1', 'u1', 10] })
-    const text = await res.text()
-    expect(res.status).toBe(500)
-    expect(text).not.toContain('other-shop')
-    expect(text).not.toContain('tv_threads')
-    expect(JSON.parse(text).error).toMatchObject({ code: 'failed', message: 'The data service could not do that.', ref: expect.any(String) })
-    expect(errors).toEqual([[expect.stringContaining('other-shop'), 'storage.listThreads']])
-    // Counting that throws changes no answer.
-    expect((await post(endpoint, { m: 'storage.createThread', a: ['shop-1', 'u1'] })).status).toBe(200)
-    expect(calls).toEqual([['proj-a', 'storage.listThreads', false], ['proj-a', 'storage.createThread', true]])
-  })
-
-  it('says so when the store behind a project lacks a call', async () => {
-    const { endpoint, a } = service()
-    delete (a.storage as Storage).searchThreads
-    expect(await errorOf(await post(endpoint, { m: 'storage.searchThreads', a: ['shop-1', 'u1', 'cake', 5] }))).toEqual({ status: 501, code: 'not_supported' })
   })
 })
 

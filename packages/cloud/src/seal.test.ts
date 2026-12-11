@@ -1,18 +1,35 @@
-import { createAssistant, defineTool, memoryStorage, type StoredCard } from '@teovo/server'
+import { createAssistant, defineTool, memoryStorage, type FileStore, type Storage, type StoredCard } from '@teovo/server'
 import { callTool, chat, say, scriptedModel } from '@teovo/server/testing'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
-import { dataEndpoint } from './endpoint'
 import { cloudStorage, sealedStorage } from './index'
+import { decode, encode } from './wire'
 
 const url = 'https://data.teovo.test'
 const secret = 'an-app-secret-of-at-least-32-chars!'
 const older = 'the-secret-this-app-used-last-year!!'
 
+/**
+ * A stand-in for Teovo Cloud's data service, for these tests only: it takes a call off the wire and runs it on the
+ * store the key opens. The real service, with its limits, checks and projects, is not part of this package.
+ */
+function fakeService(project: (key: string) => { storage: Storage; files?: FileStore } | null) {
+  return async (req: Request): Promise<Response> => {
+    const key = /^Bearer (.+)$/.exec(req.headers.get('authorization') ?? '')?.[1]
+    const p = key ? project(key) : null
+    if (!p) return Response.json({ error: { code: 'unauthorized', message: 'The project key is missing or not known.' } }, { status: 401 })
+    const { m, a } = JSON.parse(await req.text()) as { m: string; a: unknown[] }
+    const [group, name] = m.split('.') as [string, string]
+    const target = (group === 'storage' ? p.storage : group === 'queue' ? p.storage.queue : p.files) as unknown as Record<string, (...args: unknown[]) => unknown>
+    try { return Response.json({ r: encode(await target[name]!(...(decode(a) as unknown[]))) }) }
+    catch { return Response.json({ error: { code: 'failed', message: 'The data service could not do that.' } }, { status: 500 }) }
+  }
+}
+
 /** An app on cloudStorage, and `store`: what Teovo Cloud holds, which these tests change behind the app's back. */
 function app(opts: { failFirst?: boolean } = {}) {
   const store = memoryStorage()
-  const endpoint = dataEndpoint({ project: (key) => (key === 'key-a' ? { id: 'proj-a', storage: store } : null) })
+  const endpoint = fakeService((key) => (key === 'key-a' ? { storage: store } : null))
   const storage = cloudStorage({ key: 'key-a', url, secret, fetch: endpoint })
   const applied: unknown[] = []
   let failed = false
@@ -262,7 +279,7 @@ describe('the secret', () => {
   it('is required, long, and never sent', async () => {
     const seen: string[] = []
     const store = memoryStorage()
-    const endpoint = dataEndpoint({ project: () => ({ id: 'p', storage: store }) })
+    const endpoint = fakeService(() => ({ storage: store }))
     const fetch = async (req: Request) => { seen.push(await req.clone().text(), req.headers.get('authorization') ?? '', req.url); return endpoint(req) }
     expect(() => cloudStorage({ key: 'key-a', url, fetch } as never)).toThrow(/secret is missing/)
     expect(() => cloudStorage({ key: 'key-a', url, secret: 'short', fetch })).toThrow(/at least 32/)

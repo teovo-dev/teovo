@@ -3,7 +3,7 @@
 Keep [Teovo](https://github.com/teovo-dev/teovo)'s data in a hosted store instead of your own tables: conversations,
 cards, the run log, usage, settings, the audit trail, memory, reports, the long-run queue and files. No migrations.
 
-**Private beta: not on npm yet, and no public service to point it at.** See
+**Private beta: not on npm yet.** The service is at [cloud.teovo.dev](https://cloud.teovo.dev). See
 [decision 0006](../../docs/decisions/0006-teovo-cloud.md) and the Teovo Cloud section of
 [the security model](../../docs/security.md), which lists what is built and what is still a gap.
 
@@ -32,32 +32,8 @@ export const teovo = createAssistant({
   Undo or a worker gets. Keep it for as long as the data: to rotate, pass `[newSecret, oldSecret]`.
   `sealedStorage(storage, secret)` gives the same guard on any other storage.
 
-## The other half
+## The service
 
-`@teovo/cloud/endpoint` is the server these talk to. It takes a web `Request` and returns a `Response`:
-
-```ts
-import { dataEndpoint } from '@teovo/cloud/endpoint'
-
-const data = dataEndpoint({
-  // Everything that keeps projects apart is here: return this key's own storage, or null.
-  project: async (key) => projectForKeyHash(await sha256(key)),
-})
-// POST /v1/data → data(request)
-```
-
-On Postgres, `@teovo/cloud/projects` gives each project a schema and a database role of its own, and keeps keys only
-as hashes:
-
-```ts
-import { projects } from '@teovo/cloud/projects'
-
-const all = projects({
-  admin: (text, params) => (params ? adminPool.query(text, params) : adminPool.query(text)),
-  // Every statement for a project runs as its role, in its schema.
-  connect: (p) => { const pool = new Pool({ connectionString, options: `-c role=${p.role} -c search_path=${p.schema}` }); return (t, a) => pool.query(t, a) },
-})
-await all.setup()
-const { project, key } = await all.create('Little Oven')   // the key is shown once
-const data = dataEndpoint({ project: all.find })
-```
+This package is the client only. The data service it talks to, Teovo Cloud at `https://cloud.teovo.dev`, is not
+open source: create a project there to get a key. `@teovo/cloud/wire` is the format the two speak (the list of calls
+and how values are carried), for anyone checking what leaves their server.
