@@ -101,7 +101,10 @@ export function htmlView(opts: Required<HtmlConfig> = HTML_DEFAULTS): TeovoView<
       title: z.string().min(1).max(120),
       summary: z.string().min(1).max(400).describe('What the drawing shows, in a sentence or two: read aloud, shared and printed in its place'),
       html: z.string().describe('The body: HTML, a <style> block and inline SVG'),
-      height: z.number().int().min(120).max(800).optional().describe('Height in px, default 360; it scrolls inside'),
+      height: z.number().int().min(120).max(800).describe('The frame\'s height in px: what this drawing needs at about 360 px wide, worked out from what you drew, not guessed. ' +
+        'Add it up: 16 for the padding; about 22 for each line of text, where a line holds about 45 characters at that width, so longer text takes more lines; ' +
+        '36 for each row of grid cells or calendar days; the padding, borders and gaps of each box or card (often 20–30); and the height of each SVG. ' +
+        'A header and 4 rows of calendar days is about 16 + 22 + 4 × 36 = 182. Then add about 10% and round up: a little space under it is better than a drawing cut off; much more leaves a blank gap.'),
       actions: z.array(action).max(4).optional(),
     }).superRefine((d, ctx) => {
       const problem = checkMarkup(d.html, opts.maxChars)

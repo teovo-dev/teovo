@@ -283,6 +283,7 @@ every time.
 | A tool's error message that repeats record data is fenced and counts; only a `ToolError` (a sentence the app wrote) goes as it is | Yes (`tool-error.test.ts`) |
 | A webhook's message started by the app counts in the person's next reply | Yes |
 | What the screen says counts unless the app says its screen text is its own | Yes |
+| A trusted screen that wraps its customer note with `ctx.untrusted` counts only when the note is on screen, and names it | Yes |
 | Fake fence markers of any case are defused | Yes |
 | A note telling the model to say a refund is done is refused when nothing changed | Yes |
 | An injection in what is open on screen (a browser tool marked `untrusted`) makes no change, in that reply or a later one | Yes |
