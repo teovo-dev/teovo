@@ -290,6 +290,23 @@ describe('AssistantPanel', () => {
     expect(screen.getByRole('button', { name: 'Confirm' })).toBeTruthy()
   })
 
+  it('sends a kind the server applies to the server even with onCard set: applied once, a refusal shown on the card', async () => {
+    let paid = 0
+    const cards = { record_payment: { apply: ({ amount }: { amount: number }) => { paid += amount }, allow: ({ amount }: { amount: number }) => amount <= 500 || 'Payments over ₹500 need an owner.' } }
+    const onCard = vi.fn(), onCardDecided = vi.fn()
+    mount({ fetch: server([call('record_payment', { amount: 200 }), say('Ready.'), call('record_payment', { amount: 900 }), say('Ready again.')], true, cards).fetch, onCard, onCardDecided })
+    await ask('paid 200')
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }))
+    await screen.findByText('Done')
+    expect(paid).toBe(200)
+    expect(onCardDecided).toHaveBeenCalledWith(expect.objectContaining({ kind: 'record_payment', status: 'confirmed' }), 'confirm')
+    await ask('paid 900')
+    await userEvent.click(await screen.findByRole('button', { name: 'Confirm' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Payments over ₹500 need an owner.')
+    expect(paid).toBe(200)
+    expect(onCard).not.toHaveBeenCalled()
+  })
+
   it("by default confirms and undoes through the server's card endpoints", async () => {
     let paid = 0
     const cards = { record_payment: { apply: ({ amount }: { amount: number }) => { paid += amount; return { undo: amount } }, undo: (n: unknown) => { paid -= n as number } } }
