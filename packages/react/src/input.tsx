@@ -53,10 +53,16 @@ const BY_ENDING: Record<string, string> = {
 }
 const SAME: Record<string, string> = { 'text/x-markdown': 'text/markdown', 'application/csv': 'text/csv', 'text/x-csv': 'text/csv', 'text/rtf': 'application/rtf', 'application/x-rtf': 'application/rtf' }
 
-/** A file's media type, from its ending where the browser gives none (Markdown on most systems). */
+/**
+ * A file's media type, from its ending where the browser gives none (Markdown on most systems). Windows names a .csv
+ * file as an old Excel sheet (application/vnd.ms-excel) when Excel is installed, so a .csv with that type is CSV; an
+ * .xls keeps its type.
+ */
 export function typeOf(file: { name: string; type: string }): string {
+  const ending = /\.(\w+)$/.exec(file.name)?.[1]?.toLowerCase() ?? ''
+  if (file.type === 'application/vnd.ms-excel' && ending === 'csv') return 'text/csv'
   const t = SAME[file.type] ?? file.type
-  return t || BY_ENDING[/\.(\w+)$/.exec(file.name)?.[1]?.toLowerCase() ?? ''] || 'application/octet-stream'
+  return t || BY_ENDING[ending] || 'application/octet-stream'
 }
 
 /** The picker's accept list for these types, with endings for the ones browsers don't know by type. */
