@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **CSV files from Windows can be attached.** Windows names a `.csv` as an old Excel sheet
+  (`application/vnd.ms-excel`) when Excel is installed, so the panel refused it even with `DOCUMENT_TYPES` on. The
+  panel now sends a `.csv` with that type as `text/csv`; an `.xls` keeps its type.
+
 ## 0.2.11
 
 ### Added

@@ -17,6 +17,11 @@ describe('the file picker', () => {
     expect(typeOf({ name: 'orders.tsv', type: '' })).toBe('text/tab-separated-values')
     expect(typeOf({ name: 'note.rtf', type: 'text/rtf' })).toBe('application/rtf')
   })
+
+  it('takes a CSV that Windows names as an Excel sheet as CSV, and leaves a real .xls alone', () => {
+    expect(typeOf({ name: 'Orders.CSV', type: 'application/vnd.ms-excel' })).toBe('text/csv')
+    expect(typeOf({ name: 'orders.xls', type: 'application/vnd.ms-excel' })).toBe('application/vnd.ms-excel')
+  })
 })
 
 describe('a GIF', () => {
