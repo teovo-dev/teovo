@@ -18,7 +18,10 @@ export interface Shop {
 
 const empty: Shop = { today: new Date().toISOString().slice(0, 10), orders: [], customers: [], products: [], expenses: [] }
 
-/** The shop's data, refreshed every second so confirmed cards show up on the page. */
+/** How long after the last key, click or move the page stops asking for the shop: 2 minutes. */
+const IDLE_MS = 120_000
+
+/** The shop's data, refreshed every second while someone is looking, so confirmed cards show up on the page. */
 export function useShop(): Shop & { loaded: boolean; noSession?: boolean } {
   const [data, setData] = useState<Shop & { loaded: boolean; noSession?: boolean }>({ ...empty, loaded: false })
   useEffect(() => {
@@ -36,8 +39,18 @@ export function useShop(): Shop & { loaded: boolean; noSession?: boolean } {
       return r.json().then((d: Shop) => { try { sessionStorage.removeItem('demo-reloaded') } catch { /* no storage */ } if (live) setData({ ...d, loaded: true }) })
     }).catch(() => {})
     void load()
-    const t = setInterval(load, 1000)
-    return () => { live = false; clearInterval(t) }
+    // Only while someone is looking: not in a hidden tab, and not after IDLE_MS without a key, a click or a move. A
+    // forgotten tab then asks nothing, so a hosted demo's server can go to sleep (and stops costing). Coming back
+    // reads at once.
+    let active = Date.now()
+    const tick = () => { if (document.visibilityState === 'visible' && Date.now() - active < IDLE_MS) void load() }
+    const back = () => { const idle = Date.now() - active >= IDLE_MS; active = Date.now(); if (idle) void load() }
+    const shown = () => { if (document.visibilityState === 'visible') back() }
+    const events = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart', 'focus'] as const
+    for (const e of events) addEventListener(e, back, { passive: true })
+    document.addEventListener('visibilitychange', shown)
+    const t = setInterval(tick, 1000)
+    return () => { live = false; clearInterval(t); for (const e of events) removeEventListener(e, back); document.removeEventListener('visibilitychange', shown) }
   }, [])
   return data
 }
