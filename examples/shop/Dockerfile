@@ -11,6 +11,7 @@ COPY packages/server/package.json packages/server/
 COPY packages/react/package.json packages/react/
 COPY packages/db/package.json packages/db/
 COPY packages/cli/package.json packages/cli/
+COPY packages/cloud/package.json packages/cloud/
 COPY examples/shop/package.json examples/shop/
 COPY examples/workers-ai-check/package.json examples/workers-ai-check/
 RUN npm ci

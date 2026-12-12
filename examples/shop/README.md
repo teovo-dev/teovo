@@ -78,9 +78,9 @@ may send 200 messages a day (the `limits` option).
 `DEMO_PUBLIC=1` turns the example into something strangers can be let into. Without it nothing below applies and the
 example runs as described above. With it:
 
-- **Every visitor has a shop of their own.** A page load gives a new visitor a random id in a signed cookie
-  (`HttpOnly`, `SameSite=Lax`, `Secure`, a week). `identify` makes that visitor a tenant, with the owner and staff
-  switch inside it, and `asUser` hands every tool, card and screen that visitor's own copy of the shop as `ctx.db`.
+- **Every visitor is a guest with a shop of their own.** A page load gives a new visitor a random id in a signed
+  cookie (`HttpOnly`, `SameSite=Lax`, `Secure`, a week). `identify` makes that guest a tenant (`guest-…`), with the
+  owner and staff switch inside it, and `asUser` hands every tool, card and screen that visitor's own copy of the shop as `ctx.db`.
   Two browsers never see each other's orders, conversations, cards, runs or admin page. A copy is dropped after 2
   hours without a request, and at most 500 are held (the one used longest ago goes first); the visitor then starts
   from a fresh shop.
@@ -104,7 +104,8 @@ example runs as described above. With it:
   encrypts a model key a visitor brings on the admin page, and signs the visitor cookie.
 - **`/api/shop/morning-check` is gone** (it started a reply for whoever called it), and saving an expense is refused
   from any other site's page, as Teovo's own routes are.
-- **Old conversations are deleted.** At start and every 6 hours the server does what `npx teovo prune` does:
+- **Old conversations are deleted** when the demo keeps them in its own Postgres (Teovo Cloud keeps them as the
+  project's plan says). At start and every 6 hours the server does what `npx teovo prune` does:
   conversations older than `DEMO_KEEP_DAYS` (default 1) go with their runs, cards and misses, the audit trail after
   a week.
 
@@ -114,21 +115,23 @@ example runs as described above. With it:
 |---|---|
 | `DEMO_PUBLIC=1` | Turns all of the above on (the Dockerfile sets it) |
 | `GEMINI_API_KEY` | A key with a spending limit of its own at Google, as a last line |
-| `TEOVO_DATABASE_URL` | Any hosted Postgres; the tables go into a `teovo_demo` schema |
+| `TEOVO_CLOUD_KEY`, `TEOVO_CLOUD_SECRET` | The simple way: a project's key from [cloud.teovo.dev](https://cloud.teovo.dev) and 32+ random characters of your own. Teovo's data is then kept in Teovo Cloud, the demo needs no database, and its replies show in that project's dashboard |
+| `TEOVO_DATABASE_URL` | Or, without a cloud key: any hosted Postgres; the tables go into a `teovo_demo` schema |
 | `TEOVO_KEY_SECRET` | 32+ random characters, e.g. `openssl rand -hex 32` |
 | `DEMO_TRUST_PROXY` | `1` when the host's proxy appends the visitor's address to `x-forwarded-for`, `cloudflare` to read `cf-connecting-ip`. Without it the per-address caps see only the proxy, so everyone shares one: the server warns at start. Set it only if every request comes through that proxy |
 | `PORT` | The one port for the page and the API (the container's default is 8080) |
 
 ### Run it somewhere
 
-Any host that runs a Node process or a container, plus a hosted Postgres. From the repository root:
+Any host that runs a Node process or a container. With a Teovo Cloud key that is all; without one, add a hosted
+Postgres. From the repository root:
 
 ```bash
 docker build -f examples/shop/Dockerfile -t teovo-shop .
 ```
 
 ```bash
-docker run -p 8080:8080 -e GEMINI_API_KEY=… -e TEOVO_DATABASE_URL=… -e TEOVO_KEY_SECRET=… -e DEMO_TRUST_PROXY=1 teovo-shop
+docker run -p 8080:8080 -e GEMINI_API_KEY=… -e TEOVO_CLOUD_KEY=… -e TEOVO_CLOUD_SECRET=… -e TEOVO_KEY_SECRET=… -e DEMO_TRUST_PROXY=1 teovo-shop
 ```
 
 Or without a container: `npm ci && npm run build`, then in `examples/shop` `npm run build` and
@@ -151,5 +154,7 @@ in front. Things to know:
   host's own `something.onrender.com`-style address, say) the browser keeps the `SameSite=Lax` cookie back inside
   the frame and the page says it has no session. Making that work would need a `SameSite=None` cookie, which this
   example won't do: link to it instead.
+- **On Teovo Cloud** each guest's owner and staff count as people of the project, so a free project's cap on
+  active people a month is also a cap on visitors.
 - **What stays in Postgres** per visitor after their conversations are pruned: daily usage totals, any settings or
   memory they saved, and a model key if they brought one (encrypted). Drop the `teovo_demo` schema now and then.

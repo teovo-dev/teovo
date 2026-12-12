@@ -1,9 +1,11 @@
 // The Teovo example shop's server: a small bakery (shop.ts, kept in memory), with Teovo's assistant mounted at /api/assistant.
-// Conversations, cards, runs and usage go to Postgres (TEOVO_DATABASE_URL); the model is Gemini (GEMINI_API_KEY).
+// Conversations, cards, runs and usage go to Postgres (TEOVO_DATABASE_URL), or to Teovo Cloud when TEOVO_CLOUD_KEY is
+// set (then the example needs no database at all); the model is Gemini (GEMINI_API_KEY).
 // Once `npm run build` has written dist/, it serves the page too, on the same port.
 // DEMO_PUBLIC=1 makes it safe to host for strangers (demo.ts): a shop and a tenant per visitor, low limits, no uploads.
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { defaultSettingsMiddleware, wrapLanguageModel } from 'ai'
+import { cloudFiles, cloudStorage } from '@teovo/cloud'
 import { migrate, postgresFiles, postgresStorage, prune } from '@teovo/db'
 import { browserTool, builtinViews, DOCUMENT_TYPES, IMAGE_TYPES, createAssistant, defineCheck, defineView, defineReader, defineTool, helpTool, noClaimedChanges, noDeniedFeatures, postAlert, postTrace, queryTool, ToolError, type Identity, type SpendRules } from '@teovo/server'
 import { existsSync, readFileSync } from 'node:fs'
@@ -23,8 +25,16 @@ for (const line of (() => { try { return readFileSync(new URL('.env', import.met
 }
 const key = process.env.GEMINI_API_KEY
 if (!key) throw new Error('Set GEMINI_API_KEY in examples/shop/.env')
+// Where Teovo keeps its data. With TEOVO_CLOUD_KEY (a project's key from cloud.teovo.dev) the example is an app on
+// Teovo Cloud like any other: no tables, no migrations, and its replies show in that project's dashboard.
+// TEOVO_CLOUD_SECRET is the app's own (32+ characters, never sent): it signs what is stored so the store can't change
+// a card. Without a key it is the app's own Postgres.
+const cloud = process.env.TEOVO_CLOUD_KEY
+  ? { key: process.env.TEOVO_CLOUD_KEY, url: process.env.TEOVO_CLOUD_URL ?? 'https://cloud.teovo.dev', secret: process.env.TEOVO_CLOUD_SECRET ?? '' }
+  : null
+if (cloud && cloud.secret.length < 32) throw new Error('With TEOVO_CLOUD_KEY, set TEOVO_CLOUD_SECRET: 32 or more random characters of your own.')
 const dbUrl = process.env.TEOVO_DATABASE_URL
-if (!dbUrl) throw new Error('Set TEOVO_DATABASE_URL in examples/shop/.env')
+if (!cloud && !dbUrl) throw new Error('Set TEOVO_DATABASE_URL (or TEOVO_CLOUD_KEY and TEOVO_CLOUD_SECRET) in examples/shop/.env')
 
 // ---------- The shop's data, and whose it is ------------------------------------------------------------------------
 const num = (name: string) => { const n = Number(process.env[name]); return process.env[name] && Number.isFinite(n) && n > 0 ? n : undefined }
@@ -57,12 +67,17 @@ type AppJob = { runId: string; priority: number; again: boolean }
 /** DEMO_APP_QUEUE: the shop's own job queue (in memory, standing in for pg-boss). */
 const appJobs: AppJob[] = []
 
-const pool = new pg.Pool({ connectionString: dbUrl, options: '-c search_path=teovo_demo' })
-// An idle connection the database closed (a restart) is dropped and replaced; without this listener it ends the process.
-pool.on('error', (e) => console.error('[db] idle connection closed:', e.message))
-await pool.query('create schema if not exists teovo_demo')
-const query = (text: string, params?: unknown[]) => pool.query(text, params as unknown[])
-console.log('migrations applied:', await migrate(query, { features: { proposals: true, files: true } }))
+/** The app's own Postgres, when Teovo's data isn't kept in Teovo Cloud. */
+const query = cloud ? null : await (async () => {
+  const pool = new pg.Pool({ connectionString: dbUrl, options: '-c search_path=teovo_demo' })
+  // An idle connection the database closed (a restart) is dropped and replaced; without this listener it ends the process.
+  pool.on('error', (e) => console.error('[db] idle connection closed:', e.message))
+  await pool.query('create schema if not exists teovo_demo')
+  const query = (text: string, params?: unknown[]) => pool.query(text, params as unknown[])
+  console.log('migrations applied:', await migrate(query, { features: { proposals: true, files: true } }))
+  return query
+})()
+if (cloud) console.log(`Teovo's data is kept in Teovo Cloud (${new URL(cloud.url).host})`)
 
 const google = createGoogleGenerativeAI({ apiKey: key })
 // Gemini 2.5 Flash, left to set its own thinking budget, ended about half its steps with nothing at all in a by-hand
@@ -189,7 +204,7 @@ const teovo = createAssistant({
     'stock and expenses. Be brief. Use the tools for every number; never guess. To change anything, use a propose tool: ' +
     'the user confirms it on a card. Show lists of orders, customers or products as a table. "This week" means the last 7 days. ' +
     '"Who owes money" means customers with money due: answer it straight from list_customers, without asking which list.',
-  storage: postgresStorage(query),
+  storage: cloud ? cloudStorage(cloud) : postgresStorage(query!),
   // Long runs: a reply goes on when the panel closes, Stop works from any server, and a reply this server was writing
   // when it stopped is carried on from its last finished step by the next server to start (startWorker below).
   runs: {
@@ -265,7 +280,7 @@ const teovo = createAssistant({
     ...(process.env.DEMO_MEMORY_APPROVAL ? { business: { approval: { roles: ['owner'] } } } : process.env.DEMO_MEMORY_OWNERS ? { business: { roles: ['owner'] } } : {}),
   },
   // Pictures go to tv_files, not into the conversation; kept 30 days (call teovo.removeOldFiles() daily).
-  ...(demo ? {} : { files: { store: postgresFiles(query), keepDays: 30 } }),
+  ...(demo ? {} : { files: { store: cloud ? cloudFiles(cloud) : postgresFiles(query!), keepDays: 30 } }),
   redact: { fields: ['phone'], patterns: ['phone', 'email', 'upi'] },
   // The built-in views, and a live one: orders with their status, read again every 10 s while shown, so an order
   // moved on elsewhere shows its new status in the chat too. SHOP_VIEWS=default leaves the line out (the read-only
@@ -621,7 +636,7 @@ createServer(async (req, res) => {
     if (demo && !demo.hit(ip)) return json(res, 429, { error: 'Too many requests. Wait a minute.' }, { 'retry-after': '60' })
     // Whose shop: the visitor's own in the public demo (401 without their cookie), the one shop otherwise.
     const visitor = demo ? demo.visitor(req.headers.cookie, ip) : null
-    const mine = (): Shop | null => (demo ? (visitor ? demo.shopOf(`demo-${visitor}`) : null) : localShop)
+    const mine = (): Shop | null => (demo ? (visitor ? demo.shopOf(demo.tenantOf(visitor)) : null) : localShop)
     if (path.startsWith('/api/assistant/')) {
       // Filling a form (a reader) is a model call outside a reply, so the per-address and daily caps are asked here.
       if (demo && req.method === 'POST' && /\/read\/[\w-]+$/.test(path) && visitor) {
@@ -683,15 +698,19 @@ createServer(async (req, res) => {
 
 if (demo) {
   if (!trustProxy) console.warn('[demo] DEMO_TRUST_PROXY is not set: behind a host\'s proxy every visitor then shares one per-address cap. Set it to 1 (x-forwarded-for) or cloudflare.')
-  // Shops nobody used for a while are dropped; conversations older than DEMO_KEEP_DAYS (default 1) are deleted with
-  // their runs and cards, and the audit trail after a week (what `npx teovo prune` does, on a timer).
+  // Shops nobody used for a while are dropped.
   setInterval(() => { demo.sweep() }, 5 * 60_000).unref()
-  const days = num('DEMO_KEEP_DAYS') ?? 1
-  const tidy = () => prune(query, { days, cardEventDays: days, missDays: days, auditDays: Math.max(7, days) })
-    .then((r) => { const s = demo.state(); console.log(`[demo] pruned ${r.threads} conversations; ${s.visitors} shops held; $${s.spent.toFixed(4)} of model fees today`) })
-    .catch((e) => console.error('[demo] prune failed:', e instanceof Error ? e.message : e))
-  void tidy()
-  setInterval(() => { void tidy() }, 6 * 3_600_000).unref()
+  // On its own Postgres, conversations older than DEMO_KEEP_DAYS (default 1) are deleted with their runs and cards,
+  // and the audit trail after a week (what `npx teovo prune` does, on a timer). On Teovo Cloud the project keeps them
+  // as its plan says.
+  if (query) {
+    const days = num('DEMO_KEEP_DAYS') ?? 1
+    const tidy = () => prune(query, { days, cardEventDays: days, missDays: days, auditDays: Math.max(7, days) })
+      .then((r) => { const s = demo.state(); console.log(`[demo] pruned ${r.threads} conversations; ${s.visitors} shops held; $${s.spent.toFixed(4)} of model fees today`) })
+      .catch((e) => console.error('[demo] prune failed:', e instanceof Error ? e.message : e))
+    void tidy()
+    setInterval(() => { void tidy() }, 6 * 3_600_000).unref()
+  }
 }
 
 if (process.env.DEMO_APP_QUEUE) {
