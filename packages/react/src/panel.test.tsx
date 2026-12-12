@@ -1198,7 +1198,7 @@ describe('AssistantPanel', () => {
 describe('the name and the credit line', () => {
   it("takes the assistant's name from the server's config for the open button, and shows Powered by Teovo", async () => {
     const s = server([say('hi')], true, {}, { name: 'Teovo' })
-    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} defaultOpen={false}><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
     const open = await screen.findByRole('button', { name: 'Ask Teovo' })
     expect(open.querySelector('svg')).toBeTruthy()   // the AI sparkle by default
     await userEvent.click(open)
@@ -1281,12 +1281,37 @@ describe('chat UI the SDK owns', () => {
   it('ask() opens the chat and sends, from a button anywhere in the app', async () => {
     const s = server([say('Sales are ₹950.')])
     function Chip() { const { ask: send } = useAssistant(); return <button type="button" onClick={() => void send('How are sales?')}>Sales chip</button> }
-    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><Chip /><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} defaultOpen={false}><Chip /><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
     expect(screen.queryByRole('dialog')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Sales chip' }))
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(await screen.findByText('Sales are ₹950.')).toBeTruthy()
     expect(s.bodies.at(-1).message.parts[0].text).toBe('How are sales?')
+  })
+
+  it('starts open beside the page without taking the keyboard, and a close is remembered for the tab', async () => {
+    const s = server([say('hi')])
+    const app = () => <AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>
+    const first = render(app())
+    const panel = screen.getByRole('dialog')
+    expect(panel.getAttribute('aria-modal')).toBe('false')
+    expect(panel.contains(document.activeElement)).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Close assistant' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    first.unmount()
+    // A reload in the same tab: it stays closed, as the person left it.
+    render(app())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    sessionStorage.removeItem('teovo:open')
+  })
+
+  it('stays closed at the start where the chat would cover the page, unless the app says defaultOpen', async () => {
+    const s = server([say('hi')])
+    const first = render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantSheet modal><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    first.unmount()
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} defaultOpen><AssistantSheet modal><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    expect(screen.getByRole('dialog').getAttribute('aria-modal')).toBe('true')
   })
 
   it('closes a chat that covers the screen when one of its buttons opens a screen', async () => {

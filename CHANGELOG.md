@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Changed
+
+- **The chat starts open.** With `AssistantSheet`, the chat is now open when the app loads wherever it sits beside
+  the page (wide screens, docked or floating), so people see the assistant without finding its button. It stays
+  closed at the start where it would cover the page (phones, or `modal` set to true), and it takes no keyboard focus
+  when it opens this way. A person who closes it keeps it closed for that browser tab. To keep the old behaviour, set
+  `defaultOpen={false}` on `AssistantProvider`; `defaultOpen` (true) still opens it everywhere. If the app's layout
+  doesn't make room for the docked panel yet, add
+  `html[data-tv-sheet="docked"] .app { margin-right: var(--tv-sheet-width) }`.
+
 ### Fixed
 
 - **CSV files from Windows can be attached.** Windows names a `.csv` as an old Excel sheet

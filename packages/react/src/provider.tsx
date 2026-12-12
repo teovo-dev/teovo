@@ -82,7 +82,12 @@ export interface AssistantProviderProps {
    * forgetAssistant() on sign-out to clear them all. Default: none.
    */
   userKey?: string
-  /** Whether the chat starts open, until the person opens or closes it (remembered for the browser tab). Default false. */
+  /**
+   * Whether the chat starts open, until the person opens or closes it (remembered for the browser tab). Default: open
+   * where AssistantSheet sits beside the page (wide screens), closed where it would cover the page (phones, or
+   * `modal` set to true), and it takes no keyboard focus when it opens this way. false: closed until asked for.
+   * true: open everywhere, also over the page.
+   */
   defaultOpen?: boolean
   children: ReactNode
 }
@@ -136,6 +141,8 @@ interface AssistantState {
   /** Whether the chat is open (AssistantSheet follows this unless the app controls it). */
   open: boolean
   setOpen: (open: boolean) => void
+  /** True while the chat is open only because nothing said otherwise (no defaultOpen, nothing remembered): AssistantSheet then shows it only beside the page. */
+  openByDefault: boolean
   /** What the panel shows: the conversation, the list of earlier ones, or what the assistant remembers. */
   view: 'chat' | 'history' | 'memory' | 'report'
   setView: (view: 'chat' | 'history' | 'memory' | 'report') => void
@@ -215,8 +222,11 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const [startThread] = useState(() => props.threadId ?? (threadKey ? store.get('local', threadKey) ?? undefined : undefined))
   const [threadId, setThreadId] = useState(startThread)
   const thread = useRef(startThread)
-  const [open, setOpenState] = useState(() => { const v = store.get('session', 'teovo:open'); return v === null ? props.defaultOpen === true : v === '1' })
-  const setOpen = useCallback((v: boolean) => { setOpenState(v); store.set('session', 'teovo:open', v ? '1' : '0') }, [])
+  // Open at the start unless the app said no or the person closed it in this tab.
+  const [opened, setOpenState] = useState(() => { const v = store.get('session', 'teovo:open'); return { open: v === null ? props.defaultOpen !== false : v === '1', byDefault: v === null && props.defaultOpen === undefined } })
+  const open = opened.open
+  const openByDefault = opened.byDefault
+  const setOpen = useCallback((v: boolean) => { setOpenState({ open: v, byDefault: false }); store.set('session', 'teovo:open', v ? '1' : '0') }, [])
   const [view, setView] = useState<'chat' | 'history' | 'memory' | 'report'>('chat')
   const [reportId, setReportId] = useState<string>()
   const openReport = useCallback((id: string) => { setReportId(id); setView('report') }, [])
@@ -742,9 +752,9 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [request])
 
   const value = useMemo<AssistantState>(() => ({ chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, watchToolResults, page: currentPage, suggestions, clearSuggestions, decideCard, rate, policy, noticeAccepted: accepted, acceptNotice, allowance: allowanceItems, words, onAction: props.onAction,
-    runAction, open, setOpen, view, setView, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, mode, setMode, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
+    runAction, open, setOpen, openByDefault, view, setView, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, mode, setMode, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
     [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, watchToolResults, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
-      runAction, open, setOpen, view, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, mode, setMode, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
+      runAction, open, setOpen, openByDefault, view, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, mode, setMode, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
   return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
 }
 

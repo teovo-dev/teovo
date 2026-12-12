@@ -42,7 +42,10 @@ export interface AssistantSheetProps {
   header?: ReactNode
   /** Keyboard shortcut to open and close, with Ctrl (Windows, Linux) or ⌘ (Mac). Default 'k'; null for none. */
   shortcut?: string | null
-  /** Control it from the app. */
+  /**
+   * Control it from the app. Left out, the chat starts open where it sits beside the page (wide screens) and closed
+   * where it would cover the page; the provider's `defaultOpen={false}` keeps it closed until asked for.
+   */
   open?: boolean
   onOpenChange?: (open: boolean) => void
   /**
@@ -96,20 +99,25 @@ function usePhone() {
 
 /**
  * A button that opens the panel: docked on the right on wide screens (the page stays usable beside it), a bottom
- * sheet on phones. Escape closes it, and focus goes back to the button.
+ * sheet on phones. On wide screens it starts open (the provider's `defaultOpen={false}` turns that off). Escape closes
+ * it, and focus goes back to the button.
  */
 export function AssistantSheet(props: AssistantSheetProps) {
   const ctx = useOptionalAssistant()
-  const [own, setOwn] = useState(false)
-  // The app's own control first, then the provider's (so a button anywhere can open it), then its own.
-  const open = props.open ?? ctx?.open ?? own
   const name = ctx?.policy.name
   const label = props.label ?? (name ? `Ask ${name}` : 'Ask')
   const phone = usePhone()
   const modal = props.modal === undefined || props.modal === 'phone' ? phone : props.modal
+  // Without a provider it keeps its own state, with the same start: open beside the page, closed over it.
+  const [own, setOwn] = useState<{ open: boolean; byDefault: boolean }>({ open: true, byDefault: true })
+  const state = ctx ? { open: ctx.open, byDefault: ctx.openByDefault } : own
+  // Open only because nothing said otherwise: shown beside the page, never over it.
+  const byDefault = props.open === undefined && state.byDefault
+  // The app's own control first, then the provider's (so a button anywhere can open it), then its own.
+  const open = props.open ?? (state.open && !(state.byDefault && modal))
   const button = useRef<HTMLButtonElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
-  const set = (v: boolean) => { setOwn(v); ctx?.setOpen(v); props.onOpenChange?.(v) }
+  const set = (v: boolean) => { setOwn({ open: v, byDefault: false }); ctx?.setOpen(v); props.onOpenChange?.(v) }
   const latest = useRef(set)
   latest.current = set
 
@@ -156,8 +164,10 @@ export function AssistantSheet(props: AssistantSheetProps) {
 
   const wasOpen = useRef(open)
   useEffect(() => {
-    // The message box first, so the user can type at once; else the first control.
-    if (open) (sheet.current?.querySelector<HTMLElement>('textarea') ?? sheet.current?.querySelector<HTMLElement>('input, button'))?.focus()
+    // The message box first, so the user can type at once; else the first control. Not when it opened by itself at the
+    // start: the person is on the page, and the keyboard stays there.
+    if (open && byDefault) { /* leave focus where it is */ }
+    else if (open) (sheet.current?.querySelector<HTMLElement>('textarea') ?? sheet.current?.querySelector<HTMLElement>('input, button'))?.focus()
     else if (wasOpen.current) button.current?.focus()
     wasOpen.current = open
   }, [open])
