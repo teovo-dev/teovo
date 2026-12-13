@@ -7,6 +7,10 @@
 - **CSV files from Windows can be attached.** Windows names a `.csv` as an old Excel sheet
   (`application/vnd.ms-excel`) when Excel is installed, so the panel refused it even with `DOCUMENT_TYPES` on. The
   panel now sends a `.csv` with that type as `text/csv`; an `.xls` keeps its type.
+- **No empty line under each message.** The time of a message took a line of its own, hidden until the pointer was
+  over it, which left a gap above the buttons. It now sits in the row of buttons and shows with them.
+- **The send arrow keeps its colour.** `.tv-panel button { color: inherit }` outranked `.tv-send`, so the arrow took
+  the text colour (dark on a dark accent) and ignored `accentText`.
 
 ## 0.2.11
 

@@ -294,7 +294,8 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
   font: inherit; font-size: 0.8125em; font-weight: 500; text-overflow: ellipsis; cursor: pointer; transition: background 0.15s, color 0.15s;
 }
 .tv-mode:hover, .tv-mode:focus-visible { background: var(--tv-subtle); color: var(--tv-fg); }
-.tv-send {
+/* .tv-panel in front, or `.tv-panel button { color: inherit }` wins and the arrow takes the text colour. */
+.tv-panel .tv-send {
   margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%;
   border: 0; background: var(--tv-accent); color: var(--tv-accent-text); transition: filter 0.15s, opacity 0.15s;
 }
@@ -610,10 +611,9 @@ ol.tv-dash-list { counter-reset: q; }
 .tv-messages { position: relative; }
 .tv-day { display: flex; align-items: center; gap: 10px; color: var(--tv-muted); font-size: 0.75em; margin: 4px 0; }
 .tv-day::before, .tv-day::after { content: ''; flex: 1; border-top: 1px solid var(--tv-border); }
-.tv-time { display: block; font-size: 0.7em; color: var(--tv-muted); opacity: 0; transition: opacity 0.15s; margin-top: 2px; }
-.tv-user .tv-time { text-align: right; }
-.tv-message:hover .tv-time, .tv-message:focus-within .tv-time { opacity: 1; }
-@media (hover: none) { .tv-time { opacity: 0.8; } }
+/* In the row of buttons under a reply (beside a user's bubble), so it shows and hides with them and takes no room. */
+.tv-time { font-size: 0.7em; color: var(--tv-muted); white-space: nowrap; padding: 0 6px; }
+.tv-user .tv-time { order: 1; }
 .tv-jump { position: absolute; bottom: 140px; left: 50%; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--tv-border); background: var(--tv-bg); color: inherit; box-shadow: 0 2px 8px rgb(0 0 0 / 0.12); display: grid; place-items: center; cursor: pointer; z-index: 2; }
 .tv-jump svg { width: 16px; height: 16px; }
 .tv-panel { position: relative; }
