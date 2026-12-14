@@ -12,7 +12,7 @@ import { joinCarriedOn } from './carried.js'
 import { store } from './storage.js'
 import type { Action, AllowanceItem, Card, CardDecision, Formats, Page, Sources, Step, TeovoMessage, View } from './types.js'
 import { defaultViews, formatValue, isCurrent, type CellFormat, type ViewComponent } from './views.js'
-import { blocksPicture, fileName, printBlocks, replyBlocks, saveFile, shareFile, sharesFiles, sheetCsv, viewBlocks, viewSheet } from './share.js'
+import { blocksPicture, elementPicture, fileName, printBlocks, replyBlocks, saveFile, shareFile, sharesFiles, sheetCsv, viewBlocks, viewSheet } from './share.js'
 
 export interface AssistantPanelProps {
   /** Shown before the first message. */
@@ -533,7 +533,7 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
       {message.role === 'user' && (time || canEdit) ? (
         <div className="tv-msg-actions">
           {time}
-          {canEdit ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" title="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button> : null}
+          {canEdit ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button> : null}
         </div>
       ) : null}
       {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} time={time} readAloud={props.readAloud !== false} share={props.share !== false} /> : null}
@@ -653,14 +653,17 @@ function ReplyActions({ message, last, text, time, readAloud, share }: { message
   const [picturing, setPicturing] = useState(false)
   const canPicture = share && (Boolean(text.trim()) || message.parts.some((p) => p.type === 'data-view' && viewBlocks(p.data as View, undefined).length > 0))
   const toSheet = sharesFiles()
-  async function picture() {
+  async function picture(from: HTMLElement) {
     setPicturing(true)
     setError(undefined)
     try {
       const formats = message.metadata?.formats
       const at = message.metadata?.at ?? new Date().toISOString()
       const date = formatValue(at, 'date', formats)
-      const blob = await blocksPicture(replyBlocks(message), { name: policy.name, date, formats })
+      // The reply exactly as the chat shows it; where the browser can't copy it, the reply drawn from its pieces.
+      const shown = from.closest<HTMLElement>('.tv-message')
+      const blob = await (shown ? elementPicture(shown, { name: policy.name, date }) : Promise.reject(new Error('not shown')))
+        .catch(() => blocksPicture(replyBlocks(message), { name: policy.name, date, formats }))
       const did = await shareFile(blob, fileName(`${policy.name ?? 'reply'} ${date}`, 'png', 'reply'))
       if (did !== 'cancelled') { setShared(true); setTimeout(() => setShared(false), 1500) }
     } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setPicturing(false) }
@@ -673,7 +676,12 @@ function ReplyActions({ message, last, text, time, readAloud, share }: { message
     clearTimeout(speakWatch)
     if (speaking) { synth.cancel(); speakingNow = undefined; setSpeaking(false); return }
     setError(undefined)
-    synth.cancel()   // one reply at a time
+    // One reply at a time. Chrome drops an utterance spoken straight after cancel() without a sound, so cancel only
+    // when something is playing, and then speak a moment later. Otherwise speak at once: Safari on a phone reads only
+    // inside the tap itself. resume(): Chrome can be left paused, and then reads nothing.
+    const busyVoice = synth.speaking || synth.pending
+    if (busyVoice) synth.cancel()
+    synth.resume?.()
     const lang = message.metadata?.formats?.locale ?? navigator.language
     const stopped = () => { clearTimeout(speakWatch); if (speakingNow === message.id) speakingNow = undefined; setSpeaking(false) }
     // `own`: in the tenant's language with a voice for it. If the browser never starts that (a voice that is listed
@@ -708,7 +716,8 @@ function ReplyActions({ message, last, text, time, readAloud, share }: { message
     }
     speakingNow = message.id
     setSpeaking(true)
-    say(true)
+    if (busyVoice) speakWatch = setTimeout(() => { if (speakingNow === message.id) say(true) }, 120)
+    else say(true)
   }
   const [copied, setCopied] = useState(false)
   const [rating, setRating] = useState<'up' | 'down' | null>(null)
@@ -735,28 +744,28 @@ function ReplyActions({ message, last, text, time, readAloud, share }: { message
   return (
     <div className="tv-msg-actions">
       {text ? (
-        <button type="button" className="tv-icon tv-icon-sm" aria-label={copied ? 'Copied' : 'Copy'} title={copied ? 'Copied' : 'Copy'}
+        <button type="button" className="tv-icon tv-icon-sm" aria-label={copied ? 'Copied' : 'Copy'}
           onClick={() => { void navigator.clipboard?.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) }) }}>
           {copied ? icons.check : icons.copy}
         </button>
       ) : null}
       {canSpeak ? (
-        <button type="button" className="tv-icon tv-icon-sm" aria-label={speaking ? 'Stop reading' : 'Read aloud'} title={speaking ? 'Stop reading' : 'Read aloud'}
+        <button type="button" className="tv-icon tv-icon-sm" aria-label={speaking ? 'Stop reading' : 'Read aloud'}
           aria-pressed={speaking} onClick={speak}>{speaking ? icons.mute : icons.speak}</button>
       ) : null}
       {canPicture ? (
         <button type="button" className="tv-icon tv-icon-sm" disabled={picturing} aria-label={shared ? (toSheet ? 'Shared' : 'Saved') : toSheet ? 'Share as a picture' : 'Save as a picture'}
-          title={shared ? (toSheet ? 'Shared' : 'Saved') : toSheet ? 'Share as a picture' : 'Save as a picture'} onClick={() => void picture()}>
+          onClick={(e) => void picture(e.currentTarget)}>
           {shared ? icons.check : toSheet ? icons.share : icons.save}
         </button>
       ) : null}
       {runId ? (
         <>
-          <button type="button" className="tv-icon tv-icon-sm" aria-label="Good answer" title="Good answer" aria-pressed={rating === 'up'} onClick={() => void give('up')}>{icons.up}</button>
-          <button type="button" className="tv-icon tv-icon-sm" aria-label="Bad answer" title="Bad answer" aria-pressed={rating === 'down'} onClick={() => void give('down')}>{icons.down}</button>
+          <button type="button" className="tv-icon tv-icon-sm" aria-label="Good answer" aria-pressed={rating === 'up'} onClick={() => void give('up')}>{icons.up}</button>
+          <button type="button" className="tv-icon tv-icon-sm" aria-label="Bad answer" aria-pressed={rating === 'down'} onClick={() => void give('down')}>{icons.down}</button>
         </>
       ) : null}
-      {last ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Try again" title="Try again" onClick={() => void chat.regenerate()}>{icons.again}</button> : null}
+      {last ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Try again" onClick={() => void chat.regenerate()}>{icons.again}</button> : null}
       {last && message.metadata?.earlier?.length ? <Versions message={message} onError={setError} /> : null}
       {time}
       {thanked ? <span className="tv-why-thanks" role="status">Thanks, noted.</span> : null}
@@ -770,7 +779,7 @@ function ReplyActions({ message, last, text, time, readAloud, share }: { message
           <div className="tv-why-own">
             <input value={why} onChange={(e) => setWhy(e.target.value.slice(0, 500))} placeholder="Or say what was wrong" aria-label="What was wrong" />
             <button type="submit" className="tv-btn" aria-label="Send reason" disabled={!why.trim()}>Send</button>
-            <button type="button" className="tv-icon tv-icon-sm" aria-label="Close" title="Close" onClick={() => setAsking(false)}>{icons.cross}</button>
+            <button type="button" className="tv-icon tv-icon-sm" aria-label="Close" onClick={() => setAsking(false)}>{icons.cross}</button>
           </div>
         </form>
       ) : null}

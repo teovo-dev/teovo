@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Save as a picture looks like the chat.** The picture of a reply is now a copy of the reply as the panel shows it:
+  the same fonts, colours, cards, tables and charts, without its buttons, time, steps or export links. Where it can't
+  be copied (a drawing in a frame, a browser that refuses), it is drawn from the reply's pieces as before.
+  `elementPicture(el, { name, date })` is exported.
+
+### Fixed
+
+- **The buttons under a reply say what they do at once.** Hovering or tabbing to one shows its name right away; the
+  browser's own tooltip took a second or more.
+- **Read aloud stayed silent in Chrome.** It cancelled any reading and spoke straight after, and Chrome drops an
+  utterance spoken right after `cancel()`. It now cancels only when something is playing and then waits a moment, and
+  otherwise speaks inside the tap (Safari on a phone reads nothing later).
+
 ## 0.2.12
 
 ### Fixed
