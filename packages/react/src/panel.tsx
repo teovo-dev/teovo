@@ -448,6 +448,9 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
   const running = steps.filter((p) => (p.data as Step).state === 'running')
   // A reply the app started (a schedule, a heartbeat): its message is the app's, labelled, and can't be edited.
   const fromApp = message.role === 'user' && message.metadata?.from === 'app'
+  const canEdit = !busy && message.role === 'user' && !!ownText && !fromApp
+  // Inside the row of buttons, so it takes no line of its own (an invisible line left a gap under every message).
+  const time = message.metadata?.at ? <time className="tv-time" dateTime={message.metadata.at}>{timeOf(message.metadata.at, policy.locale)}</time> : null
   return (
     <div className={`tv-message tv-${message.role}${fromApp ? ' tv-from-app' : ''}`} data-role={message.role}>
       {fromApp ? <div className="tv-from-app-label">{message.metadata?.label ?? 'From the app'}</div> : null}
@@ -527,13 +530,13 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
       {stopped ? (
         <div className="tv-stopped">Stopped{last && !busy ? <button type="button" className="tv-btn tv-continue" onClick={() => ask('Continue where you stopped.')}>Continue</button> : null}</div>
       ) : null}
-      {message.metadata?.at ? <time className="tv-time" dateTime={message.metadata.at}>{timeOf(message.metadata.at, policy.locale)}</time> : null}
-      {!busy && message.role === 'user' && ownText && !fromApp ? (
+      {message.role === 'user' && (time || canEdit) ? (
         <div className="tv-msg-actions">
-          <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" title="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button>
+          {time}
+          {canEdit ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" title="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button> : null}
         </div>
       ) : null}
-      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} readAloud={props.readAloud !== false} share={props.share !== false} /> : null}
+      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} time={time} readAloud={props.readAloud !== false} share={props.share !== false} /> : null}
     </div>
   )
 }
@@ -643,7 +646,7 @@ function StepRow({ step, label, details }: { step: StepView; label: string; deta
 }
 
 /** Under a finished reply: copy it, rate it, and (the latest one) ask for it again. */
-function ReplyActions({ message, last, text, readAloud, share }: { message: TeovoMessage; last: boolean; text: string; readAloud: boolean; share: boolean }) {
+function ReplyActions({ message, last, text, time, readAloud, share }: { message: TeovoMessage; last: boolean; text: string; time?: ReactNode; readAloud: boolean; share: boolean }) {
   const { chat, rate, policy } = useAssistant()
   // The reply as a picture: handed to the phone's share sheet (WhatsApp), or saved where there is none.
   const [shared, setShared] = useState(false)
@@ -755,6 +758,7 @@ function ReplyActions({ message, last, text, readAloud, share }: { message: Teov
       ) : null}
       {last ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Try again" title="Try again" onClick={() => void chat.regenerate()}>{icons.again}</button> : null}
       {last && message.metadata?.earlier?.length ? <Versions message={message} onError={setError} /> : null}
+      {time}
       {thanked ? <span className="tv-why-thanks" role="status">Thanks, noted.</span> : null}
       {error ? <span className="tv-error" role="alert">{error}</span> : null}
       {asking ? (
