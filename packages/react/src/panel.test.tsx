@@ -789,6 +789,38 @@ describe('AssistantPanel', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('read aloud speaks at once when nothing is playing, and cancels then waits a moment when something is', async () => {
+    const calls: string[] = []
+    let playing = false
+    class Utterance { lang = ''; voice?: { lang: string; name: string }; onstart?: () => void; onend?: () => void; onerror?: () => void; constructor(public text: string) {} }
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    vi.stubGlobal('speechSynthesis', {
+      get speaking() { return playing }, pending: false,
+      getVoices: () => [{ lang: 'en-US', name: 'US' }],
+      speak: (u: Utterance) => { calls.push('speak'); u.onstart?.() },
+      cancel: () => { calls.push('cancel') },
+      resume: () => {},
+    })
+    try {
+      const s = server([say('Riya owes $880.')])
+      mount({ fetch: s.fetch })
+      await ask('who owes?')
+      const button = await screen.findByRole('button', { name: 'Read aloud' })
+      vi.useFakeTimers()
+      // Nothing playing: spoken inside the tap (Safari on a phone reads nothing later), with no cancel first.
+      fireEvent.click(button)
+      expect(calls).toEqual(['speak'])
+      fireEvent.click(screen.getByRole('button', { name: 'Stop reading' }))
+      // Something playing (another app's reading): cancelled, then spoken a moment later, as Chrome drops it otherwise.
+      calls.length = 0
+      playing = true
+      fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }))
+      expect(calls).toEqual(['cancel'])
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(calls).toEqual(['cancel', 'speak'])
+    } finally { vi.useRealTimers(); vi.unstubAllGlobals() }
+  })
+
   it('read aloud that never starts tries the default voice, then says so and frees the button', async () => {
     const tried: { lang: string; voice?: string }[] = []
     let starts = false

@@ -405,6 +405,143 @@ export async function blocksPicture(blocks: Block[], opts: PaintOptions = {}): P
   return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('The picture could not be made.'))), 'image/png'))
 }
 
+/** What a picture of a reply leaves out: the controls under and around it, not what it says. */
+export const PICTURE_SKIP = '.tv-msg-actions, .tv-time, .tv-view-export, .tv-steps, .tv-chips, [data-teovo-picture="skip"]'
+
+const XHTML = 'http://www.w3.org/1999/xhtml'
+
+/** A file the page can read (a blob, a data URL, its own site, or a server that allows it) as a data URL; null if not. */
+async function dataUrl(url: string): Promise<string | null> {
+  if (url.startsWith('data:')) return url
+  try {
+    const r = await fetch(url)
+    if (!r.ok) return null
+    const b = await r.blob()
+    return await new Promise((resolve) => { const f = new FileReader(); f.onload = () => resolve(String(f.result)); f.onerror = () => resolve(null); f.readAsDataURL(b) })
+  } catch { return null }
+}
+
+/** The page's own @font-face rules for the families the reply uses, with each font read in, so the picture has them. */
+async function fontFaces(families: Set<string>): Promise<string> {
+  const out: string[] = []
+  let size = 0
+  for (const sheet of Array.from(document.styleSheets)) {
+    let rules: CSSRuleList
+    try { rules = sheet.cssRules } catch { continue }   // another site's stylesheet: not readable
+    for (const rule of Array.from(rules)) {
+      if (!(rule instanceof CSSFontFaceRule)) continue
+      const family = rule.style.getPropertyValue('font-family').replace(/["']/g, '').trim().toLowerCase()
+      if (!families.has(family)) continue
+      let css = rule.cssText
+      const base = sheet.href ?? location.href
+      for (const m of Array.from(css.matchAll(/url\((["']?)([^"')]+)\1\)/g))) {
+        const data = await dataUrl(new URL(m[2] ?? '', base).href)
+        if (!data) { css = ''; break }
+        size += data.length
+        css = css.replace(m[0], `url("${data}")`)
+      }
+      if (css) out.push(css)
+      if (size > 4_000_000) return out.join('\n')   // enough: the rest falls back to the system's fonts
+    }
+  }
+  return out.join('\n')
+}
+
+/** Copies every computed style of `from` onto `to`, so the copy looks the same away from the page's stylesheets. */
+function copyStyle(from: Element, to: HTMLElement | SVGElement) {
+  const cs = getComputedStyle(from)
+  let css = ''
+  // Heights follow the content, since the controls left out took room; pictures and charts keep theirs.
+  const sized = from instanceof SVGSVGElement || from instanceof HTMLImageElement || from instanceof HTMLCanvasElement
+  for (let i = 0; i < cs.length; i++) {
+    const k = cs.item(i)
+    if (!sized && (k === 'height' || k === 'block-size')) continue
+    css += `${k}:${cs.getPropertyValue(k)};`
+  }
+  to.setAttribute('style', css)
+}
+
+/**
+ * A reply as a PNG that looks exactly as the chat shows it: a copy of its elements with their styles, fonts and
+ * pictures written in, drawn as an SVG image. An SVG image runs no script and loads nothing, so the copy can only be
+ * what the reply already shows. Throws where it can't be made (a drawing in a frame, a browser that refuses): the
+ * caller then draws the reply's blocks instead.
+ */
+export async function elementPicture(el: HTMLElement, opts: { name?: string; date?: string } = {}): Promise<Blob> {
+  if (el.querySelector('iframe')) throw new Error('A drawing in a frame can’t be copied into a picture.')
+  const clone = el.cloneNode(true) as HTMLElement
+  const from = [el, ...Array.from(el.querySelectorAll('*'))]
+  const to = [clone, ...Array.from(clone.querySelectorAll('*'))] as (HTMLElement | SVGElement)[]
+  const families = new Set<string>()
+  const skip: Element[] = []
+  for (let i = 0; i < from.length; i++) {
+    const f = from[i]!, t = to[i]!
+    if (f.matches(PICTURE_SKIP)) { skip.push(t); continue }
+    copyStyle(f, t)
+    for (const family of getComputedStyle(f).fontFamily.split(',')) families.add(family.replace(/["']/g, '').trim().toLowerCase())
+    if (f instanceof HTMLImageElement) {
+      const data = await dataUrl(f.currentSrc || f.src)
+      if (data) t.setAttribute('src', data); else skip.push(t)
+      t.removeAttribute('srcset')
+    }
+    if (f instanceof HTMLCanvasElement) {
+      const img = document.createElement('img')
+      try { img.src = f.toDataURL() } catch { skip.push(t); continue }
+      img.setAttribute('style', t.getAttribute('style') ?? '')
+      t.replaceWith(img)
+    }
+  }
+  for (const s of skip) s.remove()
+  // Laid out on its own: full width, no hover look, no animation.
+  const width = Math.ceil(el.getBoundingClientRect().width)
+  clone.style.maxWidth = 'none'
+  clone.style.width = `${width}px`
+  clone.style.margin = '0'
+  const root = getComputedStyle(el)
+  const bg = (() => { for (let n: Element | null = el; n; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (c && c !== 'transparent' && !/rgba\(.*,\s*0\)$/.test(c)) return c } return '#ffffff' })()
+  const PADX = 20
+  const wrap = document.createElement('div')
+  wrap.setAttribute('xmlns', XHTML)
+  wrap.setAttribute('style', `box-sizing:border-box;width:${width + PADX * 2}px;padding:16px ${PADX}px 20px;background:${bg};color:${root.color};font-family:${root.fontFamily};font-size:${root.fontSize};line-height:${root.lineHeight}`)
+  if (opts.name || opts.date) {
+    const head = document.createElement('div')
+    head.setAttribute('style', `display:flex;justify-content:space-between;gap:12px;margin-bottom:12px;font-size:12px;font-weight:600;color:${getComputedStyle(el).getPropertyValue('--tv-muted') || '#6b7280'}`)
+    for (const t of [opts.name ?? '', opts.date ?? '']) { const s = document.createElement('span'); s.textContent = t; head.appendChild(s) }
+    wrap.appendChild(head)
+  }
+  wrap.appendChild(clone)
+  // Measured where it can be laid out, out of sight.
+  const measure = document.createElement('div')
+  measure.setAttribute('style', 'position:fixed;left:-100000px;top:0;pointer-events:none')
+  measure.appendChild(wrap)
+  document.body.appendChild(measure)
+  const height = Math.min(Math.ceil(wrap.getBoundingClientRect().height), PICTURE_MAX_HEIGHT)
+  measure.remove()
+  const W = width + PADX * 2
+  const fonts = await fontFaces(families)
+  const xml = new XMLSerializer().serializeToString(wrap)
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${height}"><style>${fonts.replace(/</g, '')}</style><foreignObject x="0" y="0" width="100%" height="100%">${xml}</foreignObject></svg>`
+  const img = new Image()
+  img.decoding = 'sync'
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve()
+    img.onerror = () => reject(new Error('The picture could not be made.'))
+    setTimeout(() => reject(new Error('The picture could not be made.')), 8000)   // a browser that never draws it
+    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+  })
+  const scale = Math.min(3, Math.max(2, window.devicePixelRatio || 1))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.ceil(W * scale)
+  canvas.height = Math.ceil(height * scale)
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('This browser can’t make a picture.')
+  ctx.scale(scale, scale)
+  ctx.drawImage(img, 0, 0, W, height)
+  return new Promise((resolve, reject) => {
+    try { canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('The picture could not be made.'))), 'image/png') } catch (e) { reject(e) }
+  })
+}
+
 // ---------- Saving, sharing, printing ----------
 
 /** Save a file the browser already holds, under `name`. */
