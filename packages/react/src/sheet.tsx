@@ -7,22 +7,43 @@ export { SPARKLE } from './icons.js'
 
 /** The app's look, as CSS variables on the panel. Anything left out keeps the default in styles.css. */
 export interface Theme {
+  /** The accent colour: links, focus rings, chart lines and, unless `accentFill` is set, filled buttons. A colour, not a gradient. */
   accent?: string
   accentText?: string
+  /**
+   * What fills the send button, the open button, Confirm and other primary buttons. Any CSS background, so a gradient
+   * works (e.g. 'linear-gradient(135deg, #0ea5e9, #6366f1)'). Default: `accent`.
+   */
+  accentFill?: string
+  /** The panel's background. A colour with some transparency, together with `blur`, gives a frosted-glass window. */
   background?: string
   text?: string
   muted?: string
   border?: string
+  /** Quiet fills: hover backgrounds, code, notices. Default a light grey (a dark one in dark mode). */
+  subtle?: string
   userBubble?: string
+  /** Colours for errors, done or confirmed states, and warnings. */
+  error?: string
+  success?: string
+  warning?: string
   radius?: string
   font?: string
+  /** Font for the header title, the welcome text and report titles. Default: `font`. */
+  headingFont?: string
+  /** Shadow under the sheet window and the open button, as a CSS box-shadow. Default soft built-in shadows. */
+  shadow?: string
+  /** Blur what is behind the sheet (or a standalone panel), as a CSS length such as '20px'. Default none. */
+  blur?: string
   /** Force light or dark; default follows the device. */
   mode?: 'light' | 'dark'
 }
 
 const VARS: Record<Exclude<keyof Theme, 'mode'>, string> = {
-  accent: '--tv-accent', accentText: '--tv-accent-text', background: '--tv-bg', text: '--tv-fg', muted: '--tv-muted',
-  border: '--tv-border', userBubble: '--tv-user-bg', radius: '--tv-radius', font: '--tv-font',
+  accent: '--tv-accent', accentText: '--tv-accent-text', accentFill: '--tv-accent-fill', background: '--tv-bg', text: '--tv-fg',
+  muted: '--tv-muted', border: '--tv-border', subtle: '--tv-subtle', userBubble: '--tv-user-bg', error: '--tv-error',
+  success: '--tv-ok', warning: '--tv-warn', radius: '--tv-radius', font: '--tv-font', headingFont: '--tv-heading-font',
+  shadow: '--tv-shadow', blur: '--tv-blur',
 }
 
 export function themeStyle(theme: Theme | undefined): CSSProperties {
@@ -71,6 +92,14 @@ export interface AssistantSheetProps {
    * media query instead, e.g. @media (max-width: 767px) { :root { --tv-open-offset: 5.5rem } }. Default none.
    */
   buttonOffset?: string
+  /**
+   * Which edge the sheet docks to, floats beside and puts its open button on, on wide screens. Default 'right'.
+   * While open beside the page, <html> also gets data-tv-sheet-side, so the app can make room on that side:
+   * html[data-tv-sheet="docked"][data-tv-sheet-side="left"] .app { margin-left: var(--tv-sheet-width) }
+   */
+  side?: 'left' | 'right'
+  /** Width of the docked panel and the floating window on wide screens, as CSS. Default SHEET_WIDTH (440px). */
+  width?: string
 }
 
 const LAYOUT_KEY = 'teovo:layout'
@@ -145,14 +174,17 @@ export function AssistantSheet(props: AssistantSheetProps) {
 
   // Docked: tell the page, so it can make room for the panel instead of sitting under it.
   const floating = layout === 'floating'
+  const side = props.side ?? 'right'
+  const width = props.width ?? SHEET_WIDTH
   const beside = open && !modal ? (floating ? 'floating' : 'docked') : null
   useEffect(() => {
     if (!beside || typeof document === 'undefined') return
     const html = document.documentElement
     html.dataset.tvSheet = beside
-    if (beside === 'docked') html.style.setProperty('--tv-sheet-width', SHEET_WIDTH)
-    return () => { delete html.dataset.tvSheet; html.style.removeProperty('--tv-sheet-width') }
-  }, [beside])
+    html.dataset.tvSheetSide = side
+    if (beside === 'docked') html.style.setProperty('--tv-sheet-width', width)
+    return () => { delete html.dataset.tvSheet; delete html.dataset.tvSheetSide; html.style.removeProperty('--tv-sheet-width') }
+  }, [beside, side, width])
 
   const wasOpen = useRef(open)
   useEffect(() => {
@@ -163,7 +195,7 @@ export function AssistantSheet(props: AssistantSheetProps) {
   }, [open])
 
   return (
-    <div className="tv-sheet-root" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
+    <div className="tv-sheet-root" data-theme={props.theme?.mode} data-side={side} data-tv-blur={props.theme?.blur ? '' : undefined} style={themeStyle(props.theme)}>
       {/* Hidden while the chat is open: the header's × closes it, and the button would otherwise sit under (or, with an
           app's own styles, over) the panel's corner and stay in the Tab order. The same element comes back on close. */}
       <button ref={button} type="button" className="tv-sheet-open" hidden={open} style={props.buttonOffset ? { '--tv-open-offset': props.buttonOffset } as CSSProperties : undefined} aria-expanded={open} aria-controls="tv-sheet" onClick={() => set(!open)}>
@@ -174,7 +206,7 @@ export function AssistantSheet(props: AssistantSheetProps) {
         <>
           {modal ? <div className="tv-sheet-backdrop" onClick={() => set(false)} /> : null}
           <div ref={sheet} id="tv-sheet" className={modal ? 'tv-sheet' : floating ? 'tv-sheet tv-sheet-floating' : 'tv-sheet tv-sheet-docked'} role="dialog" aria-modal={modal} aria-label={name ?? 'Assistant'}
-            style={modal || floating ? undefined : { width: `min(${SHEET_WIDTH}, 100vw)` }}>
+            style={modal ? undefined : floating ? (props.width ? { '--tv-float-width': width } as CSSProperties : undefined) : { width: `min(${width}, 100vw)` }}>
             {ctx ? (
               <AssistantHeader className="tv-sheet-header" title={props.header} history={props.history} onClose={() => set(false)}
                 {...(switchable && !modal ? { layout, onLayout: pick } : {})} />

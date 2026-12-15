@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **More of the look comes from the app's design.** New `theme` fields: `accentFill` fills the send button, the open
+  button, Confirm and other primary buttons with any CSS background, so a gradient works (`accent` stays a colour for
+  links, focus rings and charts); `blur` frosts what is behind a see-through `background`, and is off unless set;
+  `shadow` replaces the sheet's and the open button's shadows; `headingFont` sets the header title, the welcome text
+  and report titles; and `subtle`, `error`, `success` and `warning` set the matching colours. Every default is
+  unchanged.
+- **The sheet can sit on the left.** `<AssistantSheet side="left">` docks, floats and puts its open button on the left
+  on wide screens; phones keep the bottom sheet. While it is open beside the page, `<html>` gets
+  `data-tv-sheet-side`, so the page can make room on that side. `width` sets the docked panel's and the floating
+  window's width (default 440px).
+
+### Changed
+
+- Inside the sheet, the panel and its header no longer paint their own background over the window's, so a
+  see-through `background` isn't doubled. With an opaque background nothing looks different.
+
 ## 0.2.13
 
 ### Changed

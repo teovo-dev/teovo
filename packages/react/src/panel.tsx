@@ -248,28 +248,28 @@ export function AssistantPanel(props: AssistantPanelProps) {
 
   if (view === 'report' && reportId) {
     return (
-      <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="Report" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
+      <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="Report" data-theme={props.theme?.mode} data-tv-blur={props.theme?.blur ? '' : undefined} style={themeStyle(props.theme)}>
         <ReportView id={reportId} />
       </section>
     )
   }
   if (view === 'memory') {
     return (
-      <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="What I remember" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
+      <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="What I remember" data-theme={props.theme?.mode} data-tv-blur={props.theme?.blur ? '' : undefined} style={themeStyle(props.theme)}>
         <MemoryList locale={policy.locale} />
       </section>
     )
   }
   if (view === 'history' && props.history !== false) {
     return (
-      <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="Earlier chats" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
+      <section className={`tv-panel tv-panel-history ${props.className ?? ''}`} aria-label="Earlier chats" data-theme={props.theme?.mode} data-tv-blur={props.theme?.blur ? '' : undefined} style={themeStyle(props.theme)}>
         <ThreadList locale={policy.locale} onOpen={() => setView('chat')} />
       </section>
     )
   }
 
   return (
-    <section className={`tv-panel ${props.className ?? ''}`} aria-label="Assistant" data-theme={props.theme?.mode} style={themeStyle(props.theme)}>
+    <section className={`tv-panel ${props.className ?? ''}`} aria-label="Assistant" data-theme={props.theme?.mode} data-tv-blur={props.theme?.blur ? '' : undefined} style={themeStyle(props.theme)}>
       <div ref={log} className="tv-messages" role="log" aria-live="polite" data-count={count}
         onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 200) }}
         onMouseUp={pickQuote} onKeyUp={pickQuote} onTouchEnd={() => setTimeout(pickQuote, 50)}>
