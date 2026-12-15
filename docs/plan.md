@@ -58,8 +58,11 @@ Each phase ends with a test in a real app.
         after its server is killed.
    3. **Billing.** Plans, the count of active users, the Free cap, the fair-use cap and invoices for extra users.
       - Ends when: a test project passes its cap and is billed, or stopped, as its plan says.
-   4. **Model gateway.** Managed keys, credits and fallback, counted with the `spend` hooks and usage rows.
-      - Ends when: a project with no model key of its own answers, and its credits fall by what the reply cost.
+   4. **AI keys and models from the dashboard** ([decision 0010](decisions/0010-cloud-models.md)). Keys are sealed
+      in the browser so only the app can open them; the app still calls the provider itself. Monthly and per-reply
+      caps. Managed models (credits sold by Teovo, through a gateway) stay later.
+      - Ends when: scoops answers with no AI key in its own secrets, a model changed in the dashboard answers within
+        a minute with no redeploy, and a project at its cap stops with a sentence.
    5. **Public launch of cloud data**, with the public release (phase 8).
       - Ends when: someone outside the team goes from sign-up to a first reply without a database.
    6. **Hosted assistant.** The loop runs on Teovo Cloud; tools are endpoints in the app, called as the user; Confirm
