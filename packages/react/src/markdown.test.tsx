@@ -117,8 +117,9 @@ describe('AssistantSheet', () => {
 
   it('docks beside the page on wide screens: no backdrop, the page stays usable, and the page is told', async () => {
     render(<><button type="button">On the page</button><AssistantSheet label="Ask"><textarea aria-label="Message" /></AssistantSheet></>)
-    await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    // Beside the page it is open from the start, and the keyboard stays on the page.
     const panel = screen.getByRole('dialog')
+    expect(document.activeElement).not.toBe(screen.getByLabelText('Message'))
     expect(panel.getAttribute('aria-modal')).toBe('false')
     expect(document.querySelector('.tv-sheet-backdrop')).toBeNull()
     expect(document.documentElement.dataset.tvSheet).toBe('docked')
@@ -132,11 +133,69 @@ describe('AssistantSheet', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Close assistant' }))
     expect(document.documentElement.dataset.tvSheet).toBeUndefined()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Ask' }))
+    // Opened by the person, the message box takes the keyboard.
+    await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(document.activeElement).toBe(screen.getByLabelText('Message'))
+  })
+
+  it('stays closed at the start where it would cover the page: a phone, or modal set to true', async () => {
+    const real = window.matchMedia
+    window.matchMedia = ((q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
+    try {
+      const { unmount } = render(<AssistantSheet label="Ask"><textarea aria-label="Message" /></AssistantSheet>)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
+      expect(screen.getByRole('dialog').getAttribute('aria-modal')).toBe('true')
+      unmount()
+    } finally { window.matchMedia = real }
+    render(<AssistantSheet modal label="Ask"><textarea aria-label="Message" /></AssistantSheet>)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('takes the rest of the look from the theme: fill, glass, shadow, heading font and status colours', () => {
+    const theme = {
+      accentFill: 'linear-gradient(135deg, #0ea5e9, #6366f1)', background: 'rgba(255, 255, 255, 0.76)', blur: '20px',
+      shadow: '0 12px 36px rgba(30, 58, 95, 0.14)', headingFont: 'Fraunces, serif', subtle: '#f1f6fc',
+      error: '#b91c1c', success: '#15803d', warning: '#b45309',
+    }
+    render(<AssistantSheet label="Ask" theme={theme}><textarea aria-label="Message" /></AssistantSheet>)
+    const root = screen.getByRole('button', { name: 'Ask' }).parentElement!
+    const vars: Record<string, string> = {
+      '--tv-accent-fill': theme.accentFill, '--tv-bg': theme.background, '--tv-blur': '20px', '--tv-shadow': theme.shadow,
+      '--tv-heading-font': theme.headingFont, '--tv-subtle': '#f1f6fc', '--tv-error': '#b91c1c', '--tv-ok': '#15803d', '--tv-warn': '#b45309',
+    }
+    for (const [k, v] of Object.entries(vars)) expect(root.style.getPropertyValue(k)).toBe(v)
+    // The blur is switched on by an attribute, so a sheet without one keeps no backdrop filter.
+    expect(root.hasAttribute('data-tv-blur')).toBe(true)
+  })
+
+  it('leaves blur off and the right side by default', () => {
+    render(<AssistantSheet label="Ask"><textarea aria-label="Message" /></AssistantSheet>)
+    const root = screen.getByRole('button', { name: 'Ask' }).parentElement!
+    expect(root.hasAttribute('data-tv-blur')).toBe(false)
+    expect(root.getAttribute('data-side')).toBe('right')
+  })
+
+  it('docks on the left at the width asked for, and tells the page which side', async () => {
+    render(<AssistantSheet label="Ask" side="left" width="400px"><textarea aria-label="Message" /></AssistantSheet>)
+    const root = screen.getByRole('button', { name: 'Ask' }).parentElement!
+    expect(root.getAttribute('data-side')).toBe('left')
+    await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(document.documentElement.dataset.tvSheet).toBe('docked')
+    expect(document.documentElement.dataset.tvSheetSide).toBe('left')
+    expect(document.documentElement.style.getPropertyValue('--tv-sheet-width')).toBe('400px')
+    await userEvent.keyboard('{Escape}')
+    expect(document.documentElement.dataset.tvSheetSide).toBeUndefined()
+  })
+
+  it('floats at the width asked for', async () => {
+    render(<AssistantSheet label="Ask" layout="floating" layoutSwitch={false} width="380px"><textarea aria-label="Message" /></AssistantSheet>)
+    await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    expect(screen.getByRole('dialog').style.getPropertyValue('--tv-float-width')).toBe('380px')
   })
 
   it('floats as a window over the page when asked, still without a backdrop', async () => {
     render(<AssistantSheet label="Ask" layout="floating"><textarea aria-label="Message" /></AssistantSheet>)
-    await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
     const panel = screen.getByRole('dialog')
     expect(panel.className).toContain('tv-sheet-floating')
     expect(panel.getAttribute('aria-modal')).toBe('false')

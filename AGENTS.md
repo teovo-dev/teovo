@@ -159,6 +159,9 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
 - `endpoint` must match the prefix where you mounted `teovo.fetch`.
 - `userKey` (the signed-in user's id) keeps drafts, typed phrases and the open conversation per person in this
   browser. Call `forgetAssistant()` from `@teovo/react` when someone signs out, so the next person on the device starts clean.
+- The chat starts open on wide screens, where it sits beside the page (closed on phones, where it would cover it), so
+  make room for it: `html[data-tv-sheet="docked"] .app { margin-right: var(--tv-sheet-width) }`. `defaultOpen={false}`
+  on the provider keeps it closed until the person asks.
 - `onAction` gets `navigate` with `args.to` always a path inside the app (Teovo drops any other). Hand it to the
   app's router only, never to `window.location` or `window.open`.
 - Props are documented in `packages/react/src/provider.tsx`, `panel.tsx`, `sheet.tsx` and `header.tsx`.

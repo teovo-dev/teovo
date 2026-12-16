@@ -42,7 +42,7 @@
 .tv-panel :focus-visible, .tv-sheet :focus-visible { outline: 2px solid var(--tv-accent); outline-offset: 2px; }
 
 .tv-messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; padding: 16px; overscroll-behavior: contain; }
-.tv-welcome { margin: auto; max-width: 280px; text-align: center; color: var(--tv-muted); }
+.tv-welcome { margin: auto; max-width: 280px; text-align: center; color: var(--tv-muted); font-family: var(--tv-heading-font, inherit); }
 .tv-message { display: flex; flex-direction: column; gap: 10px; max-width: 85%; }
 .tv-user { align-self: flex-end; align-items: flex-end; }
 .tv-user .tv-text { background: var(--tv-user-bg); border-radius: var(--tv-radius) var(--tv-radius) 4px var(--tv-radius); padding: 8px 14px; }
@@ -85,10 +85,20 @@
 .tv-icon-sm { width: 28px; height: 28px; border-radius: 8px; }
 .tv-icon-sm svg { width: 15px; height: 15px; }
 .tv-msg-actions .tv-icon[aria-pressed='true'] { color: var(--tv-accent); background: color-mix(in srgb, var(--tv-accent) 12%, transparent); }
+/* Each button says what it does at once on hover or keyboard focus, from its aria-label (the browser's own tooltip
+   takes a second or more). Not on touch screens, where there is no hover. */
+.tv-msg-actions .tv-icon[aria-label] { position: relative; }
+.tv-msg-actions .tv-icon[aria-label]::after {
+  content: attr(aria-label); position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 5;
+  white-space: nowrap; padding: 4px 8px; border-radius: 6px; background: var(--tv-fg); color: var(--tv-bg);
+  font-size: 12px; font-weight: 500; line-height: 1.3; pointer-events: none; opacity: 0; transition: opacity 0.12s;
+}
+.tv-msg-actions .tv-icon[aria-label]:hover::after, .tv-msg-actions .tv-icon[aria-label]:focus-visible::after { opacity: 1; transition-delay: 0.2s; }
+@media (hover: none) { .tv-msg-actions .tv-icon[aria-label]::after { display: none; } }
 .tv-editing { align-self: stretch; max-width: 100%; gap: 6px; }
 .tv-editing textarea { width: 100%; resize: vertical; border: 1px solid var(--tv-accent); border-radius: 12px; padding: 8px 12px; background: var(--tv-bg); font: inherit; color: inherit; }
 .tv-edit-buttons { display: flex; justify-content: flex-end; gap: 8px; }
-.tv-btn.tv-btn-primary { background: var(--tv-accent); color: var(--tv-accent-text); border-color: transparent; }
+.tv-btn.tv-btn-primary { background: var(--tv-accent-fill, var(--tv-accent)); color: var(--tv-accent-text); border-color: transparent; }
 .tv-btn.tv-btn-primary:hover:not(:disabled) { filter: brightness(1.08); }
 .tv-edit-note { margin: 0; font-size: 0.75em; color: var(--tv-muted); text-align: right; }
 
@@ -99,8 +109,8 @@
   transition: background 0.15s, border-color 0.15s;
 }
 .tv-card-buttons button:hover:not(:disabled), .tv-choices-options button:hover:not(:disabled), .tv-action:hover, .tv-card-done button:hover { background: var(--tv-subtle); }
-.tv-card-buttons button:first-child, .tv-form button[type='submit'], .tv-pick-bar button { background: var(--tv-accent); color: var(--tv-accent-text); border-color: transparent; }
-.tv-card-buttons button:first-child:hover:not(:disabled), .tv-form button[type='submit']:hover:not(:disabled), .tv-pick-bar button:hover:not(:disabled) { filter: brightness(1.08); background: var(--tv-accent); }
+.tv-card-buttons button:first-child, .tv-form button[type='submit'], .tv-pick-bar button { background: var(--tv-accent-fill, var(--tv-accent)); color: var(--tv-accent-text); border-color: transparent; }
+.tv-card-buttons button:first-child:hover:not(:disabled), .tv-form button[type='submit']:hover:not(:disabled), .tv-pick-bar button:hover:not(:disabled) { filter: brightness(1.08); background: var(--tv-accent-fill, var(--tv-accent)); }
 .tv-action { align-self: flex-start; color: var(--tv-accent); }
 .tv-card-done button { min-height: 28px; padding: 0 10px; font-size: 0.875em; }
 
@@ -294,9 +304,10 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
   font: inherit; font-size: 0.8125em; font-weight: 500; text-overflow: ellipsis; cursor: pointer; transition: background 0.15s, color 0.15s;
 }
 .tv-mode:hover, .tv-mode:focus-visible { background: var(--tv-subtle); color: var(--tv-fg); }
-.tv-send {
+/* .tv-panel in front, or `.tv-panel button { color: inherit }` wins and the arrow takes the text colour. */
+.tv-panel .tv-send {
   margin-left: auto; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%;
-  border: 0; background: var(--tv-accent); color: var(--tv-accent-text); transition: filter 0.15s, opacity 0.15s;
+  border: 0; background: var(--tv-accent-fill, var(--tv-accent)); color: var(--tv-accent-text); transition: filter 0.15s, opacity 0.15s;
 }
 .tv-send:hover:not(:disabled) { filter: brightness(1.08); }
 .tv-panel .tv-send:disabled { opacity: 0.35; }
@@ -307,7 +318,7 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-memory { padding: 12px 16px; overflow-y: auto; }
 .tv-report { padding: 12px 16px; overflow-y: auto; }
 .tv-report-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-.tv-report-title { margin: 0; font-size: 1.1em; }
+.tv-report-title { margin: 0; font-size: 1.1em; font-family: var(--tv-heading-font, inherit); }
 .tv-report-tools { display: flex; align-items: center; gap: 8px; }
 .tv-report-section { margin: 12px 0; }
 .tv-report-section-title { margin: 0 0 6px; font-size: 0.95em; }
@@ -377,22 +388,22 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
    --tv-open-offset: extra room under the open button (e.g. above the app's bottom navigation), set by the app. */
 .tv-sheet-open {
   position: fixed; right: 20px; bottom: calc(20px + var(--tv-open-offset, 0px)); z-index: 1000; display: inline-flex; align-items: center; gap: 8px;
-  background: var(--tv-accent); color: var(--tv-accent-text); border: 0; border-radius: 999px; padding: 12px 18px 12px 14px;
-  font: inherit; font-weight: 600; cursor: pointer; box-shadow: 0 6px 20px rgb(0 0 0 / 0.18), 0 2px 4px rgb(0 0 0 / 0.08);
+  background: var(--tv-accent-fill, var(--tv-accent)); color: var(--tv-accent-text); border: 0; border-radius: 999px; padding: 12px 18px 12px 14px;
+  font: inherit; font-weight: 600; cursor: pointer; box-shadow: var(--tv-shadow, 0 6px 20px rgb(0 0 0 / 0.18), 0 2px 4px rgb(0 0 0 / 0.08));
   transition: transform 0.15s, box-shadow 0.15s;
 }
 /* Hidden while the chat is open (the display above would otherwise win over the hidden attribute). */
 .tv-sheet-open[hidden] { display: none; }
-.tv-sheet-open:hover { transform: translateY(-1px); box-shadow: 0 10px 28px rgb(0 0 0 / 0.22), 0 2px 4px rgb(0 0 0 / 0.08); }
+.tv-sheet-open:hover { transform: translateY(-1px); box-shadow: var(--tv-shadow, 0 10px 28px rgb(0 0 0 / 0.22), 0 2px 4px rgb(0 0 0 / 0.08)); }
 .tv-sheet-open svg { width: 18px; height: 18px; }
 .tv-sheet-backdrop { position: fixed; inset: 0; z-index: 1000; background: rgb(15 18 25 / 0.35); animation: tv-fade 0.2s ease-out; }
 .tv-sheet {
   position: fixed; z-index: 1001; top: 0; right: 0; bottom: 0; width: min(500px, 100vw); background: var(--tv-bg); color: var(--tv-fg);
-  display: flex; flex-direction: column; box-shadow: -8px 0 32px rgb(0 0 0 / 0.16); font-family: var(--tv-font); font-size: 15px;
+  display: flex; flex-direction: column; box-shadow: var(--tv-shadow, -8px 0 32px rgb(0 0 0 / 0.16)); font-family: var(--tv-font); font-size: 15px;
   animation: tv-slide-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .tv-sheet-header { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 8px 8px 8px 16px; border-bottom: 1px solid var(--tv-border); }
-.tv-sheet-title { flex: 1; min-width: 0; font-weight: 600; }
+.tv-sheet-title { flex: 1; min-width: 0; font-weight: 600; font-family: var(--tv-heading-font, inherit); }
 .tv-sheet-close {
   flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px;
   background: none; border: 0; color: var(--tv-muted); cursor: pointer;
@@ -402,29 +413,45 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-sheet-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .tv-sheet-body > .tv-panel { flex: 1; min-height: 0; }
 /* Docked beside the page: no backdrop, so a line and a soft shadow mark the edge. */
-.tv-sheet-docked { border-left: 1px solid var(--tv-border); box-shadow: -4px 0 18px rgb(0 0 0 / 0.06); }
+.tv-sheet-docked { border-left: 1px solid var(--tv-border); box-shadow: var(--tv-shadow, -4px 0 18px rgb(0 0 0 / 0.06)); }
 /* Floating: a full-height window held off the edges, over the page (which doesn't make room for it). */
 .tv-sheet-floating {
-  top: 12px; right: 12px; bottom: 12px; width: min(440px, calc(100vw - 24px));
+  top: 12px; right: 12px; bottom: 12px; width: min(var(--tv-float-width, 440px), calc(100vw - 24px));
   border: 1px solid var(--tv-border); border-radius: 16px; overflow: hidden; transform-origin: right center;
-  box-shadow: 0 16px 48px rgb(0 0 0 / 0.18), 0 2px 8px rgb(0 0 0 / 0.06); animation-name: tv-pop;
+  box-shadow: var(--tv-shadow, 0 16px 48px rgb(0 0 0 / 0.18), 0 2px 8px rgb(0 0 0 / 0.06)); animation-name: tv-pop;
 }
 @keyframes tv-pop { from { transform: translateX(16px) scale(0.98); opacity: 0; } }
 @keyframes tv-fade { from { opacity: 0; } }
 @keyframes tv-slide-in { from { transform: translateX(24px); opacity: 0; } }
 @keyframes tv-slide-up { from { transform: translateY(32px); opacity: 0; } }
+/* side: 'left' mirrors the sheet, its shadows and the open button. The phone rules below override it. */
+.tv-sheet-root[data-side='left'] .tv-sheet { right: auto; left: 0; box-shadow: var(--tv-shadow, 8px 0 32px rgb(0 0 0 / 0.16)); animation-name: tv-slide-in-left; }
+.tv-sheet-root[data-side='left'] .tv-sheet-docked { border-left: 0; border-right: 1px solid var(--tv-border); box-shadow: var(--tv-shadow, 4px 0 18px rgb(0 0 0 / 0.06)); }
+.tv-sheet-root[data-side='left'] .tv-sheet-floating { right: auto; left: 12px; transform-origin: left center; box-shadow: var(--tv-shadow, 0 16px 48px rgb(0 0 0 / 0.18), 0 2px 8px rgb(0 0 0 / 0.06)); animation-name: tv-pop-left; }
+.tv-sheet-root[data-side='left'] .tv-sheet-open { right: auto; left: 20px; }
+@keyframes tv-slide-in-left { from { transform: translateX(-24px); opacity: 0; } }
+@keyframes tv-pop-left { from { transform: translateX(-16px) scale(0.98); opacity: 0; } }
 @media (max-width: 640px) {
   .tv-sheet {
-    top: auto; left: 0; width: 100vw; height: 88vh; height: 88dvh; border-radius: 18px 18px 0 0; box-shadow: 0 -8px 32px rgb(0 0 0 / 0.18);
+    top: auto; left: 0; width: 100vw; height: 88vh; height: 88dvh; border-radius: 18px 18px 0 0; box-shadow: var(--tv-shadow, 0 -8px 32px rgb(0 0 0 / 0.18));
     padding-bottom: env(safe-area-inset-bottom); animation-name: tv-slide-up;
   }
   .tv-sheet-header { position: relative; padding-top: 14px; }
   .tv-sheet-header::before { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--tv-border); }
   .tv-sheet-open { right: 16px; bottom: calc(16px + var(--tv-open-offset, 0px) + env(safe-area-inset-bottom)); }
   .tv-sheet-floating { right: 0; bottom: 0; border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
+  .tv-sheet-root[data-side='left'] .tv-sheet-floating { left: 0; }
+  .tv-sheet-root[data-side='left'] .tv-sheet-open { left: 16px; }
+  .tv-sheet-root[data-side='left'] .tv-sheet { box-shadow: var(--tv-shadow, 0 -8px 32px rgb(0 0 0 / 0.18)); animation-name: tv-slide-up; }
   /* 16px stops iOS zooming in when the message box gets focus. */
   .tv-composer textarea, .tv-form input, .tv-form select { font-size: 16px; }
 }
+/* blur: frosted glass. Only when set, since a backdrop filter changes how fixed-position children are placed. */
+.tv-sheet-root[data-tv-blur] .tv-sheet, .tv-panel[data-tv-blur]:not(.tv-sheet .tv-panel) {
+  -webkit-backdrop-filter: blur(var(--tv-blur)) saturate(1.3); backdrop-filter: blur(var(--tv-blur)) saturate(1.3);
+}
+/* In the sheet, the window has the background; the panel and header on it stay clear, so a see-through background isn't doubled. */
+.tv-sheet-body > .tv-panel, .tv-sheet .tv-header { background: transparent; }
 @media (prefers-reduced-motion: reduce) { .tv-sheet, .tv-sheet-backdrop { animation: none; } }
 
 /* Tabs an app can put in the sheet header (Chat / History). */
@@ -447,7 +474,7 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-header { display: flex; align-items: center; gap: 6px; min-height: 56px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--tv-border); background: var(--tv-bg); color: var(--tv-fg); font-family: var(--tv-font); }
 .tv-header-mark { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--tv-subtle); color: var(--tv-accent); flex: none; }
 .tv-header-mark svg { width: 15px; height: 15px; }
-.tv-header-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-header-title { flex: 1; min-width: 0; font-weight: 600; font-family: var(--tv-heading-font, inherit); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tv-header-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; background: none; border: 0; color: var(--tv-muted); cursor: pointer; }
 .tv-header-btn:hover, .tv-header-btn[aria-pressed='true'] { background: var(--tv-subtle); color: var(--tv-fg); }
 .tv-header-btn svg { width: 18px; height: 18px; }
@@ -610,10 +637,9 @@ ol.tv-dash-list { counter-reset: q; }
 .tv-messages { position: relative; }
 .tv-day { display: flex; align-items: center; gap: 10px; color: var(--tv-muted); font-size: 0.75em; margin: 4px 0; }
 .tv-day::before, .tv-day::after { content: ''; flex: 1; border-top: 1px solid var(--tv-border); }
-.tv-time { display: block; font-size: 0.7em; color: var(--tv-muted); opacity: 0; transition: opacity 0.15s; margin-top: 2px; }
-.tv-user .tv-time { text-align: right; }
-.tv-message:hover .tv-time, .tv-message:focus-within .tv-time { opacity: 1; }
-@media (hover: none) { .tv-time { opacity: 0.8; } }
+/* In the row of buttons under a reply (beside a user's bubble), so it shows and hides with them and takes no room. */
+.tv-time { font-size: 0.7em; color: var(--tv-muted); white-space: nowrap; padding: 0 6px; }
+.tv-user .tv-time { order: 1; }
 .tv-jump { position: absolute; bottom: 140px; left: 50%; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--tv-border); background: var(--tv-bg); color: inherit; box-shadow: 0 2px 8px rgb(0 0 0 / 0.12); display: grid; place-items: center; cursor: pointer; z-index: 2; }
 .tv-jump svg { width: 16px; height: 16px; }
 .tv-panel { position: relative; }

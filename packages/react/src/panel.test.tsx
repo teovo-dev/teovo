@@ -789,6 +789,38 @@ describe('AssistantPanel', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
+  it('read aloud speaks at once when nothing is playing, and cancels then waits a moment when something is', async () => {
+    const calls: string[] = []
+    let playing = false
+    class Utterance { lang = ''; voice?: { lang: string; name: string }; onstart?: () => void; onend?: () => void; onerror?: () => void; constructor(public text: string) {} }
+    vi.stubGlobal('SpeechSynthesisUtterance', Utterance)
+    vi.stubGlobal('speechSynthesis', {
+      get speaking() { return playing }, pending: false,
+      getVoices: () => [{ lang: 'en-US', name: 'US' }],
+      speak: (u: Utterance) => { calls.push('speak'); u.onstart?.() },
+      cancel: () => { calls.push('cancel') },
+      resume: () => {},
+    })
+    try {
+      const s = server([say('Riya owes $880.')])
+      mount({ fetch: s.fetch })
+      await ask('who owes?')
+      const button = await screen.findByRole('button', { name: 'Read aloud' })
+      vi.useFakeTimers()
+      // Nothing playing: spoken inside the tap (Safari on a phone reads nothing later), with no cancel first.
+      fireEvent.click(button)
+      expect(calls).toEqual(['speak'])
+      fireEvent.click(screen.getByRole('button', { name: 'Stop reading' }))
+      // Something playing (another app's reading): cancelled, then spoken a moment later, as Chrome drops it otherwise.
+      calls.length = 0
+      playing = true
+      fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }))
+      expect(calls).toEqual(['cancel'])
+      act(() => { vi.advanceTimersByTime(200) })
+      expect(calls).toEqual(['cancel', 'speak'])
+    } finally { vi.useRealTimers(); vi.unstubAllGlobals() }
+  })
+
   it('read aloud that never starts tries the default voice, then says so and frees the button', async () => {
     const tried: { lang: string; voice?: string }[] = []
     let starts = false
@@ -1198,7 +1230,7 @@ describe('AssistantPanel', () => {
 describe('the name and the credit line', () => {
   it("takes the assistant's name from the server's config for the open button, and shows Powered by Teovo", async () => {
     const s = server([say('hi')], true, {}, { name: 'Teovo' })
-    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} defaultOpen={false}><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
     const open = await screen.findByRole('button', { name: 'Ask Teovo' })
     expect(open.querySelector('svg')).toBeTruthy()   // the AI sparkle by default
     await userEvent.click(open)
@@ -1281,12 +1313,37 @@ describe('chat UI the SDK owns', () => {
   it('ask() opens the chat and sends, from a button anywhere in the app', async () => {
     const s = server([say('Sales are ₹950.')])
     function Chip() { const { ask: send } = useAssistant(); return <button type="button" onClick={() => void send('How are sales?')}>Sales chip</button> }
-    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><Chip /><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} defaultOpen={false}><Chip /><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
     expect(screen.queryByRole('dialog')).toBeNull()
     await userEvent.click(screen.getByRole('button', { name: 'Sales chip' }))
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(await screen.findByText('Sales are ₹950.')).toBeTruthy()
     expect(s.bodies.at(-1).message.parts[0].text).toBe('How are sales?')
+  })
+
+  it('starts open beside the page without taking the keyboard, and a close is remembered for the tab', async () => {
+    const s = server([say('hi')])
+    const app = () => <AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>
+    const first = render(app())
+    const panel = screen.getByRole('dialog')
+    expect(panel.getAttribute('aria-modal')).toBe('false')
+    expect(panel.contains(document.activeElement)).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Close assistant' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    first.unmount()
+    // A reload in the same tab: it stays closed, as the person left it.
+    render(app())
+    expect(screen.queryByRole('dialog')).toBeNull()
+    sessionStorage.removeItem('teovo:open')
+  })
+
+  it('stays closed at the start where the chat would cover the page, unless the app says defaultOpen', async () => {
+    const s = server([say('hi')])
+    const first = render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantSheet modal><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    first.unmount()
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} defaultOpen><AssistantSheet modal><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    expect(screen.getByRole('dialog').getAttribute('aria-modal')).toBe('true')
   })
 
   it('closes a chat that covers the screen when one of its buttons opens a screen', async () => {

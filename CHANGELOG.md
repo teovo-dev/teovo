@@ -1,12 +1,63 @@
 # Changelog
 
-## Unreleased
+## 0.2.14
+
+### Added
+
+- **More of the look comes from the app's design.** New `theme` fields: `accentFill` fills the send button, the open
+  button, Confirm and other primary buttons with any CSS background, so a gradient works (`accent` stays a colour for
+  links, focus rings and charts); `blur` frosts what is behind a see-through `background`, and is off unless set;
+  `shadow` replaces the sheet's and the open button's shadows; `headingFont` sets the header title, the welcome text
+  and report titles; and `subtle`, `error`, `success` and `warning` set the matching colours. Every default is
+  unchanged.
+- **The sheet can sit on the left.** `<AssistantSheet side="left">` docks, floats and puts its open button on the left
+  on wide screens; phones keep the bottom sheet. While it is open beside the page, `<html>` gets
+  `data-tv-sheet-side`, so the page can make room on that side. `width` sets the docked panel's and the floating
+  window's width (default 440px).
+
+### Changed
+
+- Inside the sheet, the panel and its header no longer paint their own background over the window's, so a
+  see-through `background` isn't doubled. With an opaque background nothing looks different.
+
+## 0.2.13
+
+### Changed
+
+- **Save as a picture looks like the chat.** The picture of a reply is now a copy of the reply as the panel shows it:
+  the same fonts, colours, cards, tables and charts, without its buttons, time, steps or export links. Where it can't
+  be copied (a drawing in a frame, a browser that refuses), it is drawn from the reply's pieces as before.
+  `elementPicture(el, { name, date })` is exported.
+
+### Fixed
+
+- **The buttons under a reply say what they do at once.** Hovering or tabbing to one shows its name right away; the
+  browser's own tooltip took a second or more.
+- **Read aloud stayed silent in Chrome.** It cancelled any reading and spoke straight after, and Chrome drops an
+  utterance spoken right after `cancel()`. It now cancels only when something is playing and then waits a moment, and
+  otherwise speaks inside the tap (Safari on a phone reads nothing later).
+
+## 0.2.12
+
+### Changed
+
+- **The chat starts open.** With `AssistantSheet`, the chat is now open when the app loads wherever it sits beside
+  the page (wide screens, docked or floating), so people see the assistant without finding its button. It stays
+  closed at the start where it would cover the page (phones, or `modal` set to true), and it takes no keyboard focus
+  when it opens this way. A person who closes it keeps it closed for that browser tab. To keep the old behaviour, set
+  `defaultOpen={false}` on `AssistantProvider`; `defaultOpen` (true) still opens it everywhere. If the app's layout
+  doesn't make room for the docked panel yet, add
+  `html[data-tv-sheet="docked"] .app { margin-right: var(--tv-sheet-width) }`.
 
 ### Fixed
 
 - **CSV files from Windows can be attached.** Windows names a `.csv` as an old Excel sheet
   (`application/vnd.ms-excel`) when Excel is installed, so the panel refused it even with `DOCUMENT_TYPES` on. The
   panel now sends a `.csv` with that type as `text/csv`; an `.xls` keeps its type.
+- **No empty line under each message.** The time of a message took a line of its own, hidden until the pointer was
+  over it, which left a gap above the buttons. It now sits in the row of buttons and shows with them.
+- **The send arrow keeps its colour.** `.tv-panel button { color: inherit }` outranked `.tv-send`, so the arrow took
+  the text colour (dark on a dark accent) and ignored `accentText`.
 
 ## 0.2.11
 

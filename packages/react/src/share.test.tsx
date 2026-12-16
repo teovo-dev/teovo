@@ -6,7 +6,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AssistantPanel, AssistantProvider, fileName, fillPrintDoc, paintBlocks, printBlocks, replyBlocks, shareFile, sheetCsv, textBlocks, viewBlocks, viewSheet, type Block, type TeovoMessage } from './index'
+import { AssistantPanel, AssistantProvider, elementPicture, fileName, fillPrintDoc, paintBlocks, printBlocks, replyBlocks, shareFile, sheetCsv, textBlocks, viewBlocks, viewSheet, type Block, type TeovoMessage } from './index'
 
 const inr = { locale: 'en-IN', currency: 'INR', timeZone: 'Asia/Kolkata' }
 const unpaid = { title: 'Unpaid', columns: [{ key: 'name', label: 'Customer' }, { key: 'due', label: 'Due', format: 'money' as const }, { key: 'on', label: 'Since', format: 'date' as const }],
@@ -296,5 +296,29 @@ describe('in the panel', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
     await userEvent.click(screen.getByRole('button', { name: 'Save as a picture' }))
     expect((await screen.findByRole('alert')).textContent).toBe('This browser can’t make a picture.')
+  })
+
+  it('copies the reply as the chat shows it into the picture, without its buttons, time or export links', async () => {
+    document.body.innerHTML = `<div class="tv-message" style="width:300px"><div class="tv-text"><p>Total sales are <strong>$363</strong>.</p></div>
+      <div class="tv-view"><div class="tv-view-export"><button>CSV</button></div></div>
+      <div class="tv-msg-actions"><button aria-label="Copy">C</button><time class="tv-time">9:29 pm</time></div></div>`
+    let markup = ''
+    vi.spyOn(XMLSerializer.prototype, 'serializeToString').mockImplementation(function (n: Node) { markup = (n as Element).outerHTML; return markup })
+    const draw = vi.fn()
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ scale: () => {}, drawImage: draw } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb: BlobCallback) => cb(new Blob(['png'], { type: 'image/png' })))
+    const loads = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!
+    vi.spyOn(HTMLImageElement.prototype, 'src', 'set').mockImplementation(function (this: HTMLImageElement, v: string) { loads.set!.call(this, v); setTimeout(() => this.onload?.(new Event('load'))) })
+    const blob = await elementPicture(document.querySelector<HTMLElement>('.tv-message')!, { name: 'Teovo', date: '13 Dec 2026' })
+    expect(blob.type).toBe('image/png')
+    expect(draw).toHaveBeenCalled()
+    expect(markup).toContain('Total sales are <strong')
+    expect(markup).toContain('Teovo')
+    expect(markup).not.toContain('9:29 pm')
+    expect(markup).not.toContain('CSV')
+    expect(markup).not.toContain('aria-label="Copy"')
+    // Never the page's own markup by reference: every element carries its look in a style of its own.
+    expect(markup).toMatch(/<p style="[^"]+"/)
+    document.body.innerHTML = ''
   })
 })
