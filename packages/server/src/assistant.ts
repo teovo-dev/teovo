@@ -775,6 +775,39 @@ export function doneSoFar(partial: UIMessage, card: (c: StoredCard) => string): 
     `Carry on from there: don't call those tools again for the same thing, and don't prepare those cards again.]`
 }
 
+/**
+ * Messages with every tool call and result told in words, for a turn with no tools: a model given tool calls in its
+ * history tends to make another one, even when told not to. Text, pictures and files stay as they are; outside text
+ * keeps its fence (it is in the tool results as they were sent).
+ */
+export function inWords(messages: ModelMessage[]): ModelMessage[] {
+  const clip = (v: unknown) => { const t = typeof v === 'string' ? v : JSON.stringify(v) ?? ''; return t.length > 2000 ? `${t.slice(0, 2000)}…` : t }
+  const out: ModelMessage[] = []
+  const add = (role: 'user' | 'assistant', text: string) => {
+    if (!text.trim()) return
+    const last = out.at(-1)
+    if (last && last.role === role && typeof last.content === 'string') last.content = `${last.content}\n${text}`
+    else out.push({ role, content: text })
+  }
+  for (const m of messages) {
+    if (m.role === 'system') out.push(m)
+    else if (m.role === 'user') {
+      if (typeof m.content === 'string') add('user', m.content)
+      else if (m.content.every((p) => p.type === 'text')) add('user', m.content.map((p) => (p as { text: string }).text).join('\n'))
+      else out.push(m)
+    } else if (m.role === 'assistant') {
+      if (typeof m.content === 'string') { add('assistant', m.content); continue }
+      add('assistant', m.content.map((p) => p.type === 'text' ? p.text
+        : p.type === 'tool-call' ? `[You called ${p.toolName} with ${clip(p.input)}]`
+        : '').filter(Boolean).join('\n'))
+    } else if (m.role === 'tool') {
+      add('user', m.content.map((p) => p.type === 'tool-result'
+        ? `[From the app: ${p.toolName} returned ${clip((p.output as { value?: unknown }).value ?? p.output)}]` : '').filter(Boolean).join('\n'))
+    }
+  }
+  return out
+}
+
 /** The message a stream of chunks builds, as the panel would show it. */
 async function messageOf(chunks: Chunk[]): Promise<UIMessage | undefined> {
   let last: UIMessage | undefined
@@ -2075,7 +2108,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             inputSchema: z.object({ questions: z.array(z.string()).describe('Each under 60 characters, in the user\'s words, e.g. "Who else owes money?"') }),
             execute: async ({ questions }) => {
               followUps = [...new Set(questions.map((q) => q.replace(/\s+/g, ' ').trim()).filter((q) => q.length >= 3 && q.length <= 60))].slice(0, 3)
-              return 'Shown as buttons under your answer.'
+              return 'Shown as buttons under your answer. If you have not written your answer yet, write it now.'
             },
           })
         }
@@ -2272,6 +2305,11 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         // replayed steps (a provider that won't take another try's tool calls back), and is not shown (see below).
         let guardReplay = Boolean(rc.partial)
         let replayRefused = false
+        // The follow-ups come with the final answer, so the reply ends there, but only once it has words: Gemini often
+        // calls suggest_follow_ups together with its look-ups and no text, and stopping then left every reply to the
+        // ask-again below (an extra model call each time). Without words yet, it carries on and writes them.
+        const calledFollowUps = hasToolCall('suggest_follow_ups')
+        const followUpsWithWords = (o: Parameters<typeof calledFollowUps>[0]) => calledFollowUps(o) && o.steps.some((st) => st.text.trim() !== '')
         const run = (messages: ModelMessage[], carriesOn = false) => {
           // Messages sent mid-reply (midReply 'join') are steered into this generation at its next step.
           const steering = createSteering()
@@ -2289,7 +2327,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             // Every call answered and no empty model turn at the end: either one makes the request fail (see readyForModel).
             messages: readyForModel(messages),
             tools,
-            stopWhen: [({ steps: st }) => overLimit(base + st.length, feesBase + roundFees(st)), () => Boolean(outOf), hasToolCall('suggest_follow_ups')],
+            stopWhen: [({ steps: st }) => overLimit(base + st.length, feesBase + roundFees(st)), () => Boolean(outOf), followUpsWithWords],
             onStepFinish: counted,
             prepareStep,
             // First output is timed by fallbackModel (per model, so a stalled one hands over to the next); the SDK
@@ -2426,8 +2464,10 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
               model: current(), system: `${system}\n\nYou have what you need from the tools above. Now answer the user in words; do not call tools.`,
               // A short turn asking for the answer: Gemini (flash-lite most of all) often ends again in silence when only
               // the system prompt changes. It goes to the model only; nothing is stored.
-              messages: readyForModel([...sofar, { role: 'user', content: 'Answer my last message in words now, from the tool results above.' }]),
-              tools, toolChoice: 'none', maxRetries: 1, abortSignal: signal, onStepFinish: counted,
+              // No tools at all, and the tool calls told as notes: Gemini ignores toolChoice 'none' and calls a tool anyway
+              // (most of all after a step limit cut its look-ups short), which ended this ask in silence too.
+              messages: inWords([...sofar, { role: 'user', content: 'Answer my last message in words now, from the tool results above.' }]),
+              maxRetries: 1, abortSignal: signal, onStepFinish: counted,
               timeout: { chunkMs: timeouts.chunkMs, totalMs: timeouts.totalMs },
             })
             results.push(again)

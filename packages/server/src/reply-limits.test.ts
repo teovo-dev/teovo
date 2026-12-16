@@ -14,11 +14,11 @@ const staff: Identity = { tenantId: 'site', userId: 'ravi', role: 'staff' }
 const usage = { inputTokens: { total: 1000, noCache: 1000, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 100, text: 100, reasoning: undefined } }
 const stream = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
 const fin = (unified: string) => ({ type: 'finish', finishReason: { unified, raw: undefined }, usage })
-/** A model that calls the lookup tool until it is given no tools, then answers. */
+/** A model that calls the lookup tool until it is told to use none or given none, then answers. */
 function busyModel() {
   return new MockLanguageModelV4({
     modelId: 'gemini-test',
-    doStream: async ({ toolChoice }) => (toolChoice?.type === 'none'
+    doStream: async ({ toolChoice, tools }) => (toolChoice?.type === 'none' || !tools?.length
       ? stream([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Here is what I found so far.' }, { type: 'text-end', id: 't' }, fin('stop')])
       : stream([{ type: 'tool-call', toolCallId: `c${Math.random()}`, toolName: 'look', input: '{}' }, fin('tool-calls')])) as never,
   })
@@ -60,8 +60,8 @@ describe('reply limits', () => {
     const out = await chat(a.teovo, 'dig')
     expect(out.text).toBe('Here is what I found so far.')
     // After 2 steps (0.004) it is under 80% (0.0048); after 3 (0.006) it is at the limit and stops, and the reply is
-    // asked for its answer in words, with no tools.
-    expect(a.model.doStreamCalls.map((c) => c.toolChoice?.type)).toEqual(['auto', 'auto', 'auto', 'none'])
+    // asked for its answer in words, with no tools at all.
+    expect(a.model.doStreamCalls.map((c) => (c.tools?.length ? c.toolChoice?.type : 'no tools'))).toEqual(['auto', 'auto', 'auto', 'no tools'])
     expect(a.limitSteps()[0]).toMatchObject({ name: 'cost', error: 'It stopped at 0.006 in model fees (the limit is 0.006).' })
     expect(a.hits[0]).toMatchObject({ scope: 'reply', unit: 'cost', limit: 0.006 })
   })

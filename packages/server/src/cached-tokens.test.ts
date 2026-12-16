@@ -16,7 +16,7 @@ function app(extra: Partial<AssistantConfig> = {}) {
   const storage = memoryStorage()
   const model = new MockLanguageModelV4({
     modelId: 'gemini-test',
-    doStream: async ({ toolChoice }) => (toolChoice?.type === 'none'
+    doStream: async ({ toolChoice, tools }) => (toolChoice?.type === 'none' || !tools?.length
       ? stream([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Done.' }, { type: 'text-end', id: 't' }, fin('stop')])
       : stream([{ type: 'tool-call', toolCallId: `c${Math.random()}`, toolName: 'look', input: '{}' }, fin('tool-calls')])) as never,
   })
@@ -41,10 +41,10 @@ describe('cached input tokens', () => {
     // With cachedInput: 200 × 1 + 800 × 0.25 + 100 × 10 = 1,400 per million a step, so 0.004 is passed after 3 steps.
     const cheap = app({ replyLimits: { cost: 0.004, prices: { 'gemini-test': { input: 1, cachedInput: 0.25, output: 10 } } } })
     await chat(cheap.teovo, 'dig')
-    expect(cheap.model.doStreamCalls.map((c) => c.toolChoice?.type)).toEqual(['auto', 'auto', 'auto', 'none'])
+    expect(cheap.model.doStreamCalls.map((c) => (c.tools?.length ? c.toolChoice?.type : 'no tools'))).toEqual(['auto', 'auto', 'auto', 'no tools'])
     // Without it every input token costs 1: 2,000 per million a step, so 0.004 is reached after 2.
     const full = app({ replyLimits: { cost: 0.004, prices: { 'gemini-test': { input: 1, output: 10 } } } })
     await chat(full.teovo, 'dig')
-    expect(full.model.doStreamCalls.map((c) => c.toolChoice?.type)).toEqual(['auto', 'auto', 'none'])
+    expect(full.model.doStreamCalls.map((c) => (c.tools?.length ? c.toolChoice?.type : 'no tools'))).toEqual(['auto', 'auto', 'no tools'])
   })
 })
