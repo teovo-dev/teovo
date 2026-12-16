@@ -137,6 +137,9 @@ Or without a container: `npm ci && npm run build`, then in `examples/shop` `npm 
 The page and the API are one origin, so `allowedOrigins` stays at its default and the host only needs to put HTTPS
 in front. Things to know:
 
+- **It sleeps when nobody is looking.** The page reads the shop once a second only while its tab is shown and
+  someone has touched it in the last 2 minutes, so on a host that bills by the request or by running time (Cloud
+  Run, Fly machines) a forgotten tab costs nothing.
 - **One instance.** The shops and the day's counts live in the process's memory. Two instances would give a visitor
   two different shops, and each its own caps. Keep it at one, always on (a host that puts the process to sleep is
   fine: visitors start from a fresh shop when it wakes).
