@@ -65,14 +65,14 @@ describe('visitors: a tenant and a shop each, held for a while', () => {
     const a = arrive(demo), b = arrive(demo, '2.2.2.2')
     const who = (cookie: string | null, user?: string) => demo.identify(new Request('https://demo.test/api', { headers: { ...(cookie ? { cookie } : {}), ...(user ? { 'x-demo-user': user } : {}) } }))
     const owner = who(a.cookie)!, staff = who(a.cookie, 'staff')!, other = who(b.cookie)!
-    expect(owner).toEqual({ tenantId: `demo-${a.id}`, userId: 'demo-owner', role: 'owner' })
-    expect(staff).toEqual({ tenantId: `demo-${a.id}`, userId: 'demo-staff', role: 'staff' })
+    expect(owner).toEqual({ tenantId: `guest-${a.id}`, userId: 'guest-owner', role: 'owner' })
+    expect(staff).toEqual({ tenantId: `guest-${a.id}`, userId: 'guest-staff', role: 'staff' })
     expect(other.tenantId).not.toBe(owner.tenantId)
     expect(who(null)).toBeNull()
     expect(who(`${COOKIE}=made-up.signature`)).toBeNull()
     expect(demo.shopOf(owner.tenantId)).toBe(demo.shopOf(staff.tenantId))
     expect(demo.shopOf(owner.tenantId)).not.toBe(demo.shopOf(other.tenantId))
-    expect(() => demo.shopOf('demo-shop-of-someone')).not.toThrow()   // a fresh shop, never someone else's
+    expect(() => demo.shopOf('guest-of-nobody-yet')).not.toThrow()   // a fresh shop, never someone else's
     expect(() => demo.shopOf('another-tenant')).toThrow()
   })
 
@@ -80,26 +80,26 @@ describe('visitors: a tenant and a shop each, held for a while', () => {
     let t = 0
     const demo = make({ idleMs: 1000, now: () => t })
     const a = arrive(demo)
-    const first = demo.shopOf(`demo-${a.id}`)
+    const first = demo.shopOf(`guest-${a.id}`)
     first.addExpense({ amount: 1, vendor: 'Before' })
     t = 500
     const b = arrive(demo)
     t = 1200
     expect(demo.sweep()).toBe(1)                                      // a went (1200 idle), b stays (700)
-    expect(demo.shopOf(`demo-${b.id}`).expenses.length).toBe(first.expenses.length - 1)
-    const again = demo.shopOf(`demo-${a.id}`)
+    expect(demo.shopOf(`guest-${b.id}`).expenses.length).toBe(first.expenses.length - 1)
+    const again = demo.shopOf(`guest-${a.id}`)
     expect(again).not.toBe(first)
     expect(again.expenses.some((e) => e.vendor === 'Before')).toBe(false)
   })
 
   it('holds at most maxVisitors shops: the one used longest ago goes first', () => {
     const demo = make({ maxVisitors: 2, visitorsPerIp: 10 })
-    const a = arrive(demo), b = arrive(demo), shopA = demo.shopOf(`demo-${a.id}`), shopB = demo.shopOf(`demo-${b.id}`)
+    const a = arrive(demo), b = arrive(demo), shopA = demo.shopOf(`guest-${a.id}`), shopB = demo.shopOf(`guest-${b.id}`)
     demo.visitor(a.cookie, '1.1.1.1')                                 // a was used last, so b is the oldest
     arrive(demo)
     expect(demo.state().visitors).toBe(2)
-    expect(demo.shopOf(`demo-${a.id}`)).toBe(shopA)
-    expect(demo.shopOf(`demo-${b.id}`)).not.toBe(shopB)
+    expect(demo.shopOf(`guest-${a.id}`)).toBe(shopA)
+    expect(demo.shopOf(`guest-${b.id}`)).not.toBe(shopB)
   })
 
   it('one address starts only so many visitors a day', () => {
@@ -138,14 +138,14 @@ describe('the caps', () => {
 
   it('money set aside for replies being written counts, and is let go when they end', async () => {
     const demo = make({ dailyUsd: 0.005 })
-    const r = (runId: string, first = true, amount = 0.002) => demo.spend.reserve({ identity: { tenantId: 'demo-x', userId: 'demo-owner', role: 'owner' }, runId, threadId: 't', amount, first })
+    const r = (runId: string, first = true, amount = 0.002) => demo.spend.reserve({ identity: { tenantId: 'guest-x', userId: 'guest-owner', role: 'owner' }, runId, threadId: 't', amount, first })
     expect(await r('a')).toBe(true)
     expect(await r('a')).toBe(true)                // the same reply asked again holds once
     expect(await r('b')).toBe(true)
     expect(await r('b', false)).toBe(false)        // 0.004 held + 0.002 more would pass the cap: the reply ends there
     expect(await r('c')).toBe(true)                // 0.004 held is still under it
     expect(await r('d')).toMatch(/for today/)      // 0.006 held is not
-    for (const runId of ['a', 'b', 'c']) await demo.spend.settle({ identity: { tenantId: 'demo-x', userId: 'demo-owner', role: 'owner' }, runId, threadId: 't', status: 'done', used: {}, held: 0 })
+    for (const runId of ['a', 'b', 'c']) await demo.spend.settle({ identity: { tenantId: 'guest-x', userId: 'guest-owner', role: 'owner' }, runId, threadId: 't', status: 'done', used: {}, held: 0 })
     expect(demo.state().held).toBe(0)
     expect(await r('e')).toBe(true)
   })
@@ -192,16 +192,16 @@ describe('the assistant in the public demo', () => {
     const demo = make()
     const a = arrive(demo), b = arrive(demo, '2.2.2.2')
     const { teovo, as, post, get } = app(demo, [callTool('restock', { qty: 5 }), say('Ready.')])
-    const before = demo.shopOf(`demo-${a.id}`).products[0]!.stock
+    const before = demo.shopOf(`guest-${a.id}`).products[0]!.stock
     const r = await chat(teovo, 'we baked 5', as(a))
     expect(r.cards).toHaveLength(1)
     // The other visitor can't open the conversation or confirm the card.
     expect((await get(b, `threads/${r.threadId}`)).status).toBe(404)
     expect((await post(b, `cards/${r.cards[0]!.id}/confirm`)).status).toBe(404)
-    expect(demo.shopOf(`demo-${a.id}`).products[0]!.stock).toBe(before)
+    expect(demo.shopOf(`guest-${a.id}`).products[0]!.stock).toBe(before)
     expect((await post(a, `cards/${r.cards[0]!.id}/confirm`)).status).toBe(200)
-    expect(demo.shopOf(`demo-${a.id}`).products[0]!.stock).toBe(before + 5)
-    expect(demo.shopOf(`demo-${b.id}`).products[0]!.stock).toBe(before)
+    expect(demo.shopOf(`guest-${a.id}`).products[0]!.stock).toBe(before + 5)
+    expect(demo.shopOf(`guest-${b.id}`).products[0]!.stock).toBe(before)
     const list = async (v: { cookie: string }) => ((await (await get(v, 'threads')).json()) as { threads: unknown[] }).threads.length
     expect(await list(a)).toBe(1)
     expect(await list(b)).toBe(0)

@@ -41,7 +41,8 @@ export const DEMO_PRICES: Record<string, { input: number; output: number }> = {
 }
 
 export const COOKIE = 'tv_demo'
-const TENANT = 'demo-'
+// Each visitor is a guest: a tenant of their own (their shop), with an owner and a staff user inside it.
+const TENANT = 'guest-'
 const DAY_FULL = 'The demo has answered as much as it may for today. It starts again tomorrow (midnight UTC); to keep going now, run it yourself: github.com/teovo-dev/teovo.'
 const IP_FULL = 'This network has used its share of the demo for today. It starts again tomorrow (midnight UTC).'
 
@@ -128,7 +129,7 @@ export function publicDemo(o: DemoOptions) {
   const tenantOf = (id: string) => TENANT + id
   /** The shop of a visitor's tenant. One whose copy was dropped (idle, a restart, the cap) starts from a fresh one. */
   function shopOf(tenantId: string): Shop {
-    if (!tenantId.startsWith(TENANT)) throw new Error('Not a demo visitor.')
+    if (!tenantId.startsWith(TENANT)) throw new Error('Not a guest of the demo.')
     return touch(tenantId.slice(TENANT.length)).shop
   }
 
@@ -137,7 +138,7 @@ export function publicDemo(o: DemoOptions) {
     const id = read(req.headers.get('cookie'))
     if (!id) return null
     const who = req.headers.get('x-demo-user') === 'staff' ? 'staff' : 'owner'
-    return { tenantId: tenantOf(id), userId: `demo-${who}`, role: who }
+    return { tenantId: tenantOf(id), userId: `guest-${who}`, role: who }
   }
 
   // ---------- The caps ---------------------------------------------------------------------------------------------
@@ -201,7 +202,7 @@ export function publicDemo(o: DemoOptions) {
   const replyLimits: ReplyLimits = { steps: 6, seconds: 60, cost: 0.03, prices }
 
   return {
-    read, visit, visitor, identify, shopOf, sweep, ask, hit, usage, spend, limits, replyLimits,
+    read, visit, visitor, identify, tenantOf, shopOf, sweep, ask, hit, usage, spend, limits, replyLimits,
     /** For the server's log and the tests. */
     state: () => { today(); return { day, spent, held: held(), visitors: visitors.size } },
   }
