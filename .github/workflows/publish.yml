@@ -4,6 +4,9 @@ name: Publish to npm
 # repository and this file (publish.yml). See RELEASING.md.
 on:
   push: { tags: ['v*'] }
+  # Run again by hand for a tag whose publish failed: pick the tag as the ref (the workflow then runs as it is in that
+  # tag), or run from main to publish main's versions where they are missing.
+  workflow_dispatch:
 permissions:
   contents: read
   id-token: write   # trusted publishing: GitHub gives npm a short-lived proof that this workflow is publishing
@@ -29,6 +32,7 @@ jobs:
       - run: npm install -g npm@11.21.3 --ignore-scripts
       - run: npm ci --ignore-scripts
       - name: The tag matches every package's version
+        if: github.ref_type == 'tag'
         run: |
           tag="${GITHUB_REF_NAME#v}"
           for p in server react db cloud cli; do
@@ -43,5 +47,14 @@ jobs:
       # Public straight away: pushing the tag is the approval. In order, because db and cloud need server and the CLI
       # needs db.
       # Provenance is added automatically.
+      # A version already on npm is skipped, so a run started again after a failure publishes only what is missing.
+      # One package that fails doesn't stop the others; the step still fails and names every package that failed.
       - run: |
-          for p in server db react cloud cli; do (cd packages/$p && npm publish .); done
+          failed=""
+          for p in server db react cloud cli; do
+            name=$(node -p "require('./packages/$p/package.json').name")
+            v=$(node -p "require('./packages/$p/package.json').version")
+            if [ "$(npm view "$name@$v" version 2>/dev/null)" = "$v" ]; then echo "$name@$v is already on npm"; continue; fi
+            (cd packages/$p && npm publish .) || failed="$failed $name"
+          done
+          [ -z "$failed" ] || { echo "::error::Not published:$failed"; exit 1; }

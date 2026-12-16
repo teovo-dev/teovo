@@ -20,6 +20,9 @@ on npmjs.com, so only people trusted to release may push `v*` tags.
    GitHub Actions: organization `teovo-dev`, repository `teovo`, workflow `publish.yml`, no environment, allowed
    actions: tick "Allow npm publish" (stage publish is always allowed). Then Settings → Publishing access → "Require two-factor authentication and disallow tokens".
    A new trusted publisher must be used for a publish within 2 days, or it expires and has to be made again.
+   That happened to `@teovo/cloud`: 0.2.12 to 0.2.14 failed at it with E404, and the CLI after it was never reached.
+   Each publish run now skips versions already on npm and carries on past a failed package, so after fixing the
+   publisher, run the workflow again (Actions → Publish to npm → Run workflow) from `main`.
 
 ## Each release
 
