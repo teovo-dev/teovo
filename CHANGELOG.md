@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **The prompt names only the views an app has.** The rule about views told the model to call `show_table`,
+  `show_record` and `show_chart` whenever the app had any view, even one with only its own (a map stage). Asked for a
+  list ("top 10 lithium producing countries"), Gemini then tried a tool it hadn't been given and ended with no words,
+  so the person saw "I could not put an answer together". The rule now names only the built-in views that are on;
+  with all of them on it is unchanged (`viewsRule(views)`, exported).
+
+### Added
+
+- **`reachRule`**: the rule that the model knows the app only through its tools and screens (so it never says the app
+  lacks a feature) can be replaced with a string, or left out with `false`, for an assistant that also answers from
+  general knowledge (a tutor, a guide). Default unchanged.
+- **`formats` can be a function** of the person and their screen, e.g. to write money and dates the way the reader's
+  language does. Its answer is checked each time; one `Intl` doesn't know falls back to the defaults and goes to
+  `on.error`.
+
 ## 0.2.14
 
 ### Added
