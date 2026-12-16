@@ -159,7 +159,7 @@ describe('AssistantSheet', () => {
       error: '#b91c1c', success: '#15803d', warning: '#b45309',
     }
     render(<AssistantSheet label="Ask" theme={theme}><textarea aria-label="Message" /></AssistantSheet>)
-    const root = screen.getByRole('button', { name: 'Ask' }).parentElement!
+    const root = document.querySelector('.tv-sheet-root') as HTMLElement
     const vars: Record<string, string> = {
       '--tv-accent-fill': theme.accentFill, '--tv-bg': theme.background, '--tv-blur': '20px', '--tv-shadow': theme.shadow,
       '--tv-heading-font': theme.headingFont, '--tv-subtle': '#f1f6fc', '--tv-error': '#b91c1c', '--tv-ok': '#15803d', '--tv-warn': '#b45309',
@@ -171,16 +171,16 @@ describe('AssistantSheet', () => {
 
   it('leaves blur off and the right side by default', () => {
     render(<AssistantSheet label="Ask"><textarea aria-label="Message" /></AssistantSheet>)
-    const root = screen.getByRole('button', { name: 'Ask' }).parentElement!
+    const root = document.querySelector('.tv-sheet-root') as HTMLElement
     expect(root.hasAttribute('data-tv-blur')).toBe(false)
     expect(root.getAttribute('data-side')).toBe('right')
   })
 
   it('docks on the left at the width asked for, and tells the page which side', async () => {
     render(<AssistantSheet label="Ask" side="left" width="400px"><textarea aria-label="Message" /></AssistantSheet>)
-    const root = screen.getByRole('button', { name: 'Ask' }).parentElement!
+    const root = document.querySelector('.tv-sheet-root') as HTMLElement
     expect(root.getAttribute('data-side')).toBe('left')
-    await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    // Open from the start beside the page.
     expect(document.documentElement.dataset.tvSheet).toBe('docked')
     expect(document.documentElement.dataset.tvSheetSide).toBe('left')
     expect(document.documentElement.style.getPropertyValue('--tv-sheet-width')).toBe('400px')
@@ -190,7 +190,6 @@ describe('AssistantSheet', () => {
 
   it('floats at the width asked for', async () => {
     render(<AssistantSheet label="Ask" layout="floating" layoutSwitch={false} width="380px"><textarea aria-label="Message" /></AssistantSheet>)
-    await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
     expect(screen.getByRole('dialog').style.getPropertyValue('--tv-float-width')).toBe('380px')
   })
 
