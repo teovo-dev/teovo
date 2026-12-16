@@ -2,6 +2,22 @@
 
 ## 0.2.15
 
+### Changed
+
+- **The chat starts open.** With `AssistantSheet`, the chat is now open when the app loads wherever it sits beside
+  the page (wide screens, docked or floating), so people see the assistant without finding its button. It stays
+  closed at the start where it would cover the page (phones, or `modal` set to true), and it takes no keyboard focus
+  when it opens this way. A person who closes it keeps it closed for that browser tab. To keep the old behaviour, set
+  `defaultOpen={false}` on `AssistantProvider`; `defaultOpen` (true) still opens it everywhere. If the app's layout
+  doesn't make room for the docked panel yet, add
+  `html[data-tv-sheet="docked"] .app { margin-right: var(--tv-sheet-width) }`.
+- **`onCard` no longer gets kinds the server applies.** With `onCard` set on `AssistantProvider`, a card whose kind
+  has an applier on the server (in `cards`, not `inApp`) now goes to the server alone: before, `onCard` ran for it
+  and then the server applied it too, so the change could happen twice, and a refusal from the server (a role,
+  `allow`, an old card) left the card showing Done. `onCard` still gets `inApp` kinds and kinds with no `cards`
+  entry; use `onCardDecided` to hear about the others. The server lists those kinds in `GET …/policy`
+  (`serverCards`); with an older server the provider behaves as before.
+
 ### Fixed
 
 - **The prompt names only the views an app has.** The rule about views told the model to call `show_table`,
@@ -57,16 +73,6 @@
   otherwise speaks inside the tap (Safari on a phone reads nothing later).
 
 ## 0.2.12
-
-### Changed
-
-- **The chat starts open.** With `AssistantSheet`, the chat is now open when the app loads wherever it sits beside
-  the page (wide screens, docked or floating), so people see the assistant without finding its button. It stays
-  closed at the start where it would cover the page (phones, or `modal` set to true), and it takes no keyboard focus
-  when it opens this way. A person who closes it keeps it closed for that browser tab. To keep the old behaviour, set
-  `defaultOpen={false}` on `AssistantProvider`; `defaultOpen` (true) still opens it everywhere. If the app's layout
-  doesn't make room for the docked panel yet, add
-  `html[data-tv-sheet="docked"] .app { margin-right: var(--tv-sheet-width) }`.
 
 ### Fixed
 
