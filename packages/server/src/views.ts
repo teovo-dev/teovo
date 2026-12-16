@@ -190,6 +190,32 @@ export function formsText(forms: Record<string, FormHandler | FormSpec>): string
   return lines.length ? `\n\nForms you can show with show_form (submit.kind, then the field names to use):\n${lines.join('\n')}` : ''
 }
 
+/**
+ * VIEWS_RULE for the views an assistant actually has: it names only the built-in views that are on, so the model is
+ * never told to call show_table in an app without it (Gemini ends in silence when it tries a tool it wasn't given).
+ * With every built-in view on it is VIEWS_RULE word for word. With none (views off, or only the app's own views, which
+ * carry their own descriptions) only the line about [hidden] values is left.
+ */
+export function viewsRule(views: readonly TeovoView[]): string {
+  const has = new Set(views.map((v) => v.name))
+  const hidden = 'Leave out values shown as [hidden]: they were kept from you on purpose.'
+  const kinds = (['table', 'record', 'chart', 'form', 'choices'] as const).filter((k) => has.has(k))
+  if (!kinds.length && !has.has('tiles')) return hidden
+  const named = kinds.length > 1 ? `${kinds.slice(0, -1).join(', ')} or ${kinds[kinds.length - 1]}` : kinds[0]
+  const out = [`When you show a view${named ? ` (a ${named})` : ''}, the user sees it: do not repeat its contents in your text, ` +
+    'add at most one short, complete sentence (never a heading or a line ending in a colon). Do not show a view of a change you proposed; the card already shows it.']
+  if (has.has('choices')) out.push('After show_choices, stop and wait for the user to pick.')
+  const calls = [
+    has.has('table') ? 'When the answer is a list of rows, call show_table' : '',
+    has.has('record') ? `${has.has('table') ? 'for' : 'For'} one item (an order, a customer), call show_record` : '',
+    has.has('chart') ? `${has.has('table') || has.has('record') ? 'for' : 'For'} a trend or a comparison the user wants to see at a glance, call show_chart` : '',
+  ].filter(Boolean)
+  out.push(`What a tool returns is seen only by you: the user sees data only when you show it.${calls.length ? ` ${calls.join('; ')}.` : ''}` +
+    `${has.has('table') ? ' Never write "here are", "below" or "the list" without having shown a view in this reply.' : ''}`)
+  out.push(hidden)
+  return out.join(' ')
+}
+
 /** How the model should use views; added to the prompt when views are on. */
 export const VIEWS_RULE = 'When you show a view (a table, record, chart, form or choices), the user sees it: do not repeat its contents in your text, ' +
   'add at most one short, complete sentence (never a heading or a line ending in a colon). Do not show a view of a change you proposed; the card already shows it. ' +

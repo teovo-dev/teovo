@@ -23,7 +23,7 @@ import { alertWatch, type AlertRules } from './alerts.js'
 import { dashboard } from './dashboard.js'
 import { checkKey, keyInfo, openAny, sealKey, secretsOf, type TenantKeys } from './keys.js'
 import { htmlOptions, htmlView, type HtmlConfig } from './html-view.js'
-import { checkForm, formHandler, formsText, missingFields, picksText, viewsFor, VIEWS_RULE, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
+import { checkForm, formHandler, formsText, missingFields, picksText, viewsFor, viewsRule, type FormData, type FormHandler, type FormSpec, type PickSpec, type TeovoView } from './views.js'
 import { checkMessage, type AttachmentRules } from './attachments.js'
 import { decodeDataUrl, encodeDataUrl, FILE_SCHEME, loadFiles, picturesOnce, storeFiles, type FileRules, type StoredFile } from './files.js'
 import { cardSteps, fileParts, type RunCard, type RunFile } from './run-detail.js'
@@ -229,8 +229,11 @@ export interface AssistantConfig<DB = unknown> {
   cards?: Record<string, CardHandler<DB>>
   /** How long a card can be confirmed, and how long after confirming it can be undone. */
   cardRules?: Partial<CardRules>
-  /** How dates and money are written, and which day it is: the app's default. Tenants can override it in settings. */
-  formats?: Partial<Formats>
+  /**
+   * How dates and money are written, and which day it is: the app's default. Tenants can override it in settings. A
+   * function picks them per person or screen (the reader's language); without a screen (a report) it gets no `page`.
+   */
+  formats?: Partial<Formats> | ((ctx: { identity: Identity; page?: Page }) => Partial<Formats>)
   /**
    * Let users attach pictures (a bill, a screenshot) and, with `types`, documents (PDF, Word, text). Off unless given.
    * The model must be able to read images (and PDFs, unless `readText` reads them).
@@ -340,6 +343,13 @@ export interface AssistantConfig<DB = unknown> {
   completions?: (ctx: { identity: Identity; db: DB }) => Promise<string[]> | string[]
   /** The cannot_help tool, which logs what people asked for and couldn't get (GET …/misses). Default on; false to leave it out. */
   misses?: boolean
+  /**
+   * The rule that the model knows the app only through its tools and screens, so it never says the app lacks a feature
+   * (it says it can't do that from the chat, and points to a screen). Right for an app the model only partly sees; an
+   * app whose assistant answers from general knowledge too (a tutor, a guide) may not want it. Default on; a string
+   * replaces it; false leaves it out.
+   */
+  reachRule?: string | false
   /**
    * The screen map (decision 0008): the panel reports the buttons people see on each screen; a label seen the same way
    * by `people` different people (and on `records` records, on a screen with a record in its path) is told to the
@@ -1004,6 +1014,17 @@ interface ChatBody {
 }
 
 export function createAssistant<DB>(config: AssistantConfig<DB>) {
+  /** The app's formats for this person (and screen, when there is one). */
+  const appFormats = (identity: Identity, page?: Page): Partial<Formats> => {
+    if (typeof config.formats !== 'function') return config.formats ?? {}
+    // A function's answer is checked each time (a static one is checked once, at start): one Intl doesn't know is
+    // dropped for the defaults, never left to break a reply.
+    const f = config.formats({ identity, ...(page ? { page } : {}) }) ?? {}
+    const problem = checkFormats(f)
+    if (!problem) return f
+    config.on?.error?.(new Error(`formats: ${problem}`), { identity, threadId: '' })
+    return {}
+  }
   if (!config.models.length && !config.answer) throw new Error('createAssistant: at least one model is required (or answer, for an assistant that answers from the app alone)')
   const modes = config.modes ?? {}
   for (const [name, m] of Object.entries(modes)) {
@@ -1059,7 +1080,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   const mapOpts = config.storage.addSeenControls && config.storage.listSeenControls ? screenMapOptions(config.screenMap) : null
   const actionProblem = screenActionsProblem(config.screens ?? [], config.tools)
   if (actionProblem) throw new Error(`createAssistant: ${actionProblem}`)
-  const formatProblem = checkFormats(config.formats ?? {})
+  const formatProblem = typeof config.formats === 'function' ? null : checkFormats(config.formats ?? {})
   if (formatProblem) throw new Error(`createAssistant: ${formatProblem}`)
   const htmlOpts = htmlOptions(config.html)
   if (htmlOpts && viewsFor(config.views, config.forms).some((v) => v.name === 'html')) throw new Error('createAssistant: html: true adds the html view; the app has its own view named html. Drop one.')
@@ -1558,7 +1579,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const { identity, thread, runId, message, history, page, settings, db, signal } = rc
     const { storage } = config
     const started = Date.now()
-    const formats: Formats = { ...DEFAULT_FORMATS, ...config.formats, ...settings.formats }
+    const formats: Formats = { ...DEFAULT_FORMATS, ...appFormats(identity, page), ...settings.formats }
     const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: thread.id })
     const outside = new Set<string>()
     let status: 'done' | 'failed' = 'done'
@@ -1747,7 +1768,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const summary = page && config.screen ? await Promise.resolve().then(() => config.screen!(page, ctx)).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return null }) : null
     const shownSummary = summary === null ? null : String(redact(summary))
     if (shownSummary?.trim() && !config.screenTrusted) seen.add('screen')
-    const formats: Formats = { ...DEFAULT_FORMATS, ...config.formats, ...settings.formats }
+    const formats: Formats = { ...DEFAULT_FORMATS, ...appFormats(identity, page), ...settings.formats }
     // Tools this user's role can't use: named (without their inputs) so the model says who can, instead of "I can't".
     const otherRoles = config.tools.filter((t) => t.roles && !t.roles.includes(identity.role))
     const rolesText = otherRoles.length
@@ -1764,8 +1785,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       ? seenByScreen(await seenControls(identity.tenantId).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return [] }), myScreens, mapOpts)
       : undefined
     const myName = await nameFor(identity)
-    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens, { role: identity.role, tools: toolRoles, off: new Set(settings.toolsOff ?? []), ...(seenMap?.size ? { seen: seenMap } : {}) })}${views.length ? `\n\n${VIEWS_RULE}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || views.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.replyTool ? `\n\n${config.followUps !== false ? REPLY_TOOL_RULE : REPLY_TOOL_RULE.replace(/, and give reply up to 3 follow_ups:[^.]*\./, '.')}` : config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
-    const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}\n\n${myScreens.length ? REACH_RULE : REACH_RULE_NO_SCREENS}`
+    const shared = `${myName ? `Your name is ${myName}; you are the assistant built into this app.\n\n` : ''}${instructions}${screensText(myScreens, { role: identity.role, tools: toolRoles, off: new Set(settings.toolsOff ?? []), ...(seenMap?.size ? { seen: seenMap } : {}) })}${views.length ? `\n\n${viewsRule(views)}${formsText(allowed(config.forms, identity.role))}${picksText(allowed(config.picks, identity.role))}` : ''}${config.tools.some((t) => t.kind === 'propose') || views.some((v) => v.name === 'form') ? `\n\n${CARDS_RULE}` : ''}${config.replyTool ? `\n\n${config.followUps !== false ? REPLY_TOOL_RULE : REPLY_TOOL_RULE.replace(/, and give reply up to 3 follow_ups:[^.]*\./, '.')}` : config.followUps !== false ? `\n\n${FOLLOW_UPS_RULE}` : ''}${repOpts ? `\n\n${REPORTS_RULE}` : ''}${rolesRule(config.roles)}${browserRule(config.tools.filter((t) => t.browser && rc.browserTools?.includes(t.name)))}\n\n${UNTRUSTED_RULE}`
+    const tenantPart = `${formatsText(formats)}${settingsText(settings)}${rolesText}${config.misses !== false && !(settings.toolsOff ?? []).includes('cannot_help') ? `\n\n${MISS_RULE}` : ''}${config.reachRule === false ? '' : `\n\n${typeof config.reachRule === 'string' ? config.reachRule : myScreens.length ? REACH_RULE : REACH_RULE_NO_SCREENS}`}`
     const olderText = config.summary && rc.older?.text ? `\n\nEarlier in this conversation (a summary; those messages are no longer shown): ${fence(rc.older.text, 'summary of earlier messages')}` : ''
     // What this person and the business asked it to remember: the most relevant to this question.
     const known = memoryOn(settings) ? await storage.listMemories!(identity.tenantId, identity.userId).catch((e) => { config.on?.error?.(e, { identity, threadId: thread.id }); return [] as Memory[] }) : null
@@ -3523,7 +3544,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     }
     const versions = await config.storage.reportVersions!(identity.tenantId, identity.userId, r.firstId)
     // The tenant's formats, so money and dates read as in the chat.
-    const formats: Formats = { ...DEFAULT_FORMATS, ...config.formats, ...((await settingsOf(identity.tenantId)).settings.formats) }
+    const formats: Formats = { ...DEFAULT_FORMATS, ...appFormats(identity), ...((await settingsOf(identity.tenantId)).settings.formats) }
     return json(200, { report: r, versions: versions.map((v) => ({ id: v.id, version: v.version, createdAt: v.createdAt })), formats })
   }
 
@@ -3775,7 +3796,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // Whole days in the tenant's time zone: from the start of the first day shown.
     const since = new Date(now.getTime() - days * 86_400_000).toISOString()
     const { settings } = await settingsOf(identity.tenantId)
-    const timeZone = settings.formats?.timeZone ?? config.formats?.timeZone ?? 'UTC'
+    const timeZone = settings.formats?.timeZone ?? appFormats(identity).timeZone ?? 'UTC'
     const rows = await config.storage.dashboardRows(identity.tenantId, since, 20_000)
     await recordOnce({ tenantId: identity.tenantId, actor: actorOf(identity), action: 'dashboard.viewed', summary: `Viewed the usage dashboard (${days} days)` }, req)
     return json(200, { dashboard: dashboard(rows, { days, timeZone, now }) })
@@ -3861,7 +3882,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       await countOne(identity, `read:${name}`)
       const ctx: ToolContext<DB> = { identity, db, untrusted: makeUntrusted(crypto.randomUUID().slice(0, 8)) }
       const instructions = typeof def.instructions === 'function' ? await def.instructions(ctx) : def.instructions
-      const result = await readWith(def, { text, image: input.image }, `${instructions.trim()}\n\n${todayText({ ...DEFAULT_FORMATS, ...config.formats } as Formats, new Date()).trim()}`, { identity, models, signal, usage: usageFor(identity) })
+      const result = await readWith(def, { text, image: input.image }, `${instructions.trim()}\n\n${todayText({ ...DEFAULT_FORMATS, ...appFormats(identity) }, new Date()).trim()}`, { identity, models, signal, usage: usageFor(identity) })
       const out = def.after ? await def.after(result, ctx, { ...input, ...(text ? { text } : {}) }) : result
       config.on?.read?.({ name, ok: true, ms: Date.now() - started }, identity)
       return out
@@ -3943,7 +3964,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       // The modes this person may pick: names and words only, never which models are behind them.
       ...(modesFor(identity.role).length ? { modes: modesFor(identity.role).map(([name, m]) => ({ name, label: m.label, ...(m.description ? { description: m.description } : {}) })), mode: modeFor(identity.role, undefined) } : {}),
       ...await (async () => { const n = await nameFor(identity); return n ? { name: n } : {} })(),
-      ...(config.formats?.locale ? { locale: config.formats.locale } : {}),
+      ...(appFormats(identity).locale ? { locale: appFormats(identity).locale } : {}),
       ...await (async () => { const h = await hostsFor(identity); return h ? { linkHosts: h } : {} })(),
       ...(p.notice ? { notice: p.notice, noticeId: await noticeId(p.notice) } : {}),
     })
