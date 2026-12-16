@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Replies end in words, not in silence.** Gemini calls `suggest_follow_ups` together with its look-ups and no text,
+  and the reply stopped right there, so almost every reply needed the extra "answer in words" call at the end. Now
+  follow-ups end the reply only once it has words; before that it carries on and writes them. In GeographyWorlds AI
+  that extra call went from nearly every reply to none in 32.
+- **The ask for words can no longer end in silence too.** After a step limit cut its look-ups short, Gemini called a
+  tool even when told to use none, and the person saw "I could not put an answer together". The ask now goes with no
+  tools at all and the reply's tool calls told as notes (`inWords`, exported), so all the model can do is answer.
+
 ## 0.2.15
 
 ### Changed

@@ -69,7 +69,7 @@ describe('rating a reply', () => {
 })
 
 describe('a model that goes quiet after a tool', () => {
-  it('carries on once with tools on, then is asked with tools off, so the user always gets an answer in words', async () => {
+  it('carries on once with tools on, then is asked with no tools, so the user always gets an answer in words', async () => {
     const storage = memoryStorage()
     const model = scriptedModel([callTool('get_dues', {}), say(''), say(''), say('Riya K owes ₹250.')])
     const teovo = createAssistant({
@@ -80,7 +80,11 @@ describe('a model that goes quiet after a tool', () => {
     expect(r.text).toBe('Riya K owes ₹250.')
     expect(model.doStreamCalls).toHaveLength(4)
     expect(model.doStreamCalls[2]!.toolChoice).not.toEqual({ type: 'none' })
-    expect(model.doStreamCalls[3]!.toolChoice).toEqual({ type: 'none' })
+    // No tools at all, and its tool calls told as notes: Gemini ignored toolChoice 'none' and called a tool anyway.
+    expect(model.doStreamCalls[3]!.tools ?? []).toHaveLength(0)
+    expect(JSON.stringify(model.doStreamCalls[3]!.prompt)).toContain('[You called get_dues with {}]')
+    expect(JSON.stringify(model.doStreamCalls[3]!.prompt)).toContain('get_dues returned')
+    expect(JSON.stringify(model.doStreamCalls[3]!.prompt)).not.toContain('"type":"tool-call"')
     // The last try ends with a short turn asking for the answer: with only the system prompt changed, gemini-2.5-flash-lite
     // went quiet again in 4 of 10 real runs; with this turn, 0 of 10. It goes to the model only and is never stored.
     expect(JSON.stringify(model.doStreamCalls[3]!.prompt.at(-1))).toContain('Answer my last message in words now')
@@ -98,7 +102,9 @@ describe('a model that goes quiet after a tool', () => {
       { type: 'error', error: new Error('UNEXPECTED_TOOL_CALL') },
     ] as LanguageModelV4StreamPart[] }
     for (const checks of [[], [defineCheck({ name: 'any', check: () => null })]]) {
-      const model = scriptedModel([callTool('get_dues', {}), callTool('suggest_follow_ups', { questions: ['Who else owes?'] }), words])
+      // Follow-ups with no words yet carry the reply on; it goes quiet (say('')), is carried on once more (say('')),
+      // and the ask with no tools gets the words.
+      const model = scriptedModel([callTool('get_dues', {}), callTool('suggest_follow_ups', { questions: ['Who else owes?'] }), say(''), say(''), words])
       const teovo = createAssistant({
         identify: () => u1, asUser: () => null, instructions: 'Help.', storage: memoryStorage(), models: [model], checks,
         tools: [defineTool({ name: 'get_dues', kind: 'read', description: 'Dues', input: z.object({}), run: () => [{ customer: 'Riya K', due: 250 }] })],
