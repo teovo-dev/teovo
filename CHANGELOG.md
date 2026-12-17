@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.19
+
+### Fixed
+
+- **The "Jump to latest" button no longer covers the suggestion chips.** It sat a fixed distance above the bottom of
+  the panel, so chips, attached files or a notice below the conversation could slide under it. It is now pinned to
+  the bottom of the message list itself.
+
 ## 0.2.18
 
 ### Added
