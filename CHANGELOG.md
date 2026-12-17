@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`formatText` on `AssistantPanel`: rewrite reply text before it is shown.** Called with the whole text so far on
+  every update while a reply streams (`streaming: true`) and on the finished reply, for the user's messages too
+  (`role`). Teovo's Markdown and link rules still draw the result, unlike `renderText`, which replaces them; Copy and
+  Read aloud use the rewritten text.
+- **`stripHtml(text, { streaming })`.** Turns HTML a model wrote into its reply by mistake
+  (`<div style="…"><span>…</span></div>`) into Markdown instead of showing the tags: bold, italics, line breaks,
+  headings, list items and links survive (links still go through the link rules), `<style>` and `<script>` go with
+  their contents, code and outside-text markers are left alone. With `streaming`, a tag still being written at the end
+  is held back. Use it as `formatText={(t, m) => m.role === 'assistant' ? stripHtml(t, m) : t}`.
+
 ## 0.2.17
 
 ### Added

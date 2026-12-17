@@ -7,7 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AssistantHeader, AssistantPage, AssistantPanel, AssistantProvider, AssistantSheet, complete, ModelKeySettings, ThreadList, UsageDashboard, useAssistant, useBrowserTool, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
+import { AssistantHeader, AssistantPage, AssistantPanel, AssistantProvider, AssistantSheet, complete, stripHtml, type TextInfo, ModelKeySettings, ThreadList, UsageDashboard, useAssistant, useBrowserTool, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
 const streamOf = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
@@ -1645,5 +1645,36 @@ describe('modes: a menu of ways to answer', () => {
     await ask('hi')
     await screen.findByText('One.')
     expect(screen.queryByLabelText('How to answer')).toBeNull()
+  })
+})
+
+describe('formatText', () => {
+  it('rewrites a reply while it streams and after, keeping Markdown, and copies what it shows', async () => {
+    const streamed = streamOf([
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'Two capitals. <div style="color: red"><span>See the ' },
+      { type: 'text-delta', id: 't', delta: '<b>map</b>.</span></div>' },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage },
+    ])
+    const s = server([streamed])
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const seen: TextInfo[] = []
+    const formatText = (t: string, info: TextInfo) => { seen.push(info); return info.role === 'assistant' ? stripHtml(t, info) : t }
+    const { container } = render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantPanel formatText={formatText} /></AssistantProvider>)
+    await ask('which countries have <two> capitals?')
+    await screen.findByText('map')
+    const reply = container.querySelector('.tv-message.tv-assistant .tv-text')!
+    expect(reply.textContent).toBe('Two capitals.See the map.') // the <div> became a line break
+    expect(reply.querySelector('br')).toBeTruthy()
+    expect(reply.querySelector('strong')?.textContent).toBe('map') // drawn by Teovo's Markdown
+    expect(reply.innerHTML).not.toMatch(/&lt;(div|span|b)/)
+    // The user's own words are left as typed.
+    expect(screen.getByText('which countries have <two> capitals?')).toBeTruthy()
+    expect(seen.some((i) => i.role === 'user')).toBe(true)
+    expect(seen.filter((i) => i.role === 'assistant').at(-1)?.streaming).toBe(false)
+    await userEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(String(writeText.mock.calls[0]?.[0]).trim()).toBe('Two capitals.\nSee the **map**.')
   })
 })

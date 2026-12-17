@@ -14,12 +14,28 @@ import type { Action, AllowanceItem, Card, CardDecision, Formats, Page, Sources,
 import { defaultViews, formatValue, isCurrent, type CellFormat, type ViewComponent } from './views.js'
 import { blocksPicture, elementPicture, fileName, printBlocks, replyBlocks, saveFile, shareFile, sharesFiles, sheetCsv, viewBlocks, viewSheet } from './share.js'
 
+/** What `formatText` is told about the text it rewrites. */
+export interface TextInfo {
+  role: 'assistant' | 'user'
+  /** The reply is still arriving: this is the text so far. */
+  streaming: boolean
+  messageId: string
+}
+
 export interface AssistantPanelProps {
   /** Shown before the first message. */
   welcome?: ReactNode
   placeholder?: string
   /** Draw the reply text yourself. Default: Teovo's small, HTML-free Markdown for replies, plain text for the user's own. */
   renderText?: (text: string) => ReactNode
+  /**
+   * Rewrite a message's text before it is drawn, copied or read aloud, keeping Teovo's own Markdown and link rules
+   * (unlike `renderText`, which replaces them). Called on every update while a reply streams, with the whole text so
+   * far: `streaming` is true until it ends, so a half-written piece at the end can be held back. Must be quick and
+   * pure. For example `formatText={(t, m) => m.role === 'assistant' ? stripHtml(t, m) : t}` turns HTML a model wrote
+   * into its reply by mistake into Markdown. Default: the text as it is.
+   */
+  formatText?: (text: string, info: TextInfo) => string
   /** Colours, radius and font as CSS variables; see styles.css. */
   theme?: Theme
   /** Draw a card yourself. `decide` sends Confirm, Skip or Undo to the server (or the provider's onCard). */
@@ -460,8 +476,9 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
       {/* Buttons go under the reply: the model offers them before it writes its last sentence. */}
       {message.parts.map((p, i) => [p, i] as const).sort(([a], [b]) => Number(a.type === 'data-action') - Number(b.type === 'data-action')).map(([p, i]) => {
         if (p.type === 'text') {
-          if (!p.text) return null
-          const drawn = props.renderText ? props.renderText(p.text) : message.role === 'assistant' ? <Markdown text={p.text} links={{ hosts: policy.linkHosts ?? [], outside: message.metadata?.outside === true }} /> : p.text
+          const shown = props.formatText ? props.formatText(p.text, { role: message.role === 'user' ? 'user' : 'assistant', streaming: busy && last, messageId: message.id }) : p.text
+          if (!shown) return null
+          const drawn = props.renderText ? props.renderText(shown) : message.role === 'assistant' ? <Markdown text={shown} links={{ hosts: policy.linkHosts ?? [], outside: message.metadata?.outside === true }} /> : shown
           return <div key={i} className="tv-text">{drawn}</div>
         }
         if (p.type === 'file') {
@@ -536,7 +553,7 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
           {canEdit ? <button type="button" className="tv-icon tv-icon-sm" aria-label="Edit and send again" onClick={() => setEditing(ownText)}>{icons.edit}</button> : null}
         </div>
       ) : null}
-      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={ownText} time={time} readAloud={props.readAloud !== false} share={props.share !== false} /> : null}
+      {!(busy && last) && message.role === 'assistant' ? <ReplyActions message={message} last={last} text={props.formatText ? props.formatText(ownText, { role: 'assistant', streaming: false, messageId: message.id }) : ownText} time={time} readAloud={props.readAloud !== false} share={props.share !== false} /> : null}
     </div>
   )
 }
