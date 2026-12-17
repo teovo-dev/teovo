@@ -40,11 +40,99 @@ export type AnswerFn<DB = unknown> = (ctx: {
   when: AnswerWhen
 }) => AppAnswer | string | null | undefined | Promise<AppAnswer | string | null | undefined>
 
+/** What Teovo tells a store about an answer it keeps (`AnswerStore.set`'s fourth argument). */
+export interface KeptAbout {
+  /** The question as asked (with `redact` applied). Keys are hashes; this is the only place a store sees it. */
+  question: string
+  /** The app's tags for it (`cache.keep`), so the store can retire answers by tag. Empty when it gave none. */
+  tags: string[]
+  /** Everything the key holds except the question (hashed): answers in one scope may be given for each other's questions (`cache.similar`). */
+  scope: string
+}
+
+/** A kept question near the one asked (`AnswerStore.near`). */
+export interface NearAnswer {
+  /** The key its answer is kept under. */
+  key: string
+  /** The question it answered, as given to `keepVector`. */
+  question: string
+  /** Cosine similarity to the question asked, from -1 to 1. */
+  score: number
+}
+
 /** Where cached answers are kept. Values are JSON text. A store shared by every server (KV, Redis) fits as it is. */
 export interface AnswerStore {
   get(key: string): Promise<string | null | undefined> | string | null | undefined
-  /** Keep `value` under `key` for `seconds`. */
-  set(key: string, value: string, seconds: number): Promise<unknown> | unknown
+  /**
+   * Keep `value` under `key` for `seconds`. `about` has the question, the app's tags and the scope, for a store that
+   * wants to retire answers by tag or list them; a store may ignore it.
+   */
+  set(key: string, value: string, seconds: number, about?: KeptAbout): Promise<unknown> | unknown
+  /**
+   * Optional, for `cache.similar`: keep a question's vector beside its answer, within `scope`, for as long as the
+   * answer. Without it (and `near`) answers are found by the same question only.
+   */
+  keepVector?(v: { scope: string; key: string; question: string; vector: number[]; seconds: number; tags: string[] }): Promise<unknown> | unknown
+  /** Optional, for `cache.similar`: the kept questions in `scope` closest to `vector`, best first, at most `limit`, none expired. */
+  near?(q: { scope: string; vector: number[]; limit: number }): Promise<NearAnswer[]> | NearAnswer[]
+  /** Optional: forget every answer kept with this tag (`cache.keep`'s `tags`). Teovo never calls it; the app does. */
+  retire?(tag: string): Promise<unknown> | unknown
+}
+
+/** A tool call whose `ctx.show` is kept with an answer (`cache.shown`) and handed to the browser again on a hit. */
+export interface KeptShown {
+  /** The tool's name. */
+  name: string
+  /** What the model asked the tool for, as in the run log (redacted, clipped). */
+  input?: unknown
+  /** What the tool returned, as in the run log (redacted, clipped). */
+  output?: unknown
+  /** What it sent with `ctx.show`. */
+  data: unknown
+}
+
+/** A finished reply that may be kept (`cache.keep`). Only replies that pass every rule of `cache` get here. */
+export interface KeepReply {
+  identity: Identity
+  page?: Page
+  /** The person's message (with `redact` applied). */
+  question: string
+  /** The reply's words. */
+  answer: string
+  /** The app's tools it called, in order, with their input as in the run log. */
+  tools: { name: string; input: unknown }[]
+  /** The views it showed (tables, charts, the app's own). */
+  views: { view: string; data: unknown }[]
+  /** What its tools sent with `ctx.show` (only with `cache.shown`; otherwise such a reply is never kept). */
+  shown: KeptShown[]
+}
+
+/** What `cache.keep` decides for one reply: how long to keep it, and tags to retire it by. */
+export interface KeepAnswer {
+  /** How long to keep it, in seconds. Default `cache.seconds`. */
+  seconds?: number
+  /** Labels passed to the store (`AnswerStore.set`'s `about.tags`): a data version, the places it is about. */
+  tags?: string[]
+}
+
+/** Match a question to one kept for another that means the same (`cache.similar`). */
+export interface SimilarRules {
+  /** The question as numbers (an embedding model). Called once per first question, and when an answer is kept. */
+  embed: (text: string) => Promise<number[]> | number[]
+  /**
+   * Cosine similarity at or above which a kept question may stand for the one asked. Default 0.9. Embeddings put
+   * different questions asked the same way close together ("volcanoes" and "earthquakes", "India in 2000" and "in
+   * 2020"), so go lower only with `accept`.
+   */
+  min?: number
+  /**
+   * The app's own last word on a match: the question asked, the kept one (both with `redact` applied) and their
+   * score. Return false when they differ in what matters (places, years, numbers, topic words). Default: every
+   * match at or above `min` is taken.
+   */
+  accept?: (asked: string, kept: string, score: number) => boolean | Promise<boolean>
+  /** How many near questions to look at, best first. Default 5. */
+  limit?: number
 }
 
 export interface CacheRules<DB = unknown> {
@@ -66,6 +154,36 @@ export interface CacheRules<DB = unknown> {
   store?: AnswerStore
   /** With the default store: how many answers it keeps before dropping the oldest. Default 2,000. */
   max?: number
+  /**
+   * Keep replies whose tools put something on the app's screen (`ctx.show`): what each call showed is kept with the
+   * answer and sent to the browser again on a hit, so `onToolResult` / `useToolResult` get it as in a live reply
+   * (with that call's input and output as in the run log). The data was read with the first asker's access, as the
+   * answer's views were; with `share` it reaches the others too. Default false: such a reply is never kept.
+   */
+  shown?: boolean
+  /**
+   * Decide, for each reply that may be kept, whether to keep it and for how long: `false` or `null` keeps nothing
+   * (an answer about today), `{ seconds }` overrides `seconds`, `{ tags }` go to the store (`AnswerStore.set`) so
+   * it can retire answers by tag. Nothing (or `{}`) keeps it for `seconds`. It can't keep what the rules above
+   * refuse. A throw goes to on.error and keeps nothing. Default: every such reply, for `seconds`.
+   */
+  keep?: (reply: KeepReply) => KeepAnswer | false | null | undefined | void | Promise<KeepAnswer | false | null | undefined | void>
+  /**
+   * Give an answer to people of every role, not only the asker's: the role is left out of the key. Only for apps
+   * whose roles all have the same tools and see the same data for these questions; a role that differs could be
+   * given what another role's tools found. A kept answer whose tools this person's role doesn't have (or the tenant
+   * switched off) is still never given to them. `teovo audit` lists it as the check `answers-across-roles`.
+   * Default false.
+   */
+  anyRole?: boolean
+  /**
+   * Also give the answer kept for a question that means the same, in other words. Needs a store with `keepVector`
+   * and `near` (the default store has them). Looked for only within the same scope: everything in the key but the
+   * question (who may share it, role, screen, settings, prompt version, mode and `key`). The store then holds the
+   * questions themselves, beside their vectors. `teovo audit` lists it as the check `answers-by-meaning` when it
+   * has no `accept`. Default: off, the same question only.
+   */
+  similar?: SimilarRules
 }
 
 type ReadyPart = { type: 'text'; text: string } | { type: 'data-view' | 'data-action' | 'data-sources'; data: unknown }
@@ -77,6 +195,10 @@ export interface Ready {
   followUps?: string[]
   /** The source of outside text the words include (AppAnswer.untrusted). */
   outside?: string
+  /** A kept answer's `ctx.show` data, sent to the browser again (`cache.shown`). */
+  shown?: KeptShown[]
+  /** The tools a kept answer used: with `cache.anyRole`, it is given only to roles that have them all. */
+  tools?: string[]
 }
 
 const MAX_TEXT = 20_000
@@ -106,20 +228,45 @@ export function checkAnswer(raw: AppAnswer | string, views: readonly TeovoView[]
   return { source: 'app', parts, ...(followUps.length ? { followUps } : {}), ...(outside ? { outside } : {}) }
 }
 
-/** The default store: this process's memory, oldest out first. */
-export function memoryAnswers(max = 2000): AnswerStore {
-  const kept = new Map<string, { value: string; until: number }>()
+/** Cosine similarity of two vectors (0 when either is empty or their lengths differ). */
+export function cosine(a: readonly number[], b: readonly number[]): number {
+  if (!a.length || a.length !== b.length) return 0
+  let dot = 0, na = 0, nb = 0
+  for (let i = 0; i < a.length; i++) { dot += a[i]! * b[i]!; na += a[i]! * a[i]!; nb += b[i]! * b[i]! }
+  return na && nb ? dot / Math.sqrt(na * nb) : 0
+}
+
+/** The default store: this process's memory, oldest out first. Keeps vectors for `cache.similar` and retires by tag. */
+export function memoryAnswers(max = 2000): AnswerStore & Required<Pick<AnswerStore, 'keepVector' | 'near' | 'retire'>> {
+  const kept = new Map<string, { value: string; until: number; tags: string[]; scope?: string; question?: string; vector?: number[] }>()
+  const live = (key: string) => {
+    const hit = kept.get(key)
+    if (hit && hit.until <= Date.now()) { kept.delete(key); return undefined }
+    return hit
+  }
   return {
     get(key) {
-      const hit = kept.get(key)
-      if (!hit) return null
-      if (hit.until <= Date.now()) { kept.delete(key); return null }
-      return hit.value
+      return live(key)?.value ?? null
     },
-    set(key, value, seconds) {
+    set(key, value, seconds, about) {
       kept.delete(key)
-      kept.set(key, { value, until: Date.now() + seconds * 1000 })
+      kept.set(key, { value, until: Date.now() + seconds * 1000, tags: about?.tags ?? [], ...(about ? { scope: about.scope, question: about.question } : {}) })
       while (kept.size > Math.max(1, max)) kept.delete(kept.keys().next().value!)
+    },
+    keepVector({ scope, key, question, vector }) {
+      const hit = live(key)
+      if (hit) Object.assign(hit, { scope, question, vector: [...vector] })
+    },
+    near({ scope, vector, limit }) {
+      const out: NearAnswer[] = []
+      for (const key of [...kept.keys()]) {
+        const hit = live(key)
+        if (hit?.vector && hit.scope === scope) out.push({ key, question: hit.question ?? '', score: cosine(vector, hit.vector) })
+      }
+      return out.sort((a, b) => b.score - a.score).slice(0, Math.max(1, limit))
+    },
+    retire(tag) {
+      for (const [key, hit] of kept) if (hit.tags.includes(tag)) kept.delete(key)
     },
   }
 }
@@ -127,17 +274,29 @@ export function memoryAnswers(max = 2000): AnswerStore {
 /** The same question however it was typed: case, spacing and the mark at its end don't matter. */
 export const sameQuestion = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim().replace(/[\s?!.。？！]+$/u, '')
 
+type KeyParts = { share: 'person' | 'tenant' | 'everyone'; identity: Identity; text: string; page?: Page; extra?: string; settings: unknown; version?: string; /** Leave the role out (`cache.anyRole`). */ anyRole?: boolean }
+
+const sha = async (s: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
 /**
  * The key an answer is kept under: everything the answer may depend on. Who may share it (by `share`) and their
- * role (tools differ by role), the question, the screen they asked from, the tenant's settings, the prompt version
- * and whatever the app adds. Hashed, so a store never holds the question or an id in its keys.
+ * role (tools differ by role, unless `anyRole`), the question, the screen they asked from, the tenant's settings,
+ * the prompt version and whatever the app adds. Hashed, so a store never holds the question or an id in its keys.
+ * `scope` is the same without the question: answers that may stand for each other's questions (`cache.similar`).
  */
-export async function cacheKey(k: { share: 'person' | 'tenant' | 'everyone'; identity: Identity; text: string; page?: Page; extra?: string; settings: unknown; version?: string }): Promise<string> {
+export async function cacheKeys(k: KeyParts): Promise<{ key: string; scope: string }> {
   const who = k.share === 'everyone' ? [] : k.share === 'tenant' ? [k.identity.tenantId] : [k.identity.tenantId, k.identity.userId]
   const page = k.page ? [k.page.path ?? '', k.page.record ?? null, k.page.state ?? null] : null
-  const all = JSON.stringify([k.share, who, k.identity.role, sameQuestion(k.text), page, k.extra ?? '', k.settings ?? null, k.version ?? ''])
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(all))
-  return `teovo:answer:${[...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('')}`
+  // The role's place holds a marker when it is left out, so such a key never equals one made with a role.
+  const role = k.anyRole ? { anyRole: true } : k.identity.role
+  const all = (q: string | null) => JSON.stringify([k.share, who, role, q, page, k.extra ?? '', k.settings ?? null, k.version ?? ''])
+  const [key, scope] = await Promise.all([sha(all(sameQuestion(k.text))), sha(all(null))])
+  return { key: `teovo:answer:${key}`, scope: `teovo:scope:${scope}` }
+}
+
+/** The key an answer is kept under (see cacheKeys). */
+export async function cacheKey(k: KeyParts): Promise<string> {
+  return (await cacheKeys(k)).key
 }
 
 const CACHED_TYPES = new Set(['text', 'data-view', 'data-action', 'data-sources'])
@@ -169,18 +328,31 @@ export function cacheable(reply: UIMessage, never: readonly string[]): ReadyPart
   return parts.some((p) => p.type === 'text' || p.type === 'data-view') ? parts : null
 }
 
-/** A kept answer read back. Anything that isn't one (another version, a damaged value) is no hit. */
-export function readCached(value: string | null | undefined): Ready | null {
+/**
+ * A kept answer read back. Anything that isn't one (another version, a damaged value) is no hit; so is one with
+ * `ctx.show` data when the app doesn't replay it (`shown`), since its words alone would leave the screen as it was.
+ */
+export function readCached(value: string | null | undefined, opts: { shown?: boolean } = {}): Ready | null {
   if (!value) return null
   try {
-    const v = JSON.parse(value) as { v?: number; parts?: ReadyPart[]; followUps?: string[] }
+    const v = JSON.parse(value) as { v?: number; parts?: ReadyPart[]; followUps?: string[]; shown?: unknown; tools?: unknown }
     if (v.v !== 1 || !Array.isArray(v.parts) || !v.parts.length) return null
     if (!v.parts.every((p) => p && CACHED_TYPES.has(p.type) && (p.type === 'text' ? typeof p.text === 'string' : 'data' in p))) return null
     // A button kept by an older version, or put in the store by something else, still opens only the app's own pages.
     if (v.parts.some((p) => p.type === 'data-action' && !appAction(p.data as Action))) return null
     const followUps = Array.isArray(v.followUps) ? v.followUps.filter((f) => typeof f === 'string').slice(0, 3) : []
-    return { source: 'cache', parts: v.parts, ...(followUps.length ? { followUps } : {}) }
+    let shown: KeptShown[] = []
+    if (v.shown !== undefined) {
+      if (!Array.isArray(v.shown) || !v.shown.every((x) => x && typeof (x as KeptShown).name === 'string' && 'data' in (x as object))) return null
+      shown = (v.shown as KeptShown[]).map((x) => ({ name: x.name, ...(x.input !== undefined ? { input: x.input } : {}), ...(x.output !== undefined ? { output: x.output } : {}), data: x.data }))
+      if (shown.length && !opts.shown) return null
+    }
+    const tools = Array.isArray(v.tools) ? v.tools.filter((t): t is string => typeof t === 'string') : undefined
+    return { source: 'cache', parts: v.parts, ...(followUps.length ? { followUps } : {}), ...(shown.length ? { shown } : {}), ...(tools ? { tools } : {}) }
   } catch { return null }
 }
 
-export const writeCached = (parts: ReadyPart[], followUps: readonly string[]) => JSON.stringify({ v: 1, parts, ...(followUps.length ? { followUps: followUps.slice(0, 3) } : {}) })
+export const writeCached = (parts: ReadyPart[], followUps: readonly string[], more: { shown?: readonly KeptShown[]; tools?: readonly string[] } = {}) => JSON.stringify({
+  v: 1, parts, ...(followUps.length ? { followUps: followUps.slice(0, 3) } : {}),
+  ...(more.shown?.length ? { shown: more.shown } : {}), ...(more.tools ? { tools: [...new Set(more.tools)] } : {}),
+})
