@@ -311,11 +311,13 @@ export function AssistantPanel(props: AssistantPanelProps) {
               setQuote(null); window.getSelection()?.removeAllRanges(); box.current?.focus()
             }}>Ask about this</button>
         ) : null}
+        {away ? (
+          <div className="tv-jump-dock">
+            <button type="button" className="tv-jump" aria-label="Jump to latest" title="Jump to latest"
+              onClick={() => { const el = log.current; if (el) { pinned.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }) } }}>{icons.down2}</button>
+          </div>
+        ) : null}
       </div>
-      {away ? (
-        <button type="button" className="tv-jump" aria-label="Jump to latest" title="Jump to latest"
-          onClick={() => { const el = log.current; if (el) { pinned.current = true; el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }) } }}>{icons.down2}</button>
-      ) : null}
       {zoom ? (
         <div className="tv-zoom" role="dialog" aria-label={zoom.alt} aria-modal="true" onClick={() => setZoom(null)} onKeyDown={(e) => { if (e.key === 'Escape') setZoom(null) }}>
           <img src={zoom.src} alt={zoom.alt} />

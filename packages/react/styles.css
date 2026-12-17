@@ -672,7 +672,9 @@ ol.tv-dash-list { counter-reset: q; }
 /* In the row of buttons under a reply (beside a user's bubble), so it shows and hides with them and takes no room. */
 .tv-time { font-size: 0.7em; color: var(--tv-muted); white-space: nowrap; padding: 0 6px; }
 .tv-user .tv-time { order: 1; }
-.tv-jump { position: absolute; bottom: 140px; left: 50%; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--tv-border); background: var(--tv-bg); color: inherit; box-shadow: 0 2px 8px rgb(0 0 0 / 0.12); display: grid; place-items: center; cursor: pointer; z-index: 2; }
+/* Pinned to the foot of the message list (not the panel), so it never covers the chips or the box below it. */
+.tv-jump-dock { position: sticky; bottom: 0; height: 0; margin-top: -16px; flex: none; z-index: 2; }
+.tv-jump { position: absolute; bottom: 4px; left: 50%; transform: translateX(-50%); width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--tv-border); background: var(--tv-bg); color: inherit; box-shadow: 0 2px 8px rgb(0 0 0 / 0.12); display: grid; place-items: center; cursor: pointer; z-index: 2; }
 .tv-jump svg { width: 16px; height: 16px; }
 .tv-panel { position: relative; }
 .tv-panel .tv-quote { position: absolute; z-index: 3; padding: 5px 10px; border-radius: 8px; border: 0; background: var(--tv-fg); color: var(--tv-bg); font: inherit; font-size: 0.8em; cursor: pointer; box-shadow: 0 2px 8px rgb(0 0 0 / 0.2); }
