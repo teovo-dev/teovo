@@ -49,6 +49,12 @@ export function auditConfig(config: AssistantConfig<any>): AuditFinding[] {
   if (config.cache?.share === 'tenant' || config.cache?.share === 'everyone') {
     add('check', 'shared-answers', `cache.share is '${config.cache.share}': an answer written with one person's access to data is given to ${config.cache.share === 'tenant' ? 'others in the tenant' : 'people in every tenant'} with the same role. Make sure everyone it reaches may see the same data (public facts, a help guide), and put whatever else an answer depends on in cache.key.`)
   }
+  if (config.cache?.anyRole) {
+    add('check', 'answers-across-roles', 'cache.anyRole is on: an answer written for one role is given to people of every role. Make sure every role has the same tools and sees the same data for the questions that get kept (an answer whose tools a role lacks is still never given to it), and put whatever else an answer depends on in cache.key.')
+  }
+  if (config.cache?.similar && !config.cache.similar.accept) {
+    add('check', 'answers-by-meaning', 'cache.similar has no accept: a question that only reads like a kept one gets its answer. Embeddings put different questions asked the same way close together (another place, another year, another topic); add accept to check what must be the same.')
+  }
 
   const proposes = config.tools.filter((t) => t.kind === 'propose')
   for (const t of proposes) {

@@ -261,6 +261,8 @@ export interface RunJob {
   ready?: unknown
   /** Where the reply is kept once written, when it may be kept (cache). */
   cacheKey?: string
+  /** The same key without the question (cache.similar). */
+  cacheScope?: string
 }
 export interface ClaimedRun { id: string; threadId: string; tenantId: string; userId: string; attempts: number; job: RunJob; stopRequested: boolean }
 export interface RunState { id: string; threadId: string; tenantId: string; userId: string; status: RunStatus; attempts: number; job?: RunJob; /** While running: until when its server holds it (ISO). */ leaseUntil?: string }

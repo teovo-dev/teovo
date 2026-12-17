@@ -108,7 +108,13 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   report, read outside text (the screen summary counts unless `screenTrusted`), used a browser tool, took in a joined
   message, hit a reply limit, had a tool fail or a miss, or, when shared, used the person's memories; nor is a
   question with a file, a follow-up, or a message the app started. A kept answer's buttons are checked again when it
-  is read back (`ready.test.ts`).
+  is read back (`ready.test.ts`). The opt-ins of [0010](decisions/0010-shared-answers.md) widen only what the app
+  turns on: `shown` keeps `ctx.show` data with the answer (not redacted, so with `share` it reaches others, as views
+  do) and replays it as a transient part that is never saved; `keep` can refuse or shorten, never keep what these
+  rules refuse; `anyRole` takes the role out of the key (audit `answers-across-roles`) but a kept answer is never
+  given to a role that lacks, or a tenant that switched off, a tool it used; `similar` looks only within the same
+  scope (the key without the question), at `min` 0.9 by default and through the app's `accept` (audit
+  `answers-by-meaning` without it), and the store then holds questions in clear, with `redact` applied.
 - **The app's own answers follow the outside-text rule.** An `answer` reply is the app's words, so it passes no
   done-check and counts against no limit (only replies at once). Its views are checked against their shapes, its
   buttons against `isAppPath`, and it can't show a form or a tick list. If its words include text written outside the
@@ -127,7 +133,8 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   and the log, and this is neither): the tool must read it as the user (`ctx.db`), as for anything the app's own
   screens show. With long runs it is part of the reply's stored stream, like a card's payload, which only that person
   can read. One call sends at most 200,000 characters; a tool that fails after showing hands the app nothing; a reply
-  that showed something is never kept by `cache` (`tool-result.test.tsx`, `ready.test.ts`).
+  that showed something is never kept by `cache` unless the app sets `cache.shown`, and a replayed one is handed over
+  once and never saved (`tool-result.test.tsx`, `ready.test.ts`).
 - **Traces sent out carry no content unless the app says so.** With `traces`, each reply's trace goes to the app's
   own collector, a place outside the app. By default it holds names (tools, checks, models), timings, statuses,
   token counts and the tenant, user, conversation and run ids. The question and the answer are never in a trace.

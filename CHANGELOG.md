@@ -13,6 +13,22 @@
 - **`AssistantPage`: the chat as a screen of its own.** The same layout for apps where the chat is the main view:
   `<AssistantPage><AssistantPanel /></AssistantPage>` in the app's main area (give it a height). Below 900px the column
   of earlier chats gives way to the header's History button.
+- **Kept answers that apps can share** ([0010](docs/decisions/0010-shared-answers.md)). Four opt-ins on `cache`;
+  with none set, nothing changes (the same keys and stored values).
+  - `shown: true` keeps replies whose tools used `ctx.show`. What each call showed is kept with the answer and sent
+    again on a hit as a transient `data-shown` part, which `@teovo/react` hands to `onToolResult` /
+    `useToolResult` once, with the call's input and output as in the run log. Before, such a reply was never kept,
+    so an app whose replies put something on a map kept almost nothing.
+  - `keep(reply)` decides per answer: `false`/`null` keeps nothing, `{ seconds }` sets its lifetime, `{ tags }` go
+    to the store. `AnswerStore.set` gets an optional fourth argument `{ question, tags, scope }`, and stores may add
+    `retire(tag)` (`memoryAnswers` has it).
+  - `anyRole: true` shares answers between roles (the role leaves the key), never with a role that lacks a tool the
+    answer used. `teovo audit`: check `answers-across-roles`.
+  - `similar: { embed, min, accept, limit }` gives the answer kept for a question that means the same, within the
+    same scope, when it scores at least `min` (default 0.9) and the app's `accept` agrees. Needs a store with
+    `keepVector` and `near` (`memoryAnswers` has them). `teovo audit`: check `answers-by-meaning` without `accept`.
+- **`on.reply` tells `views`, `shown` and `kept`**: the views a reply showed, what its tools sent with `ctx.show`,
+  and how long the answer was kept, so an app can record answers without reading the conversation back.
 
 ## 0.2.16
 
