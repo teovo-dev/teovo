@@ -36,7 +36,7 @@ import { actionsFor, findScreen, readPage, screenActionsProblem, screenPath, scr
 import { z } from 'zod'
 import { appAction, appLink, isAppPath, paramsOf } from './paths.js'
 import { bytesOf, COULD_NOT_HEAR, readWith, ReaderError, transcribeWith, type ReaderDef, type ReaderInput, type Transcriber } from './readers.js'
-import { cacheable, cacheKey, checkAnswer, memoryAnswers, readCached, writeCached, type AnswerFn, type AnswerWhen, type CacheRules, type Ready } from './ready.js'
+import { cacheable, cacheKeys, checkAnswer, memoryAnswers, readCached, writeCached, type AnswerFn, type AnswerWhen, type CacheRules, type KeepAnswer, type KeptShown, type Ready } from './ready.js'
 export type { Page } from './screens.js'
 
 export interface AssistantConfig<DB = unknown> {
@@ -100,7 +100,10 @@ export interface AssistantConfig<DB = unknown> {
    * answers that don't depend on who asks. Only plain answers are kept: never one that made a card or a report, read
    * outside text, used a browser tool, hit a limit, failed a tool, or (when shared) used the person's memories. A
    * question with a file, a follow-up, a message the app started and Try again (which also replaces what was kept)
-   * always go to the model. `key` adds what else the answer depends on (language, plan). Default: off.
+   * always go to the model. `key` adds what else the answer depends on (language, plan). Opt-ins for answers shared
+   * between people ([0010](docs/decisions/0010-shared-answers.md)): `shown` keeps what tools put on the screen,
+   * `keep` decides per answer (its lifetime, tags for the store), `anyRole` shares between roles, `similar` finds
+   * the answer to a question that means the same. Default: off.
    */
   cache?: CacheRules<DB>
   /**
@@ -577,6 +580,8 @@ interface ReplyCtx<DB> {
   ready?: Ready
   /** Where this reply is kept once written, if it may be kept (`cache`). */
   cacheKey?: string
+  /** The key without the question (`cache.similar`). */
+  cacheScope?: string
   /** Browser tools the person's open screen has; others aren't offered. A reply picked up by another server has none. */
   browserTools?: string[]
   /** The conversation's older messages: the summary the model gets, and those not summarized yet (summary). */
@@ -702,6 +707,15 @@ export interface ReplyEvent {
   source?: 'app' | 'cache'
   /** The mode it answered in (`modes`), if the app has any. */
   mode?: string
+  /** The views the reply showed (tables, charts, the app's own), as the person saw them. */
+  views?: { view: string; data: unknown }[]
+  /**
+   * What its tools sent with `ctx.show`, per call, with that call's input and output as in the run log. Not redacted
+   * (it was for this person's screen): keep it only where this person's data may go.
+   */
+  shown?: KeptShown[]
+  /** Set when the answer was kept (`cache`): for how long, and the tags the store was given. */
+  kept?: { seconds: number; tags: string[] }
   /** The models that answered, what it used, and how long it took. */
   models: string[]
   used: Totals
@@ -734,6 +748,8 @@ export class StartError extends Error {
 type Usage = { inputTokens?: number; outputTokens?: number; inputTokenDetails?: { cacheReadTokens?: number } }
 /** Input tokens the provider read from its cache. */
 const cachedOf = (u: Usage | undefined) => Math.max(0, u?.inputTokenDetails?.cacheReadTokens ?? 0)
+/** The views a reply showed, as on.reply tells them. */
+const viewsOf = (m: UIMessage) => m.parts.flatMap((p) => ((p.type as string) === 'data-view' ? [{ view: String((p as { data: { view?: unknown } }).data?.view ?? ''), data: (p as { data: { data?: unknown } }).data?.data }] : []))
 
 /** Said when a reply can't be finished after its server stopped. */
 export const INTERRUPTED = 'This reply was cut off when the server restarted. Try again.'
@@ -1079,9 +1095,20 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
   }
   // Kept answers (cache): where they live, and for how long.
   const cacheOpts = config.cache
-    ? { share: config.cache.share ?? 'person' as const, seconds: Math.max(1, config.cache.seconds ?? 86_400), store: config.cache.store ?? memoryAnswers(config.cache.max), key: config.cache.key }
+    ? {
+        share: config.cache.share ?? 'person' as const, seconds: Math.max(1, config.cache.seconds ?? 86_400), store: config.cache.store ?? memoryAnswers(config.cache.max), key: config.cache.key,
+        shown: config.cache.shown === true, keep: config.cache.keep, anyRole: config.cache.anyRole === true,
+        similar: config.cache.similar ? { ...config.cache.similar, min: config.cache.similar.min ?? 0.9, limit: Math.max(1, Math.min(50, config.cache.similar.limit ?? 5)) } : undefined,
+      }
     : undefined
   if (config.cache && !['person', 'tenant', 'everyone'].includes(cacheOpts!.share)) throw new Error("createAssistant: cache.share must be 'person', 'tenant' or 'everyone'")
+  if (cacheOpts?.similar) {
+    if (typeof cacheOpts.similar.embed !== 'function') throw new Error('createAssistant: cache.similar needs embed(text)')
+    if (!(cacheOpts.similar.min > 0 && cacheOpts.similar.min <= 1)) throw new Error('createAssistant: cache.similar.min must be above 0 and at most 1')
+    if (!cacheOpts.store.near || !cacheOpts.store.keepVector) throw new Error('createAssistant: cache.similar needs a store with keepVector and near (the default store has them)')
+  }
+  // A first question's vector, from looking it up to keeping its answer (cache.similar): embedded once, not twice.
+  const askedVectors = new Map<string, number[]>()
   // Replies being sent with no model call on this server: a message sent meanwhile can't join one (it has no next step).
   const readyRuns = new Set<string>()
   // Memory: its tools and cards join the app's, so every rule for cards holds for memories too.
@@ -1414,13 +1441,13 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    */
   async function launch(rc: Omit<ReplyCtx<DB>, 'signal' | 'end'>): Promise<{ done: Promise<void> } | null> {
     const priority = (rc.message.metadata as { from?: string } | undefined)?.from === 'app' ? 0 : 10
-    await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId), held: rc.held, ...(rc.mode ? { mode: rc.mode } : {}), ...(rc.ownKey ? { ownKey: true } : {}), queuedAt: new Date().toISOString(), priority, ...(rc.ready ? { ready: rc.ready } : {}), ...(rc.cacheKey ? { cacheKey: rc.cacheKey } : {}) })
+    await queue!.enqueue(rc.runId, { identity: rc.identity, messageId: rc.message.id, ...(rc.page ? { page: rc.page } : {}), models: rc.models.map((m) => m.modelId), held: rc.held, ...(rc.mode ? { mode: rc.mode } : {}), ...(rc.ownKey ? { ownKey: true } : {}), queuedAt: new Date().toISOString(), priority, ...(rc.ready ? { ready: rc.ready } : {}), ...(rc.cacheKey ? { cacheKey: rc.cacheKey } : {}), ...(rc.cacheScope ? { cacheScope: rc.cacheScope } : {}) })
     // The app's queue may be down for a moment: the reply still waits, and sweep hands it over again.
     if (config.runs?.enqueue) await Promise.resolve().then(() => config.runs!.enqueue!({ runId: rc.runId, priority, again: false })).catch((e) => config.on?.error?.(e, { identity: rc.identity, threadId: rc.thread.id }))
     if (config.runs?.inline === false || (config.runs?.enqueue && config.runs.inline === undefined)) return null
     const claimed = await queue!.claim(rc.runId, worker, leaseMs)
-    const { thread, message, saved, stored, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, mode } = rc
-    return claimed ? { done: drive(claimed, { thread, message, saved, stored, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, mode }) } : null
+    const { thread, message, saved, stored, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, cacheScope, mode } = rc
+    return claimed ? { done: drive(claimed, { thread, message, saved, stored, history, models, settings, db, held, older, ownKey, browserTools, prior, ready, cacheKey, cacheScope, mode }) } : null
   }
 
   /**
@@ -1501,7 +1528,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     // anything is removed, saved or counted, so a refusal below still leaves nothing behind.
     let db: DB | undefined
     let ready: Ready | undefined
-    let cacheAt: string | undefined
+    let cacheAt: { key: string; scope: string } | undefined
     if (mayBeReady) {
       db = await p.db()
       const found = await readyFor({
@@ -1510,7 +1537,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
         plain: !message.parts.some((x) => x.type !== 'text'), lookup: !sameAgain, ...(mode ? { mode } : {}),
       })
       ready = found.ready
-      if (!hit && models.length) cacheAt = found.cacheKey
+      if (!hit && models.length && found.cacheKey) cacheAt = { key: found.cacheKey, scope: found.cacheScope! }
     }
     if (!ready && (hit || !models.length)) {
       if (!p.threadId && !earlier.length) await storage.archiveThread(identity.tenantId, identity.userId, thread.id)   // the empty one just made
@@ -1564,7 +1591,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
 
     // A reply no model writes counts against no limit.
     if (!ready) await storage.addUsage([{ tenantId: identity.tenantId, userId: identity.userId, runId, provider: first!.provider, model: first!.modelId, unit: 'messages', amount: 1 }])
-    return { rc: { identity, thread, runId, message, saved, stored: [...earlier, saved], history, page, models, settings, db, held, attempt: 1, older: plan, ...(mode ? { mode } : {}), ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}), ...(prior ? { prior } : {}), ...(ready ? { ready } : {}), ...(cacheAt ? { cacheKey: cacheAt } : {}) } }
+    return { rc: { identity, thread, runId, message, saved, stored: [...earlier, saved], history, page, models, settings, db, held, attempt: 1, older: plan, ...(mode ? { mode } : {}), ...(own ? { ownKey: true } : {}), ...(p.browserTools?.length ? { browserTools: p.browserTools } : {}), ...(prior ? { prior } : {}), ...(ready ? { ready } : {}), ...(cacheAt ? { cacheKey: cacheAt.key, cacheScope: cacheAt.scope } : {}) } }
     } catch (e) {
       // Saving failed after the price was set aside: give it back and close the run, so neither is left hanging.
       await storage.finishRun(runId, { status: 'failed', error: 'Could not save the message' }).catch(() => {})
@@ -1590,20 +1617,77 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
    * `cacheKey` is where the model's answer may be kept afterwards. Only a conversation's first message, in words
    * alone, is looked up or kept: a follow-up's answer depends on what came before, a file's on the file.
    */
-  async function readyFor(q: { identity: Identity; page?: Page; db: DB; text: string; history: number; threadId: string; settings: TenantSettings; when: AnswerWhen; plain: boolean; lookup: boolean; mode?: string }): Promise<{ ready?: Ready; cacheKey?: string }> {
+  async function readyFor(q: { identity: Identity; page?: Page; db: DB; text: string; history: number; threadId: string; settings: TenantSettings; when: AnswerWhen; plain: boolean; lookup: boolean; mode?: string }): Promise<{ ready?: Ready; cacheKey?: string; cacheScope?: string }> {
     const own = await appAnswer(q)
     if (own) return { ready: own }
     if (!cacheOpts || q.history > 0 || !q.plain || !q.text.trim()) return {}
     try {
       const extra = cacheOpts.key ? await cacheOpts.key({ identity: q.identity, ...(q.page ? { page: q.page } : {}), db: q.db, text: q.text }) : ''
       if (extra === null) return {}
-      const key = await cacheKey({ share: cacheOpts.share, identity: q.identity, text: q.text, ...(q.page ? { page: q.page } : {}), extra: `${extra ?? ''}${q.mode ? `\nmode:${q.mode}` : ''}`, settings: q.settings, ...(config.promptVersion ? { version: config.promptVersion } : {}) })
-      const hit = q.lookup ? readCached(await cacheOpts.store.get(key)) : null
-      return hit ? { ready: hit } : { cacheKey: key }
+      const { key, scope } = await cacheKeys({ share: cacheOpts.share, identity: q.identity, text: q.text, ...(q.page ? { page: q.page } : {}), extra: `${extra ?? ''}${q.mode ? `\nmode:${q.mode}` : ''}`, settings: q.settings, ...(config.promptVersion ? { version: config.promptVersion } : {}), ...(cacheOpts.anyRole ? { anyRole: true } : {}) })
+      if (!q.lookup) return { cacheKey: key, cacheScope: scope }
+      const usable = (r: Ready | null) => (r && mayUseKept(r, q.identity, q.settings) ? r : null)
+      let hit = usable(readCached(await cacheOpts.store.get(key), { shown: cacheOpts.shown }))
+      if (!hit && cacheOpts.similar) hit = await similarAnswer(q.text, key, scope, usable).catch((e) => { config.on?.error?.(e, { identity: q.identity, threadId: q.threadId }); return null })
+      return hit ? { ready: hit } : { cacheKey: key, cacheScope: scope }
     } catch (e) {
       // The store is down or the app's key threw: the model answers, and nothing is kept.
       config.on?.error?.(e, { identity: q.identity, threadId: q.threadId })
       return {}
+    }
+  }
+
+  /** With cache.anyRole, a kept answer whose tools this person's role lacks (or the tenant switched off) is not theirs. */
+  function mayUseKept(r: Ready, identity: Identity, settings: TenantSettings): boolean {
+    if (!cacheOpts?.anyRole || !r.tools?.length) return true
+    const mine = new Set(toolsFor(config.tools, identity).map((t) => t.name))
+    const off = new Set(settings.toolsOff ?? [])
+    return r.tools.every((n) => !off.has(n) && (mine.has(n) || !config.tools.some((t) => t.name === n)))
+  }
+
+  /** cache.similar: the answer kept for the nearest question that means the same, in the same scope, if the app accepts it. */
+  async function similarAnswer(text: string, key: string, scope: string, usable: (r: Ready | null) => Ready | null): Promise<Ready | null> {
+    const sim = cacheOpts!.similar!
+    const vector = await sim.embed(text)
+    if (!Array.isArray(vector) || !vector.length) return null
+    askedVectors.set(key, vector)
+    while (askedVectors.size > 500) askedVectors.delete(askedVectors.keys().next().value!)
+    const asked = String(redact(text))
+    for (const near of (await cacheOpts!.store.near!({ scope, vector, limit: sim.limit })) ?? []) {
+      if (!(near.score >= sim.min) || near.key === key) continue
+      if (sim.accept && !(await sim.accept(asked, near.question, near.score))) continue
+      const hit = usable(readCached(await cacheOpts!.store.get(near.key), { shown: cacheOpts!.shown }))
+      if (hit) return hit
+    }
+    return null
+  }
+
+  /**
+   * Keep a finished reply's answer (cache), if the app's `keep` agrees: in the store under its key, and its question's
+   * vector beside it (cache.similar). Returns for how long, for on.reply; nothing when it was not kept.
+   */
+  async function keepAnswer(k: { identity: Identity; page?: Page; threadId: string; key: string; scope?: string; text: string; reply: UIMessage; parts: NonNullable<ReturnType<typeof cacheable>>; followUps: readonly string[]; tools: { name: string; input: unknown }[]; shown: KeptShown[] }): Promise<{ seconds: number; tags: string[] } | undefined> {
+    const c = cacheOpts!
+    try {
+      const question = String(redact(k.text))
+      const views = k.parts.flatMap((p) => (p.type === 'data-view' ? [{ view: (p.data as { view: string }).view, data: (p.data as { data: unknown }).data }] : []))
+      let decided: KeepAnswer | false | null | undefined | void = {}
+      if (c.keep) decided = await c.keep({ identity: k.identity, ...(k.page ? { page: k.page } : {}), question, answer: wordsOf(k.reply), tools: k.tools.map((t) => ({ name: t.name, input: t.input })), views, shown: k.shown })
+      if (decided === false || decided === null) return undefined
+      const d = decided ?? {}
+      const seconds = typeof d.seconds === 'number' && Number.isFinite(d.seconds) ? Math.max(1, Math.round(d.seconds)) : c.seconds
+      const tags = [...new Set((Array.isArray(d.tags) ? d.tags : []).filter((t): t is string => typeof t === 'string' && t.length > 0).map((t) => t.slice(0, 200)))].slice(0, 50)
+      const scope = k.scope ?? ''
+      await c.store.set(k.key, writeCached(k.parts, k.followUps, { shown: k.shown, tools: k.tools.map((t) => t.name) }), seconds, { question, tags, scope })
+      if (c.similar && scope) {
+        const vector = askedVectors.get(k.key) ?? await c.similar.embed(k.text)
+        askedVectors.delete(k.key)
+        if (Array.isArray(vector) && vector.length) await c.store.keepVector!({ scope, key: k.key, question, vector, seconds, tags })
+      }
+      return { seconds, tags }
+    } catch (e) {
+      config.on?.error?.(e, { identity: k.identity, threadId: k.threadId })
+      return undefined
     }
   }
 
@@ -1625,6 +1709,12 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           for (const src of untrustedIn([...(rc.stored ?? await storage.listMessages(thread.id)), message])) outside.add(src)
           if (ready.outside) outside.add(ready.outside)
           writer.write({ type: 'start', messageMetadata: { runId, threadId: thread.id, formats, at: new Date().toISOString(), source: ready.source, ...(outside.size ? { outside: true } : {}), ...(rc.prior ? { earlier: [...earlierOf(rc.prior), asVersion(rc.prior)].slice(-4) } : {}) } as never })
+          // What a kept answer's tools put on the screen (cache.shown), first, as a live reply's tools would: never saved.
+          // `replayed` tells the browser there is no tool call to wait for; each gets an id of its own, so it is handed over once.
+          ;(ready.shown ?? []).forEach((x, i) => {
+            const callId = `${ready.source}-${runId}-shown-${i}`
+            writer.write({ type: 'data-shown', id: callId, data: { callId, name: x.name, data: x.data, replayed: true, ...(x.input !== undefined ? { input: x.input } : {}), ...(x.output !== undefined ? { output: x.output } : {}) }, transient: true } as never)
+          })
           ready.parts.forEach((p, i) => {
             const id = `${ready.source}-${runId}-${i}`
             if (p.type === 'text') {
@@ -1669,6 +1759,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             question: String(redact(message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join(' '))), joined: [],
             answer: String(redact(reply && reply.role === 'assistant' ? wordsOf(reply as UIMessage) : '')),
             ...(page ? { page } : {}), tools: [], cards: [], reports: [], outside: [...outside], source: ready.source, models: [], used: {}, ms: Date.now() - started,
+            views: reply && reply.role === 'assistant' ? viewsOf(reply as UIMessage) : [], shown: ready.shown ?? [],
           }
           await Promise.resolve().then(() => config.on!.reply!(event, identity)).catch(report)
         }
@@ -1691,7 +1782,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     let held = rc.held
     const used: Totals = { messages: 1 }
     // What this reply did, for on.reply when it has ended (filled in as it goes).
-    const happened = { started: Date.now(), tools: [] as ReplyEvent['tools'], cards: [] as ReplyEvent['cards'], reports: [] as ReplyEvent['reports'], joined: [] as string[], status: 'done' as ReplyEvent['status'], error: undefined as string | undefined, source: undefined as ReplyEvent['source'], followUps: [] as string[], missed: false, shown: false }
+    const happened = { started: Date.now(), tools: [] as ReplyEvent['tools'], cards: [] as ReplyEvent['cards'], reports: [] as ReplyEvent['reports'], joined: [] as string[], status: 'done' as ReplyEvent['status'], error: undefined as string | undefined, source: undefined as ReplyEvent['source'], followUps: [] as string[], missed: false, shown: new Map<string, KeptShown>() }
     let outOf: string | undefined
     const reserve = async (amount: number, reason?: string, auto = false): Promise<boolean> => {
       if (!spend) return true
@@ -1934,8 +2025,9 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 try { text = JSON.stringify(data) } catch { /* a loop, a BigInt */ }
                 if (text === undefined) throw new Error(`${t.name}: ctx.show takes plain data (what JSON can hold)`)
                 if (text.length > SHOW_MAX) throw new ToolError('That is too much to show at once. Ask for a smaller part.')
-                happened.shown = true
-                writer.write({ type: 'data-shown', id: toolCallId, data: { callId: toolCallId, name: t.name, data: JSON.parse(text) }, transient: true } as never)
+                const plain = JSON.parse(text) as unknown
+                happened.shown.set(toolCallId, { name: t.name, data: plain })
+                writer.write({ type: 'data-shown', id: toolCallId, data: { callId: toolCallId, name: t.name, data: plain }, transient: true } as never)
               }
               try {
                 const raw = t.browser ? await askBrowser(t, input, toolCallId, writer) : await t.run(input, { ...ctx, show })
@@ -1952,6 +2044,8 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 const result = clip(t.kind === 'read' ? out : redact(out), max)   // a card's payload stays whole on the card, not in the log
                 await storage.saveStep({ ...step, input: logged.value, output: result.value, truncated: logged.truncated || result.truncated, durationMs: Date.now() - started })
                 happened.tools.push({ name: t.name, input: logged.value, ok: true })
+                const showed = happened.shown.get(toolCallId)
+                if (showed) Object.assign(showed, { input: logged.value, output: result.value })
                 if (t.kind === 'propose') {
                   // With the applier's describe, the card shows what its payload says, not what the tool wrote.
                   let p: Proposal
@@ -2016,6 +2110,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 failed = e instanceof Error ? e.message : String(e)
                 await storage.saveStep({ ...step, input: logged.value, truncated: logged.truncated, error: failed, durationMs: Date.now() - started })
                 happened.tools.push({ name: t.name, input: logged.value, ok: false })
+                happened.shown.delete(toolCallId)   // a tool that failed after showing hands the app nothing
                 // The app's own refusal (ToolError) goes as it is. Any other message often repeats record data
                 // ("Customer 'X' not found"): it reaches the model as outside text, so it can't give orders.
                 if (e instanceof ToolError) throw new Error(failed.slice(0, 2000))
@@ -2648,6 +2743,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
       onEnd: async ({ messages }) => {
         if (!(await (rc.owns?.() ?? true))) return   // another server carries this run on, and saves it
         const reply = messages.at(-1)
+        let kept: { seconds: number; tags: string[] } | undefined
         // A reply the user stopped keeps what was written so far, marked, so a reload shows it was cut short.
         if (reply && reply.role === 'assistant') {
           // A message steered in is kept as its own message before the reply (joined), not inside it.
@@ -2657,13 +2753,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
           await storage.saveMessages(thread.id, [signal.aborted ? { ...versions, metadata: { ...(versions.metadata as object | undefined), stopped: true } } : versions])
           // A plain answer to a first question is kept for the next time it is asked (cache). Never one shaped by
           // something only this person or this moment has: a card or report, outside text, a browser tool, something
-          // a tool put on the app's screen (ctx.show), a message that joined, a limit, a failed tool, something it couldn't do, or (when shared) the person's memories.
+          // a tool put on the app's screen (ctx.show, unless cache.shown keeps it too), a message that joined, a limit,
+          // a failed tool, something it couldn't do, or (when shared) the person's memories. Then the app's keep decides.
           if (rc.cacheKey && cacheOpts && happened.status === 'done' && !signal.aborted && !happened.source && !seen.size && !reached
-            && !happened.cards.length && !happened.reports.length && !happened.joined.length && !happened.missed && !happened.shown
+            && !happened.cards.length && !happened.reports.length && !happened.joined.length && !happened.missed && (!happened.shown.size || cacheOpts.shown)
             && !happened.tools.some((t) => !t.ok || config.tools.some((x) => x.browser && x.name === t.name))
             && (cacheOpts.share === 'person' || !remembered?.ids.length)) {
             const parts = cacheable(own, [FAILED, NO_ANSWER, CHECK_FAILED, INTERRUPTED])
-            if (parts) await Promise.resolve().then(() => cacheOpts.store.set(rc.cacheKey!, writeCached(parts, happened.followUps), cacheOpts.seconds)).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
+            if (parts) kept = await keepAnswer({ identity, ...(page ? { page } : {}), threadId: thread.id, key: rc.cacheKey, ...(rc.cacheScope ? { scope: rc.cacheScope } : {}), text, reply: own, parts, followUps: happened.followUps, tools: happened.tools, shown: [...happened.shown.values()] })
           }
           // The first reply of a conversation: name it.
           // Counted from what the reply started with: its own message is the only one from a user, and none joined it.
@@ -2683,6 +2780,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
             answer: String(redact(reply && reply.role === 'assistant' ? wordsOf(reply) : '')),
             ...(page ? { page } : {}), tools: happened.tools, cards: happened.cards, reports: happened.reports,
             outside: [...seen], ...(happened.source ? { source: happened.source } : {}), ...(rc.mode ? { mode: rc.mode } : {}), models: [...byModel.values()].map((m) => m.model), used: { ...used }, ms: Date.now() - happened.started,
+            views: reply && reply.role === 'assistant' ? viewsOf(reply) : [], shown: [...happened.shown.values()], ...(kept ? { kept } : {}),
           }
           await Promise.resolve().then(() => config.on!.reply!(event, identity)).catch((e) => config.on?.error?.(e, { identity, threadId: thread.id }))
         }
@@ -2803,14 +2901,14 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
     const db = await config.runs.asUser(identity)
     // Settled with what was set aside when it was asked, never a fresh hold (RN-3); on the key it started on.
     const ownKey = claim.job.ownKey ?? Boolean(own)
-    return { identity, thread, runId: claim.id, message, saved: list[at]!, stored: list, history, page, models, settings, db, older: plan, held: claim.job.held ?? 0, ...(mode ? { mode } : {}), ...(ownKey ? { ownKey: true } : {}), ...(ready ? { ready } : {}), ...(claim.job.cacheKey ? { cacheKey: claim.job.cacheKey } : {}) }
+    return { identity, thread, runId: claim.id, message, saved: list[at]!, stored: list, history, page, models, settings, db, older: plan, held: claim.job.held ?? 0, ...(mode ? { mode } : {}), ...(ownKey ? { ownKey: true } : {}), ...(ready ? { ready } : {}), ...(claim.job.cacheKey ? { cacheKey: claim.job.cacheKey } : {}), ...(claim.job.cacheScope ? { cacheScope: claim.job.cacheScope } : {}) }
   }
 
   /**
    * Run a claimed reply to the end on this server: the stream goes to the log in batches (and straight to anyone this
    * server is sending it to), a heartbeat keeps the lease and listens for Stop, and the run is finished last.
    */
-  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'stored' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools' | 'prior' | 'ready' | 'cacheKey' | 'mode'>): Promise<void> {
+  async function drive(claim: ClaimedRun, pre?: Pick<ReplyCtx<DB>, 'thread' | 'message' | 'saved' | 'stored' | 'history' | 'models' | 'settings' | 'db' | 'held' | 'older' | 'ownKey' | 'browserTools' | 'prior' | 'ready' | 'cacheKey' | 'cacheScope' | 'mode'>): Promise<void> {
     const q = queue!
     const { identity } = claim.job
     const report = (e: unknown) => config.on?.error?.(e, { identity, threadId: claim.threadId })

@@ -323,7 +323,11 @@ export function AssistantProvider(props: AssistantProviderProps) {
   // When the reply last showed signs of life: a change to it, or the server saying it is still being written.
   const lastActivity = useRef(Date.now())
   const shownData = useRef(new Map<string, unknown>())
+  // What a kept answer's tools showed (the server's cache.shown): no tool call comes with it, so it is handed to the
+  // app when the reply ends, as its own result.
+  const replayed = useRef<{ callId: string; name: string; data: unknown; input?: unknown; output?: unknown }[]>([])
   const handResults = useRef((_messages: readonly TeovoMessage[]) => {})
+  const handResult = useRef((_result: ToolResult) => {})
   const chat = useChat<TeovoMessage>({
     transport,
     onData: (part) => {
@@ -331,14 +335,21 @@ export function AssistantProvider(props: AssistantProviderProps) {
       if ((part as { type: string }).type === 'data-resumed') readAgain.current = true
       if ((part as { type: string }).type === 'data-alive') lastActivity.current = Date.now()   // a long tool, a queue wait
       // What a tool sent for the screen alone (ctx.show): kept until that call's result is handed to the app.
-      if ((part as { type: string }).type === 'data-shown') { const d = (part as unknown as { data: { callId: string; data: unknown } }).data; shownData.current.set(d.callId, d.data) }
+      if ((part as { type: string }).type === 'data-shown') {
+        const d = (part as unknown as { data: { callId: string; name: string; data: unknown; replayed?: boolean; input?: unknown; output?: unknown } }).data
+        if (d.replayed) replayed.current.push(d); else shownData.current.set(d.callId, d.data)
+      }
       if ((part as { type: string }).type === 'data-browser-call') void answerBrowser.current((part as unknown as { data: { runId: string; callId: string; name: string; input: unknown } }).data)
     },
     onFinish: ({ message, isAbort, isError }) => {
       if (readAgain.current) { readAgain.current = false; reread.current(); return }
       afterReply.current()
       // A quick reply can end before the screen has drawn its tools: their results still come before onReply.
-      if (message?.role === 'assistant') handResults.current([message])
+      const again = replayed.current.splice(0)
+      if (message?.role === 'assistant') {
+        for (const r of again) handResult.current({ id: r.callId, name: r.name, input: r.input, output: r.output, shown: r.data, messageId: message.id })
+        handResults.current([message])
+      }
       if (message?.role === 'assistant') latest.current.onReply?.(message, { stopped: Boolean(isAbort), failed: Boolean(isError) })
     },
     onError: (e) => {
@@ -452,15 +463,19 @@ export function AssistantProvider(props: AssistantProviderProps) {
     resultWatchers.current.add(w)
     return () => { resultWatchers.current.delete(w) }
   }, [])
+  handResult.current = (r) => {
+    if (seenResults.current.has(r.id)) return
+    seenResults.current.add(r.id)
+    // One screen's handler that throws must not stop the others, or the reply.
+    const tell = (run: (result: ToolResult) => void) => { try { run(r) } catch (e) { console.error(e) } }
+    if (latest.current.onToolResult) tell(latest.current.onToolResult)
+    for (const w of [...resultWatchers.current]) if (w.name === r.name) tell(w.run)
+  }
   handResults.current = (messages) => {
     for (const r of toolResults(messages)) {
       if (seenResults.current.has(r.id)) continue
-      seenResults.current.add(r.id)
       if (shownData.current.has(r.id)) { r.shown = shownData.current.get(r.id); shownData.current.delete(r.id) }
-      // One screen's handler that throws must not stop the others, or the reply.
-      const tell = (run: (result: ToolResult) => void) => { try { run(r) } catch (e) { console.error(e) } }
-      if (latest.current.onToolResult) tell(latest.current.onToolResult)
-      for (const w of [...resultWatchers.current]) if (w.name === r.name) tell(w.run)
+      handResult.current(r)
     }
   }
   useEffect(() => { handResults.current(chat.messages) }, [chat.messages])

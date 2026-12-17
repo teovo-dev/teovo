@@ -181,4 +181,27 @@ describe('ctx.show: data for the screen that the model never reads', () => {
     expect(toModel).toContain('The map is closed.')
     expect(toModel).toContain('too much to show at once')
   })
+  it('a kept answer (cache.shown) hands its shown data over again, once, with no model call', async () => {
+    const fetch = server([call(['draw_place', { place: 'Kyoto' }]), say('Kyoto is drawn.')], { tools: [place], cache: { shown: true } })
+    const first: ToolResult[] = []
+    const one = render(<AssistantProvider endpoint="/api/assistant" fetch={fetch} onToolResult={(r) => first.push(r)}><AssistantPanel /></AssistantProvider>)
+    await ask('draw Kyoto')
+    await screen.findByText('Kyoto is drawn.')
+    await waitFor(() => expect(first).toHaveLength(1))
+    one.unmount()
+    localStorage.clear(); sessionStorage.clear()   // a new conversation: the kept answer is for a first question
+
+    const order: string[] = []
+    const got: ToolResult[] = []
+    function MapScreen() { useToolResult<{ drawn: string }, { place: string }, { outline: number[][] }>('draw_place', (r) => { got.push(r); order.push('screen') }); return null }
+    render(<AssistantProvider endpoint="/api/assistant" fetch={fetch} onReply={() => order.push('reply')}><MapScreen /><AssistantPanel /></AssistantProvider>)
+    await ask('draw Kyoto')
+    await screen.findByText('Kyoto is drawn.')
+    await waitFor(() => expect(order).toEqual(['screen', 'reply']))
+    expect(last.model.doStreamCalls).toHaveLength(2)   // the first reply's two steps only
+    expect(got).toHaveLength(1)
+    expect(got[0]).toMatchObject({ name: 'draw_place', input: { place: 'Kyoto' }, output: { drawn: 'Kyoto' }, shown: { outline, guide: { name: 'Aiko', phone: '9876543210' } } })
+    expect(got[0]!.id).not.toBe(first[0]!.id)
+    expect(got[0]!.messageId).toBeTruthy()
+  })
 })
