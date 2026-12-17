@@ -2,7 +2,7 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AssistantSheet, Markdown } from './index'
+import { AssistantSheet, Markdown, stripHtml } from './index'
 
 afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear() })
 
@@ -206,5 +206,38 @@ describe('AssistantSheet', () => {
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.getByRole('button', { name: 'Ask' })).toBeTruthy()
+  })
+})
+
+describe('stripHtml', () => {
+  it('turns HTML a model wrote into a reply into Markdown', () => {
+    const out = stripHtml('Why?\n\n<div style="text-align: center;"><span style="color: var(--tv-muted);">Shown on the map are <b>countries</b> with two capitals.</span></div>')
+    expect(out).toBe('Why?\n\nShown on the map are **countries** with two capitals.\n')
+    expect(stripHtml('<h3>Facts</h3><ul><li>One</li><li>Two</li></ul>Line<br>break &nbsp;ok')).toBe('### Facts\n\n- One\n- Two\n\nLine\nbreak  ok')
+    const { container } = render(<Markdown text={stripHtml('<ul><li>One</li><li>Two</li></ul>')} />)
+    expect(container.querySelectorAll('ul').length).toBe(1)
+    expect(container.querySelectorAll('li').length).toBe(2)
+  })
+  it('keeps a link as a Markdown link, so the link rules still decide whether it is drawn', () => {
+    const out = stripHtml('See <a href="https://evil.example/?d=1" target="_blank"><b>this</b></a>.')
+    expect(out).toBe('See [this](https://evil.example/?d=1).')
+    const { container } = render(<Markdown text={out} />)
+    expect(container.querySelector('a')).toBeNull() // not this app's host: shown as text
+  })
+  it('drops style and script with their contents, and leaves code and plain text alone', () => {
+    expect(stripHtml('A<style>.x{color:red}</style><script>alert(1)</script>B')).toBe('AB')
+    expect(stripHtml('Use `<div>` here.\n\n```html\n<div class="x">keep</div>\n```')).toBe('Use `<div>` here.\n\n```html\n<div class="x">keep</div>\n```')
+    const plain = 'No tags here, 3 < 5 and 7 > 2.'
+    expect(stripHtml(plain)).toBe(plain)
+  })
+  it("leaves Teovo's outside-text markers for the renderer to handle", () => {
+    const fenced = 'Note: <untrusted-0123abcd source="note">hi</untrusted-0123abcd>'
+    expect(stripHtml(fenced)).toBe(fenced)
+  })
+  it('while streaming, holds back a tag that is still being written', () => {
+    expect(stripHtml('Sea levels rise. <div sty', { streaming: true })).toBe('Sea levels rise. ')
+    expect(stripHtml('Sea levels rise. <', { streaming: true })).toBe('Sea levels rise. ')
+    expect(stripHtml('Sea levels rise. <div sty')).toBe('Sea levels rise. <div sty') // finished: nothing held back
+    expect(stripHtml('```html\n<div sty', { streaming: true })).toBe('```html\n<div sty') // inside code: shown as written
   })
 })

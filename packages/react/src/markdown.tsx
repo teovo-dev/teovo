@@ -168,3 +168,48 @@ function inlineWith(text: string, links: LinkRules): ReactNode[] {
   if (last < text.length) out.push(text.slice(last))
   return out
 }
+
+// ---------- stripHtml: HTML a model wrote into a reply, as Markdown ----------
+const BLOCK = 'div|p|section|article|header|footer|main|aside|center|figure|figcaption|blockquote|details|summary|table|thead|tbody|tfoot|ul|ol'
+const INLINE = 'span|small|font|u|mark|sup|sub|abbr|cite|label|time'
+const KNOWN = `${BLOCK}|${INLINE}|b|strong|i|em|br|hr|h[1-6]|li|tr|td|th|a|img|style|script`
+const UNFINISHED = new RegExp(`<\\/?(?:${KNOWN})(?:\\s[^<>]*)?$|<\\/?$`, 'i')
+
+/**
+ * Turns HTML that a model wrote into its reply by mistake (`<div style="…"><span>Note</span></div>`) into the
+ * Markdown the chat draws, instead of showing the tags. Bold, italics, line breaks, headings, list items and links
+ * survive (a link stays subject to the chat's link rules); other tags go and their text stays; `<style>` and
+ * `<script>` go with their contents. Code blocks and `inline code` are left alone, and so are Teovo's own markers
+ * for outside text. With `streaming`, a tag still being written at the end (`<div sty`) is held back until it is
+ * complete. For `AssistantPanel`'s `formatText`.
+ */
+export function stripHtml(text: string, opts: { streaming?: boolean } = {}): string {
+  const parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+  const out = parts.map((part, i) => (i % 2 ? part : cleanHtml(part))).join('')
+  // Held back only outside code: a code block still being written may end in anything.
+  const endsInCode = parts.length > 1 && parts[parts.length - 1] === ''
+  const held = opts.streaming && !endsInCode ? out.replace(UNFINISHED, '') : out
+  return held === text ? text : held.replace(/\n{3,}/g, '\n\n').replace(/^\n+/, '')
+}
+
+function cleanHtml(s: string): string {
+  if (!/<|&nbsp;/i.test(s)) return s
+  return s
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?(<\/\1\s*>|$)/gi, '')
+    .replace(/<a\b[^>]*\bhref\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi, (_m, href: string, label: string) => `[${label.replace(/<[^>]*>/g, '').trim() || href}](${href})`)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<hr\b[^>]*>/gi, '\n\n')
+    .replace(/<h([1-6])\b[^>]*>/gi, (_m, n: string) => `\n\n${'#'.repeat(Math.max(2, Math.min(Number(n), 4)))} `)
+    .replace(/<\/h[1-6]\s*>/gi, '\n\n')
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<\/(li|tr)\s*>/gi, '\n')
+    .replace(/<\/?(b|strong)\b[^>]*>/gi, '**')
+    .replace(/<\/?(i|em)\b[^>]*>/gi, '*')
+    .replace(/<\/?(td|th)\b[^>]*>/gi, ' ')
+    .replace(new RegExp(`<\\/?(?:${BLOCK}|tr)\\b[^>]*>`, 'gi'), '\n')
+    .replace(new RegExp(`<\\/?(?:${INLINE}|a|img)\\b[^>]*>`, 'gi'), '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    // One list: items follow each other on the next line, not after a blank one.
+    .replace(/(\n- [^\n]*)\n+(?=- )/g, '$1\n')
+}
