@@ -12,13 +12,24 @@ export interface AssistantHeaderProps {
   /** The current layout and how to change it: shows the dock / float switch. Omitted: no switch. */
   layout?: 'panel' | 'floating'
   onLayout?: (layout: 'panel' | 'floating') => void
+  /**
+   * Whether the chat fills the screen, and how to change it: shows a full-screen button (leave full screen while it
+   * fills it). Omitted: no button. While full, the dock / float switch is hidden.
+   */
+  full?: boolean
+  onFull?: (full: boolean) => void
+  /**
+   * The History button only on narrow screens, where a column of earlier chats beside the chat doesn't fit
+   * (AssistantPage and the full-screen sheet show that column on wide ones). Default false.
+   */
+  historyNarrowOnly?: boolean
   /** Shows a close button. */
   onClose?: () => void
   className?: string
 }
 
 /**
- * The chat's top bar: its name, History (earlier conversations), the dock / float switch and close. AssistantSheet
+ * The chat's top bar: its name, History (earlier conversations), the dock / float switch, full screen and close. AssistantSheet
  * draws it; put it above AssistantPanel yourself when the chat has a place of its own (a full page, a side column).
  */
 export function AssistantHeader(props: AssistantHeaderProps) {
@@ -42,16 +53,22 @@ export function AssistantHeader(props: AssistantHeaderProps) {
         </button>
       ) : null}
       {props.history !== false && !memory && !report ? (
-        <button type="button" className="tv-header-btn" aria-pressed={history} onClick={() => setView(history ? 'chat' : 'history')}
+        <button type="button" className={props.historyNarrowOnly && !history ? 'tv-header-btn tv-header-history-narrow' : 'tv-header-btn'} aria-pressed={history} onClick={() => setView(history ? 'chat' : 'history')}
           aria-label={history ? 'Back to chat' : 'Earlier chats'} title={history ? 'Back to chat' : 'Earlier chats'}>
           {history ? headerIcons.back : headerIcons.history}
         </button>
       ) : null}
-      {props.layout && props.onLayout ? (
+      {props.layout && props.onLayout && !props.full ? (
         <button type="button" className="tv-header-btn tv-header-layout" onClick={() => props.onLayout!(props.layout === 'panel' ? 'floating' : 'panel')}
           aria-label={props.layout === 'panel' ? 'Float the chat as a window' : 'Dock the chat on the right'}
           title={props.layout === 'panel' ? 'Float as a window' : 'Dock on the right'}>
           {props.layout === 'panel' ? headerIcons.float : headerIcons.dock}
+        </button>
+      ) : null}
+      {props.onFull ? (
+        <button type="button" className="tv-header-btn tv-header-full" aria-pressed={!!props.full} onClick={() => props.onFull!(!props.full)}
+          aria-label={props.full ? 'Leave full screen' : 'Make the chat full screen'} title={props.full ? 'Leave full screen' : 'Full screen'}>
+          {props.full ? headerIcons.shrink : headerIcons.expand}
         </button>
       ) : null}
       {props.onClose ? (

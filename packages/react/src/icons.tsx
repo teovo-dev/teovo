@@ -22,5 +22,9 @@ export const headerIcons = {
   memory: line(<path d="M6 4h12v17l-6-4-6 4z" />),
   // Docked: a shaded strip on the right edge. Floating: a shaded window held off the edges.
   dock: line(<><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M14 4v16" /><path d="M14 4h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-5z" fill="currentColor" fillOpacity="0.18" stroke="none" /></>),
+  // Full screen: corners pointing out; leave full screen: corners pointing in.
+  expand: line(<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />),
+  shrink: line(<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />),
+  newChat: line(<><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></>),
   float: line(<><rect x="3" y="4" width="18" height="16" rx="2" /><rect x="11.5" y="6.75" width="7" height="10.5" rx="1.5" fill="currentColor" fillOpacity="0.18" /></>),
 }

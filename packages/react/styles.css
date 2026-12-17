@@ -454,6 +454,38 @@ rect.tv-chart-s3, .tv-chart-s3 circle, i.tv-chart-s3 { fill: var(--tv-chart-3); 
 .tv-sheet-body > .tv-panel, .tv-sheet .tv-header { background: transparent; }
 @media (prefers-reduced-motion: reduce) { .tv-sheet, .tv-sheet-backdrop { animation: none; } }
 
+/* ---------- Full screen and AssistantPage: earlier chats on the left, the conversation in a centred column ---------- */
+.tv-sheet-full { inset: 0; width: auto; border: 0; box-shadow: none; animation-name: tv-fade; }
+.tv-sheet-root[data-side='left'] .tv-sheet-full { left: 0; right: 0; box-shadow: none; animation-name: tv-fade; }
+.tv-chat-page { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--tv-bg); color: var(--tv-fg); font-family: var(--tv-font); font-size: 15px; }
+.tv-chat-page * { box-sizing: border-box; }
+.tv-chat-page :focus-visible { outline: 2px solid var(--tv-accent); outline-offset: 2px; }
+.tv-columns { flex: 1; min-height: 0; display: flex; }
+.tv-columns-threads { display: none; flex: none; width: 272px; flex-direction: column; min-height: 0; border-right: 1px solid var(--tv-border); background: var(--tv-subtle); }
+.tv-columns-new {
+  display: flex; align-items: center; gap: 8px; margin: 12px 12px 4px; padding: 9px 12px; border: 1px solid var(--tv-border); border-radius: 10px;
+  background: var(--tv-bg); color: var(--tv-fg); font: inherit; font-weight: 500; cursor: pointer; text-align: left;
+}
+.tv-columns-new:hover { border-color: var(--tv-muted); }
+.tv-columns-new svg { width: 16px; height: 16px; flex: none; }
+.tv-columns-threads .tv-threads-search { background: var(--tv-bg); }
+.tv-columns-threads .tv-threads li[aria-current] { background: var(--tv-border); }
+.tv-columns-threads .tv-threads li:hover { background: var(--tv-border); }
+.tv-columns-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tv-columns-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tv-columns-body > .tv-panel { flex: 1; min-height: 0; background: transparent; }
+.tv-sheet-full .tv-header, .tv-chat-page .tv-header { background: transparent; }
+/* The conversation and the message box in one column of reading width; the messages scroll at the window's edge. */
+.tv-columns-body { container-type: inline-size; }
+.tv-columns-body > .tv-panel { --tv-side: max(0px, calc((100cqw - 800px) / 2)); padding-left: var(--tv-side); padding-right: var(--tv-side); }
+.tv-columns-body > .tv-panel > .tv-messages { margin-left: calc(-1 * var(--tv-side)); margin-right: calc(-1 * var(--tv-side)); padding-left: calc(var(--tv-side) + 16px); padding-right: calc(var(--tv-side) + 16px); }
+.tv-columns-body .tv-welcome { max-width: 420px; font-size: 1.25em; }
+@media (min-width: 900px) {
+  .tv-columns[data-threads] .tv-columns-threads { display: flex; }
+  .tv-header-history-narrow { display: none; }
+}
+@media (max-width: 640px) { .tv-header-full { display: none; } }
+
 /* Tabs an app can put in the sheet header (Chat / History). */
 .tv-tabs { display: inline-flex; padding: 3px; gap: 2px; background: var(--tv-subtle); border-radius: 10px; }
 .tv-tabs button { border: 0; background: none; padding: 5px 12px; border-radius: 8px; font: inherit; font-size: 0.875em; font-weight: 500; color: var(--tv-muted); cursor: pointer; }

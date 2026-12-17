@@ -176,8 +176,11 @@ interface AssistantState {
   leaveOutPage: () => void
   /** True while the user has left the current screen out. */
   pageLeftOut: boolean
-  /** Set by AssistantSheet: whether the open chat covers the page (a phone's bottom sheet). */
-  setCovering: (covering: boolean) => void
+  /**
+   * Set by AssistantSheet: whether the open chat covers the page (a phone's bottom sheet), so opening a screen from it
+   * closes it; or, when the chat fills the screen, what to do instead (go back to the chat beside the page).
+   */
+  setCovering: (covering: boolean | (() => void)) => void
   /** Write a recording down (POST …/transcribe). Rejects with the sentence to show. Needs voice on the server. */
   transcribe: (audio: Blob) => Promise<string>
   /** Run a reader (POST …/read/:name): text, a picture or a recording in, its result out. Rejects with the sentence to show. */
@@ -233,8 +236,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const [reportId, setReportId] = useState<string>()
   const openReport = useCallback((id: string) => { setReportId(id); setView('report') }, [])
   const [memoryWaiting, setMemoryWaiting] = useState(0)
-  const covering = useRef(false)
-  const setCovering = useCallback((v: boolean) => { covering.current = v }, [])
+  const covering = useRef<boolean | (() => void)>(false)
+  const setCovering = useCallback((v: boolean | (() => void)) => { covering.current = v }, [])
   const [leftOut, setLeftOut] = useState<string | null>(null)
   const leftOutRef = useRef<string | null>(null)
   leftOutRef.current = leftOut
@@ -727,7 +730,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
     if (a.action === 'navigate' && !isAppPath(a.args?.to)) return
     latest.current.onAction?.(a)
     // On a phone the chat covers the screen it just opened: close it so the user sees that screen.
-    if (a.action === 'navigate' && covering.current) setOpen(false)
+    if (a.action === 'navigate' && typeof covering.current === 'function') covering.current()
+    else if (a.action === 'navigate' && covering.current) setOpen(false)
   }, [setOpen])
 
   const ask = useCallback(async (text?: string, opts: { files?: (File | Blob)[]; mode?: string } = {}) => {

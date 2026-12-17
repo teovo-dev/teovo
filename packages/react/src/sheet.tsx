@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { ChatColumns } from './columns.js'
 import { AssistantHeader } from './header.js'
 import { SPARKLE } from './icons.js'
 import { useOptionalAssistant } from './provider.js'
@@ -82,11 +83,19 @@ export interface AssistantSheetProps {
    * How it opens when it doesn't cover the app (wide screens, unless modal is true). 'panel' (default): docked on the
    * right, full height; the page can make room for it. 'floating': a full-height window held off the screen's edges
    * with rounded corners, over the page's right side, with the page still usable around it. While floating, <html>
-   * gets data-tv-sheet="floating".
+   * gets data-tv-sheet="floating". 'full': it fills the screen, with earlier chats in a column on the left and the
+   * conversation in a centred column (as AssistantPage); <html> gets data-tv-sheet="full". When it opens by itself at
+   * the start, 'full' keeps it closed, since it would cover the page.
    */
-  layout?: 'panel' | 'floating'
+  layout?: 'panel' | 'floating' | 'full'
   /** A switch in the header between the docked panel and the floating window; the person's pick is remembered. Default true. */
   layoutSwitch?: boolean
+  /**
+   * A button in the header that makes the chat fill the screen and back (wide screens, not when modal). Escape leaves
+   * full screen, and a button in the chat that opens a screen goes back to the docked or floating chat, so the person
+   * sees that screen. Not remembered: the chat opens docked or floating next time. Default true.
+   */
+  fullScreen?: boolean
   /** A History button in the header for earlier conversations (needs AssistantProvider). Default true. */
   history?: boolean
   /**
@@ -140,22 +149,30 @@ export function AssistantSheet(props: AssistantSheetProps) {
   // Without a provider it keeps its own state, with the same start: open beside the page, closed over it.
   const [own, setOwn] = useState<{ open: boolean; byDefault: boolean }>({ open: true, byDefault: true })
   const state = ctx ? { open: ctx.open, byDefault: ctx.openByDefault } : own
+  // Full screen: the app's layout to start with, then the person's button. Never on a phone (or when modal).
+  const [fullPicked, setFullPicked] = useState(props.layout === 'full')
+  const full = fullPicked && !modal
+  // Over the page: a phone's bottom sheet, a modal sheet, or full screen.
+  const covers = modal || full
   // Open only because nothing said otherwise: shown beside the page, never over it.
   const byDefault = props.open === undefined && state.byDefault
   // The app's own control first, then the provider's (so a button anywhere can open it), then its own.
-  const open = props.open ?? (state.open && !(state.byDefault && modal))
+  const open = props.open ?? (state.open && !(state.byDefault && covers))
   const button = useRef<HTMLButtonElement>(null)
   const sheet = useRef<HTMLDivElement>(null)
   const set = (v: boolean) => { setOwn({ open: v, byDefault: false }); ctx?.setOpen(v); props.onOpenChange?.(v) }
   const latest = useRef(set)
   latest.current = set
+  // The person's own pick, so it counts as opened by them: a chat opened by itself never covers the page.
+  const goFull = (v: boolean) => { setFullPicked(v); if (v && byDefault) set(true) }
 
   useEffect(() => {
     const key = props.shortcut === undefined ? 'k' : props.shortcut
     const onKey = (e: KeyboardEvent) => {
       if (key && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === key) { e.preventDefault(); latest.current(!open) }
+      else if (e.key === 'Escape' && open && full) setFullPicked(false)
       else if (e.key === 'Escape' && open) latest.current(false)
-      else if (e.key === 'Tab' && open && modal && sheet.current) {
+      else if (e.key === 'Tab' && open && covers && sheet.current) {
         // Keep the keyboard inside the open sheet (it is a modal dialog): Tab from the last control goes to the first.
         const all = Array.from(sheet.current.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'))
           .filter((el) => el.offsetParent !== null || el === document.activeElement)
@@ -168,23 +185,28 @@ export function AssistantSheet(props: AssistantSheetProps) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, modal, props.shortcut])
+  }, [open, covers, full, props.shortcut])
 
   // The person's pick of docked or floating, when the switch is on; else the app's.
   const [picked, setPicked] = useState(savedLayout)
   const switchable = props.layoutSwitch !== false
-  const layout = (switchable ? picked : null) ?? props.layout ?? 'panel'
+  const layout = (switchable ? picked : null) ?? (props.layout === 'full' ? null : props.layout) ?? 'panel'
   const pick = (l: 'panel' | 'floating') => { setPicked(l); try { localStorage.setItem(LAYOUT_KEY, l) } catch { /* not remembered */ } }
 
-  // Tell the provider when the chat covers the page, so opening a screen from it closes it.
+  // Tell the provider when the chat covers the page, so opening a screen from it closes it (or, full screen, goes back
+  // to the chat beside the page).
   const setCovering = ctx?.setCovering
-  useEffect(() => { setCovering?.(open && modal) }, [setCovering, open, modal])
+  useEffect(() => { setCovering?.(open && full ? () => setFullPicked(false) : open && modal) }, [setCovering, open, modal, full])
+  // The column of earlier chats replaces the history view, so full screen starts on the conversation.
+  const setView = ctx?.setView
+  const view = ctx?.view
+  useEffect(() => { if (full && view === 'history' && typeof window.matchMedia === 'function' && window.matchMedia('(min-width: 900px)').matches) setView?.('chat') }, [full, view, setView])
 
   // Docked: tell the page, so it can make room for the panel instead of sitting under it.
   const floating = layout === 'floating'
   const side = props.side ?? 'right'
   const width = props.width ?? SHEET_WIDTH
-  const beside = open && !modal ? (floating ? 'floating' : 'docked') : null
+  const beside = open && !modal ? (full ? 'full' : floating ? 'floating' : 'docked') : null
   useEffect(() => {
     if (!beside || typeof document === 'undefined') return
     const html = document.documentElement
@@ -204,6 +226,13 @@ export function AssistantSheet(props: AssistantSheetProps) {
     wasOpen.current = open
   }, [open])
 
+  // Going full screen and back draws the chat again: the keyboard goes back to the message box, not to the page.
+  const wasFull = useRef(full)
+  useEffect(() => {
+    if (wasFull.current !== full && open) sheet.current?.querySelector<HTMLElement>('textarea')?.focus()
+    wasFull.current = full
+  }, [full, open])
+
   return (
     <div className="tv-sheet-root" data-theme={props.theme?.mode} data-side={side} data-tv-blur={props.theme?.blur ? '' : undefined} style={themeStyle(props.theme)}>
       {/* Hidden while the chat is open: the header's × closes it, and the button would otherwise sit under (or, with an
@@ -215,11 +244,14 @@ export function AssistantSheet(props: AssistantSheetProps) {
       {open ? (
         <>
           {modal ? <div className="tv-sheet-backdrop" onClick={() => set(false)} /> : null}
-          <div ref={sheet} id="tv-sheet" className={modal ? 'tv-sheet' : floating ? 'tv-sheet tv-sheet-floating' : 'tv-sheet tv-sheet-docked'} role="dialog" aria-modal={modal} aria-label={name ?? 'Assistant'}
-            style={modal ? undefined : floating ? (props.width ? { '--tv-float-width': width } as CSSProperties : undefined) : { width: `min(${width}, 100vw)` }}>
-            {ctx ? (
+          <div ref={sheet} id="tv-sheet" className={modal ? 'tv-sheet' : full ? 'tv-sheet tv-sheet-full' : floating ? 'tv-sheet tv-sheet-floating' : 'tv-sheet tv-sheet-docked'} role="dialog" aria-modal={covers} aria-label={name ?? 'Assistant'}
+            style={modal || full ? undefined : floating ? (props.width ? { '--tv-float-width': width } as CSSProperties : undefined) : { width: `min(${width}, 100vw)` }}>
+            {ctx && full ? (
+              <ChatColumns header={{ title: props.header, history: props.history, onClose: () => set(false), full: true, onFull: goFull }}>{props.children}</ChatColumns>
+            ) : ctx ? (
               <AssistantHeader className="tv-sheet-header" title={props.header} history={props.history} onClose={() => set(false)}
-                {...(switchable && !modal ? { layout, onLayout: pick } : {})} />
+                {...(switchable && !modal ? { layout, onLayout: pick } : {})}
+                {...(props.fullScreen !== false && !modal ? { full: false, onFull: goFull } : {})} />
             ) : (
               <div className="tv-sheet-header tv-header">
                 <div className="tv-header-title">{props.header ?? props.label ?? 'Assistant'}</div>
@@ -228,7 +260,7 @@ export function AssistantSheet(props: AssistantSheetProps) {
                 </button>
               </div>
             )}
-            <div className="tv-sheet-body">{props.children}</div>
+            {full && ctx ? null : <div className="tv-sheet-body">{props.children}</div>}
           </div>
         </>
       ) : null}
