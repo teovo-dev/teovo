@@ -1,6 +1,7 @@
 import { useChat } from '@ai-sdk/react'
 import { DefaultChatTransport } from 'ai'
 import { early, pollTransport } from './poll.js'
+import { defaultLabels, LabelsContext, type Labels } from './labels.js'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { readFile } from './input.js'
 import { isAppPath } from './paths.js'
@@ -9,6 +10,11 @@ import { screenControls, screenWarning, undeclaredControls, type DeclaredScreen 
 import type { Action, AllowanceItem, Card, CardDecision, Page, Policy, Suggestions, TeovoMessage, ThreadSummary, ToolResult } from './types.js'
 
 export interface AssistantProviderProps {
+  /**
+   * The words on the Full screen viewer and the Download menu around views and pictures, in the app's language. Give
+   * only the ones to change; the rest stay English (see `defaultLabels`).
+   */
+  labels?: Partial<Labels>
   /** Where the app mounted the server handler, e.g. '/api/assistant'. The panel posts to `${endpoint}/chat`. */
   endpoint: string
   /** Continue an earlier conversation. Omitted: the first message starts a new one. */
@@ -780,7 +786,8 @@ export function AssistantProvider(props: AssistantProviderProps) {
     runAction, open, setOpen, openByDefault, view, setView, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, mode, setMode, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey }),
     [chat, stop, threadId, newChat, openThread, submitForm, request, setPage, registerPage, registerBrowserTool, watchToolResults, currentPage, suggestions, clearSuggestions, decideCard, rate, policy, accepted, acceptNotice, allowanceItems, words, props.onAction,
       runAction, open, setOpen, openByDefault, view, reportId, openReport, memoryWaiting, refreshMemory, joinReply, reconnecting, ask, mode, setMode, leaveOutPage, pageLeftOut, setCovering, transcribe, read, keyFor, userKey])
-  return <Ctx.Provider value={value}>{props.children}</Ctx.Provider>
+  const labels = useMemo(() => ({ ...defaultLabels, ...props.labels }), [props.labels])
+  return <Ctx.Provider value={value}><LabelsContext.Provider value={labels}>{props.children}</LabelsContext.Provider></Ctx.Provider>
 }
 
 /** The assistant's name from the server's config, or undefined (also outside a provider). */

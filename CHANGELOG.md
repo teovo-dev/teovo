@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Full screen and Download on every view and picture in a message.** One frame holds the two buttons in its corner
+  (shown on hover or keyboard focus, always on touch screens). Full screen opens a viewer over the whole page that
+  draws the view again, still working (a chart switches to its table, a drawing keeps its chips); Escape, ✕ or a
+  click beside it closes it, the keyboard stays inside, and focus goes back after. Download offers what suits each
+  kind: a picture as its file (the phone's share sheet), a table as CSV, copied for a spreadsheet, PNG or PDF; a chart
+  as PNG, SVG, CSV or PDF; a record and tiles as PNG or PDF; an html drawing as a web page or PDF. Choices and forms
+  get no frame.
+- **An app's own view gets it too.** `views` on `AssistantPanel` takes `{ draw, expand, export }` as well as a
+  component: Full screen draws it with the new `expanded` prop, and `export: (data) => [{ label, file, name }]` gives
+  its files. Without `export` it offers a picture of what it shows; `export: false` and `expand: false` turn them off.
+- **`expand={false}`** on `AssistantPanel` turns Full screen off; `share={false}` still turns every Download off.
+- **`labels` on `AssistantProvider`** words the viewer and the menu in the app's language (`defaultLabels` lists them).
+- **`ViewFrame`, `FullScreen` and `DownloadMenu`** for an app's own screens, with `viewDownloads`, `svgFile`,
+  `printHtml` and `sheetTsv`.
+
+### Changed
+
+- The CSV and PDF links under tables, charts, records and tiles moved into the Download menu. The picture viewer
+  (`.tv-zoom`) is replaced by the full-screen viewer, which also saves the picture.
+
 ## 0.2.19
 
 ### Fixed

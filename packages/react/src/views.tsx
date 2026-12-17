@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import type { Formats, TeovoMessage } from './types.js'
 import { Html } from './html.js'
+import type { Download } from './frame.js'
 
 export type Cell = string | number | boolean | null
 
@@ -17,6 +18,8 @@ export interface ViewProps<D = any> {
   submit: (values: Record<string, Cell | number[]>) => Promise<void>
   /** The tenant's formats for this reply, when the server sent them. */
   formats?: Formats
+  /** True when drawn in the full-screen viewer: fill the room it has (a drawing takes the full height). */
+  expanded?: boolean
 }
 
 export type CellFormat = 'text' | 'number' | 'money' | 'date'
@@ -38,6 +41,22 @@ export function formatValue(v: Cell | undefined, format: CellFormat | undefined,
 }
 
 export type ViewComponent<D = any> = (props: ViewProps<D>) => ReactNode
+
+/**
+ * A view with options, for AssistantPanel's `views`: how it is drawn, and what its frame offers.
+ * `views={{ picture: { draw: Picture, export: (d) => [{ label: 'JPG', file: () => fetchPicture(d.id) }] } }}`
+ */
+export interface ViewEntry<D = any> {
+  /** How to draw it. Omit to keep Teovo's own drawing of a built-in view. */
+  draw?: ViewComponent<D>
+  /** A Full screen button on it, drawing it again with `expanded`. Default true (false for choices and forms). */
+  expand?: boolean
+  /**
+   * What Download offers, made from the view's data when the person picks it. Default: Teovo's own files for the
+   * built-in views, and for an app's view a picture of what it shows. false: no Download on it.
+   */
+  export?: ((data: D) => Download[]) | false
+}
 
 function Choices({ part, current, ask }: ViewProps<{ question: string; options: { label: string }[] }>) {
   return (

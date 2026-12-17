@@ -11,8 +11,11 @@ import { isAppPath } from './paths.js'
 import { joinCarriedOn } from './carried.js'
 import { store } from './storage.js'
 import type { Action, AllowanceItem, Card, CardDecision, Formats, Page, Sources, Step, TeovoMessage, View } from './types.js'
-import { defaultViews, formatValue, isCurrent, type CellFormat, type ViewComponent } from './views.js'
-import { blocksPicture, elementPicture, fileName, printBlocks, replyBlocks, saveFile, shareFile, sharesFiles, sheetCsv, viewBlocks, viewSheet } from './share.js'
+import { defaultViews, formatValue, isCurrent, type CellFormat, type ViewComponent, type ViewEntry } from './views.js'
+import { blocksPicture, elementPicture, fileName, replyBlocks, shareFile, sharesFiles, viewBlocks } from './share.js'
+import { extensionOf, pictureOfView, ViewFrame, viewDownloads, viewTitle, type Download } from './frame.js'
+import { useLabels } from './labels.js'
+import { safeMarkup } from './html.js'
 
 /** What `formatText` is told about the text it rewrites. */
 export interface TextInfo {
@@ -42,8 +45,12 @@ export interface AssistantPanelProps {
   renderCard?: (card: Card, decide: (d: CardDecision) => void, state: CardState) => ReactNode
   /** Friendly names for tools while they run, e.g. { get_sales: 'Looking at sales' }. */
   stepLabels?: Record<string, string>
-  /** Draw views yourself, by view name: replaces the built-in choices, table, record and form, or adds the app's own. */
-  views?: Record<string, ViewComponent>
+  /**
+   * Draw views yourself, by view name: replaces the built-in choices, table, record and form, or adds the app's own.
+   * A component, or `{ draw, expand, export }` to also say what its frame offers (see ViewEntry): an app's view gets
+   * Full screen and, without `export`, a Download of a picture of what it shows.
+   */
+  views?: Record<string, ViewComponent | ViewEntry>
   /**
    * Let the user attach pictures, and documents when the server takes them. Turn it on only when the server has
    * `attachments` set. `accept` defaults to the server's types. Default off.
@@ -66,10 +73,16 @@ export interface AssistantPanelProps {
   readAloud?: boolean
   /**
    * Taking a reply out of the chat: a Share button under each reply (the reply as a picture: the phone's share sheet,
-   * so WhatsApp, or a download on a desktop), and CSV and PDF under each table, chart, record and tiles (PDF is the
+   * so WhatsApp, or a download on a desktop), and a Download button on each view and picture: a picture as its file,
+   * a table as CSV (or copied), a chart as PNG, SVG or CSV, a drawing as a web page, any of them as a PDF (the
    * browser's own Save as PDF). All made in the browser from what the reply shows. Default true.
    */
   share?: boolean
+  /**
+   * A Full screen button on each view and picture in a message (not on choices and forms), opening it in a viewer
+   * over the whole page where it still works. Default true.
+   */
+  expand?: boolean
   /**
    * A menu beside the message box for the ways of answering the server offers this person (its `modes`, e.g. Quick
    * and Thorough). Shown only when there are two or more. The pick is remembered in this browser. Default true.
@@ -139,7 +152,6 @@ export function AssistantPanel(props: AssistantPanelProps) {
     const r = sel.getRangeAt(0).getBoundingClientRect(), box0 = el.getBoundingClientRect()
     setQuote({ text: text.slice(0, 300), top: r.top - box0.top + el.scrollTop - 36, left: Math.max(4, Math.min(r.left - box0.left, box0.width - 130)) })
   }
-  const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null)
   const count = chat.messages.length
   const lastUser = chat.messages.map((m) => m.role).lastIndexOf('user')
   useEffect(() => { pinned.current = true }, [lastUser])   // the user just sent something: follow the reply
@@ -297,7 +309,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
             <Fragment key={m.id}>
               {day && day !== before ? <div className="tv-day" role="separator" aria-label={day}><span>{day}</span></div> : null}
               <Message message={joinCarriedOn(m)} ask={ask} stopped={stopped.has(m.id) || m.metadata?.stopped === true}
-                last={i === chat.messages.length - 1} busy={busy} onZoom={setZoom} {...props} />
+                last={i === chat.messages.length - 1} busy={busy} {...props} />
             </Fragment>
           )
         })}
@@ -318,12 +330,6 @@ export function AssistantPanel(props: AssistantPanelProps) {
           </div>
         ) : null}
       </div>
-      {zoom ? (
-        <div className="tv-zoom" role="dialog" aria-label={zoom.alt} aria-modal="true" onClick={() => setZoom(null)} onKeyDown={(e) => { if (e.key === 'Escape') setZoom(null) }}>
-          <img src={zoom.src} alt={zoom.alt} />
-          <button type="button" className="tv-icon tv-zoom-close" aria-label="Close" autoFocus onClick={() => setZoom(null)}>{icons.cross}</button>
-        </div>
-      ) : null}
       {props.showSuggestions !== false && !busy && (suggestions.suggestions.length || nudges.length) && !(policy.notice && !noticeAccepted) ? (
         <div className="tv-chips" role="group" aria-label="Suggestions">
           {nudges.map((n) => (
@@ -445,8 +451,9 @@ export function AssistantPanel(props: AssistantPanelProps) {
   )
 }
 
-function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { message: TeovoMessage; ask: (t: string) => void; stopped?: boolean; last: boolean; busy: boolean; onZoom: (z: { src: string; alt: string }) => void } & AssistantPanelProps) {
+function Message({ message, ask, stopped, last, busy, ...props }: { message: TeovoMessage; ask: (t: string) => void; stopped?: boolean; last: boolean; busy: boolean } & AssistantPanelProps) {
   const { runAction, submitForm, chat, policy, threadId, openReport } = useAssistant()
+  const labels = useLabels()
   const [editing, setEditing] = useState<string | null>(null)
   const ownText = message.parts.filter((p) => p.type === 'text').map((p) => (p as { text: string }).text).join('\n')
   if (editing !== null) {
@@ -484,13 +491,11 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
           return <div key={i} className="tv-text">{drawn}</div>
         }
         if (p.type === 'file') {
-          return p.mediaType.startsWith('image/')
-            ? (p.url.startsWith('teovo-file:')
-              ? <StoredPicture key={i} id={p.url.slice('teovo-file:'.length)} alt={p.filename ?? 'Picture'} onZoom={onZoom} />
-              : <button key={i} type="button" className="tv-attachment-open" aria-label={`Open ${p.filename ?? 'picture'}`} onClick={() => onZoom({ src: p.url, alt: p.filename ?? 'Picture' })}>
-                <img className="tv-attachment" src={p.url} alt={p.filename ?? 'Picture'} />
-              </button>)
-            : <StoredDocument key={i} url={p.url} name={p.filename ?? 'Document'} />
+          if (!p.mediaType.startsWith('image/')) return <StoredDocument key={i} url={p.url} name={p.filename ?? 'Document'} />
+          const pic = { alt: p.filename ?? 'Picture', name: p.filename, mediaType: p.mediaType, expand: props.expand !== false, share: props.share !== false }
+          return p.url.startsWith('teovo-file:')
+            ? <StoredPicture key={i} id={p.url.slice('teovo-file:'.length)} {...pic} />
+            : <Picture key={i} src={p.url} {...pic} />
         }
         if (p.type === 'data-card') return <CardView key={p.id ?? i} card={p.data as Card} formats={message.metadata?.formats} {...props} />
         if (p.type === 'data-report') {
@@ -506,16 +511,34 @@ function Message({ message, ask, stopped, last, busy, onZoom, ...props }: { mess
         }
         if (p.type === 'data-view') {
           const v = p.data as View
-          const Draw = props.views?.[v.view] ?? defaultViews[v.view]
+          const entry = props.views?.[v.view]
+          const own = typeof entry === 'object' && entry !== null ? entry : undefined
+          const Draw = (typeof entry === 'function' ? entry : own?.draw) ?? defaultViews[v.view]
           if (!Draw) return null
           const id = p.id ?? String(i)
-          const draw = (data: unknown) => (
-            <>
-              <Draw part={{ ...v, data, id, ...(message.metadata?.outside === true ? { outside: true } : {}) }} current={isCurrent(chat.messages, message.id)} ask={ask} formats={message.metadata?.formats}
-                submit={(values) => submitForm(message.id, id, values)} />
-              {props.share !== false && !(busy && last) ? <ViewExport view={{ view: v.view, data }} formats={message.metadata?.formats} at={message.metadata?.at} /> : null}
-            </>
-          )
+          const formats = message.metadata?.formats
+          const canExpand = props.expand !== false && (own?.expand ?? !UNFRAMED.has(v.view))
+          const canSave = props.share !== false && own?.export !== false && (Boolean(own?.export) || !UNFRAMED.has(v.view))
+          const draw = (data: unknown) => {
+            const shown = { part: { ...v, data, id, ...(message.metadata?.outside === true ? { outside: true } : {}) }, current: isCurrent(chat.messages, message.id), ask, formats,
+              submit: (values: Record<string, unknown>) => submitForm(message.id, id, values) }
+            const view = <Draw {...shown} />
+            if (!canExpand && !canSave) return view
+            // While the reply is still being written its views have no buttons yet (their data may still change).
+            const writing = busy && last
+            const title = viewTitle({ view: v.view, data })
+            // A drawing that can't be shown has nothing to open or save.
+            const drawable = v.view !== 'html' || safeMarkup((data as { html?: unknown } | null)?.html)
+            const downloads = (content: () => HTMLElement | null): Download[] => {
+              if (!canSave || writing || !drawable) return []
+              if (own?.export) return own.export(data)
+              if (v.view in defaultViews) return viewDownloads({ view: v.view, data }, { labels, formats, name: policy.name, date: formatValue(message.metadata?.at ?? new Date().toISOString(), 'date', formats), content })
+              return [pictureOfView(title, labels, content, v.view)]
+            }
+            return (
+              <ViewFrame title={title} downloads={downloads} full={canExpand && !writing && drawable ? () => <Draw {...shown} expanded /> : undefined}>{view}</ViewFrame>
+            )
+          }
           const every = policy.liveViews?.[v.view]
           return every && threadId && p.id ? <LiveView key={id} threadId={threadId} viewId={id} data={v.data} seconds={every} draw={draw} /> : <Fragment key={id}>{draw(v.data)}</Fragment>
         }
@@ -806,30 +829,8 @@ function ReplyActions({ message, last, text, time, readAloud, share }: { message
   )
 }
 
-/** Under a table or chart: its rows as a CSV file. Under those, a record and tiles: a page for the browser's Save as PDF. */
-function ViewExport({ view, formats, at }: { view: Pick<View, 'view' | 'data'>; formats: Formats | undefined; at: string | undefined }) {
-  const { policy } = useAssistant()
-  const [error, setError] = useState<string>()
-  const sheet = viewSheet(view)
-  const page = viewBlocks(view, formats, true)
-  if (!sheet && !page.length) return null
-  const title = sheet?.title ?? (isTitled(view.data) ? view.data.title : undefined)
-  const called = title ?? (view.view === 'chart' ? 'chart' : view.view === 'table' ? 'table' : 'this')
-  return (
-    <div className="tv-view-export">
-      {error ? <span className="tv-error" role="alert">{error}</span> : null}
-      {sheet ? (
-        <button type="button" aria-label={`Download ${called} as CSV`} title="Download as a CSV file, for a spreadsheet"
-          onClick={() => saveFile(new Blob([`\uFEFF${sheetCsv(sheet)}`], { type: 'text/csv;charset=utf-8' }), fileName(title, 'csv', view.view))}>CSV</button>
-      ) : null}
-      {page.length ? (
-        <button type="button" aria-label={`Save ${called} as PDF`} title="Print, or save as a PDF"
-          onClick={() => { setError(undefined); if (!printBlocks(page, { title: fileName(title, 'pdf', view.view).slice(0, -4), name: policy.name, date: formatValue(at ?? new Date().toISOString(), 'date', formats), formats })) setError('This browser can’t print.') }}>PDF</button>
-      ) : null}
-    </div>
-  )
-}
-const isTitled = (d: unknown): d is { title: string } => Boolean(d) && typeof d === 'object' && typeof (d as { title?: unknown }).title === 'string' && (d as { title: string }).title !== ''
+/** Views with no frame: what they hold is a question or a form to fill in, with nothing to look at larger or keep. */
+const UNFRAMED = new Set(['choices', 'form'])
 
 const WHY = ['Wrong numbers', 'Didn’t answer my question', 'Too long', 'Didn’t do what I asked']
 
@@ -914,10 +915,6 @@ const FINAL = { confirmed: 'confirmed', skipped: 'skipped', undone: 'undone', ex
 const AFTER = { confirm: 'confirmed', skip: 'skipped', undo: 'undone' } as const
 
 /**
- * A picture kept in the server's file store. Fetched with the provider's headers (so header-based sign-in works,
- * which a plain <img src> can't do) and shown from a local blob URL.
- */
-/**
  * A live view (its server view has `refresh`): read again every few seconds while the tab is on screen, and when it
  * comes back, so a status shown earlier stays current. A failed read keeps what is shown.
  */
@@ -958,7 +955,30 @@ function StoredDocument({ url, name }: { url: string; name: string }) {
   return <button type="button" className="tv-doc tv-doc-open" title={`Download ${name}`} aria-label={`Download ${name}`} onClick={() => void download()}>{icons.doc}<span>{name}</span></button>
 }
 
-function StoredPicture({ id, alt, onZoom }: { id: string; alt: string; onZoom?: (z: { src: string; alt: string }) => void }) {
+interface PictureProps { alt: string; name?: string; mediaType: string; expand: boolean; share: boolean }
+
+/** A picture in a message, in its frame: a click opens it full screen; Download saves its file (a phone shares it). */
+function Picture({ src, alt, name, mediaType, expand, share }: { src: string } & PictureProps) {
+  const labels = useLabels()
+  const img = <img className="tv-attachment" src={src} alt={alt} />
+  if (!expand && !share) return img
+  const file = name && /\.[a-z0-9]{2,5}$/i.test(name) ? name : fileName(name ?? alt, extensionOf(mediaType), 'picture')
+  const downloads: Download[] = share ? [{
+    label: labels.picture, name: file, share: true,
+    file: async () => { const res = await fetch(src); if (!res.ok) throw new Error(labels.failed); return res.blob() },
+  }] : []
+  return (
+    <ViewFrame title={alt} picture downloads={downloads} full={expand ? () => <img className="tv-full-picture" src={src} alt={alt} /> : undefined}>
+      {(open) => expand ? <button type="button" className="tv-attachment-open" aria-label={`Open ${alt}`} onClick={open}>{img}</button> : img}
+    </ViewFrame>
+  )
+}
+
+/**
+ * A picture kept in the server's file store. Fetched with the provider's headers (so header-based sign-in works,
+ * which a plain <img src> can't do) and shown from a local blob URL.
+ */
+function StoredPicture({ id, ...pic }: { id: string } & PictureProps) {
   const { request } = useAssistant()
   const [src, setSrc] = useState<string>()
   const [gone, setGone] = useState(false)
@@ -972,11 +992,9 @@ function StoredPicture({ id, alt, onZoom }: { id: string; alt: string; onZoom?: 
     }).catch(() => { if (live) setGone(true) })
     return () => { live = false; if (url) URL.revokeObjectURL(url) }
   }, [id, request])
-  if (gone) return <div className="tv-attachment tv-attachment-gone">{alt} (no longer kept)</div>
-  if (!src) return <div className="tv-attachment tv-attachment-loading" aria-label={`Loading ${alt}`} />
-  return onZoom
-    ? <button type="button" className="tv-attachment-open" aria-label={`Open ${alt}`} onClick={() => onZoom({ src, alt })}><img className="tv-attachment" src={src} alt={alt} /></button>
-    : <img className="tv-attachment" src={src} alt={alt} />
+  if (gone) return <div className="tv-attachment tv-attachment-gone">{pic.alt} (no longer kept)</div>
+  if (!src) return <div className="tv-attachment tv-attachment-loading" aria-label={`Loading ${pic.alt}`} />
+  return <Picture src={src} {...pic} />
 }
 
 function CardView({ card, renderCard, formats }: { card: Card; formats?: Formats } & AssistantPanelProps) {

@@ -681,9 +681,67 @@ ol.tv-dash-list { counter-reset: q; }
 .tv-stopped { display: flex; align-items: center; gap: 10px; }
 .tv-continue { padding: 3px 10px; font-size: 0.85em; }
 .tv-attachment-open { padding: 0; border: 0; background: none; cursor: zoom-in; display: inline-block; }
-.tv-zoom { position: fixed; inset: 0; z-index: 2147483000; background: rgb(0 0 0 / 0.85); display: grid; place-items: center; padding: 24px; cursor: zoom-out; }
-.tv-zoom img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
-.tv-panel .tv-zoom-close { position: absolute; top: 12px; right: 12px; color: #fff; background: rgb(255 255 255 / 0.15); border-radius: 50%; }
+.tv-attachment-open > .tv-attachment { display: block; }
+
+/* ---------- The frame around views and pictures: Full screen and Download ---------- */
+.tv-frame { position: relative; }
+.tv-frame-picture { width: fit-content; max-width: 100%; }
+.tv-frame-bar {
+  position: absolute; top: -14px; right: 10px; z-index: 2; display: flex; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--tv-border); border-radius: 999px; background: var(--tv-bg); box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
+  opacity: 0; transition: opacity 0.15s;
+}
+.tv-frame-picture > .tv-frame-bar { top: 6px; right: 6px; }
+.tv-frame:hover > .tv-frame-bar, .tv-frame:focus-within > .tv-frame-bar, .tv-frame-bar:has([data-show]) { opacity: 1; }
+@media (hover: none) { .tv-frame-bar { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .tv-frame-bar { transition: none; } }
+.tv-frame > .tv-html > .tv-html-title { padding-right: 72px; }
+.tv-frame-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 0;
+  border-radius: 999px; background: none; color: var(--tv-muted); cursor: pointer; font: inherit;
+}
+.tv-frame-btn:hover, .tv-frame-btn[aria-expanded="true"] { color: var(--tv-accent); background: var(--tv-subtle); }
+.tv-frame-btn:focus-visible { outline: 2px solid var(--tv-accent); outline-offset: 1px; }
+.tv-frame-btn svg { width: 15px; height: 15px; }
+.tv-download { position: relative; display: inline-flex; }
+.tv-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 3; min-width: 210px; padding: 4px; display: flex; flex-direction: column;
+  border: 1px solid var(--tv-border); border-radius: 10px; background: var(--tv-bg); box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
+}
+.tv-menu button {
+  display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 7px; background: none; color: var(--tv-fg);
+  font: inherit; font-size: 0.85em; text-align: left; white-space: nowrap; cursor: pointer;
+}
+.tv-menu button:hover, .tv-menu button:focus { background: var(--tv-subtle); outline: none; }
+.tv-frame-error {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 3; white-space: nowrap; font-size: 0.75em; padding: 4px 8px;
+  border: 1px solid var(--tv-border); border-radius: 8px; background: var(--tv-bg);
+}
+.tv-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* The full-screen viewer: drawn at the end of the page, with the panel's colours copied onto it. */
+.tv-full-backdrop { position: fixed; inset: 0; z-index: 2147483000; display: flex; padding: 24px; background: rgb(0 0 0 / 0.6); animation: tv-fade 0.15s ease-out; }
+.tv-panel.tv-full {
+  margin: auto; width: min(1200px, 100%); height: min(900px, 100%); border-radius: var(--tv-radius); overflow: hidden;
+  box-shadow: 0 24px 64px rgb(0 0 0 / 0.35);
+}
+.tv-full-bar { flex: none; display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--tv-border); }
+.tv-full-bar .tv-frame-btn { width: 32px; height: 32px; }
+.tv-full-bar .tv-frame-btn svg { width: 18px; height: 18px; }
+.tv-full-title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tv-full-body { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; }
+.tv-full-body > .tv-view, .tv-full-body > .tv-html { flex: none; }
+.tv-full-body .tv-chart-svg { max-height: calc(100dvh - 190px); }
+.tv-full-body > .tv-html-expanded { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0; }
+.tv-full-body > .tv-html-expanded .tv-html-frame { flex: 1; min-height: 60vh; }
+.tv-full-is-picture .tv-full-body { align-items: center; justify-content: center; padding: 12px; background: var(--tv-subtle); cursor: zoom-out; }
+.tv-full-picture { display: block; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; cursor: default; }
+@media (max-width: 640px) {
+  .tv-full-backdrop { padding: 0; }
+  .tv-panel.tv-full { width: 100%; height: 100%; border-radius: 0; }
+  .tv-full-bar { padding-top: max(8px, env(safe-area-inset-top)); }
+}
+@media (prefers-reduced-motion: reduce) { .tv-full-backdrop { animation: none; } }
 
 /* Versions of a reply (Try again keeps them) */
 .tv-versions { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; font-size: 0.8em; color: var(--tv-muted); font-variant-numeric: tabular-nums; }

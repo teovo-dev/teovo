@@ -39,6 +39,18 @@ export function sheetCsv(s: Sheet): string {
   return [s.columns.map((c) => esc(c.label)).join(','), ...s.rows.map((r) => s.columns.map((c) => esc(r[c.key])).join(','))].join('\r\n')
 }
 
+/**
+ * A sheet as tab-separated text, for the clipboard: a spreadsheet pastes it into cells. Tabs and line breaks inside a
+ * cell become spaces, and text starting with =, +, - or @ gets a ' in front, as in the CSV.
+ */
+export function sheetTsv(s: Sheet): string {
+  const esc = (v: unknown) => {
+    const t = v === null || v === undefined ? '' : String(v).replace(/[\t\r\n]+/g, ' ')
+    return typeof v !== 'number' && /^[=+\-@]/.test(t) ? `'${t}` : t
+  }
+  return [s.columns.map((c) => esc(c.label)).join('\t'), ...s.rows.map((r) => s.columns.map((c) => esc(r[c.key])).join('\t'))].join('\n')
+}
+
 /** A file name from a title: letters, digits, spaces, dots and dashes of any language, 60 at most. */
 export function fileName(title: string | undefined, ext: string, fallback = 'table'): string {
   const base = (title ?? '').replace(/[^\p{L}\p{M}\p{N} ._-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 60).replace(/^\.+/, '')
