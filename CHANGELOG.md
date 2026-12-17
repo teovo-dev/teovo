@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The chat can fill the screen.** `AssistantSheet` has a full-screen button in its header (wide screens): earlier
+  chats sit in a column on the left, with New chat and search, and the conversation in a centred column, as in a chat
+  app. Escape or the same button goes back to the docked or floating chat, and so does a button in the chat that opens
+  one of the app's screens, so the person sees it. It isn't remembered, and it never opens by itself at the start.
+  `fullScreen={false}` hides the button; `layout="full"` starts there when the person opens the chat. While full,
+  `<html>` gets `data-tv-sheet="full"`.
+- **`AssistantPage`: the chat as a screen of its own.** The same layout for apps where the chat is the main view:
+  `<AssistantPage><AssistantPanel /></AssistantPage>` in the app's main area (give it a height). Below 900px the column
+  of earlier chats gives way to the header's History button.
+
 ## 0.2.16
 
 ### Fixed

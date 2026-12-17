@@ -2,12 +2,12 @@
 // The panel against the real server handler (createAssistant) with a scripted model: no network, no mocks of our own code.
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
 import { browserTool, builtinViews, createAssistant, defineReader, defineTool, memoryFiles, memoryStorage, type AssistantConfig, type CardApplier } from '@teovo/server'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import { AssistantHeader, AssistantPanel, AssistantProvider, AssistantSheet, complete, ModelKeySettings, ThreadList, UsageDashboard, useAssistant, useBrowserTool, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
+import { AssistantHeader, AssistantPage, AssistantPanel, AssistantProvider, AssistantSheet, complete, ModelKeySettings, ThreadList, UsageDashboard, useAssistant, useBrowserTool, useAssistantContext, useReader, VoiceButton, type AssistantProviderProps } from './index'
 
 const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }
 const streamOf = (parts: unknown[]) => ({ stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p as LanguageModelV4StreamPart); c.close() } }) })
@@ -1372,6 +1372,58 @@ describe('chat UI the SDK owns', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Open order #7' }))
     expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'navigate', args: { to: '/orders/7' } }))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('makes the chat full screen with earlier chats on the left, and Escape goes back to the docked chat', async () => {
+    const s = server([say('Sales are ₹950.')])
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    await ask('sales?')
+    await screen.findByText('Sales are ₹950.')
+    await userEvent.click(screen.getByRole('button', { name: 'Make the chat full screen' }))
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.className).toContain('tv-sheet-full')
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    expect(document.documentElement.dataset.tvSheet).toBe('full')
+    // The dock / float switch has no meaning while it fills the screen.
+    expect(screen.queryByRole('button', { name: 'Float the chat as a window' })).toBeNull()
+    const column = screen.getByRole('navigation', { name: 'Conversations' })
+    expect(await within(column).findByText('sales?', { selector: '.tv-thread-title' })).toBeTruthy()
+    expect(screen.getByText('Sales are ₹950.')).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByLabelText('Message'))
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('dialog').className).toContain('tv-sheet-docked')
+    expect(document.documentElement.dataset.tvSheet).toBe('docked')
+    sessionStorage.removeItem('teovo:open')
+  })
+
+  it('goes back to the chat beside the page when a button in the full-screen chat opens a screen', async () => {
+    const s = server([call('open_order', { no: 7 }), say('Here.')])
+    const onAction = vi.fn()
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch} onAction={onAction}><AssistantSheet><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    await userEvent.click(screen.getByRole('button', { name: 'Make the chat full screen' }))
+    await ask('open 7')
+    await userEvent.click(await screen.findByRole('button', { name: 'Open order #7' }))
+    expect(onAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'navigate', args: { to: '/orders/7' } }))
+    expect(screen.getByRole('dialog').className).toContain('tv-sheet-docked')
+  })
+
+  it("keeps a full-screen chat closed at the start, since it would cover the page", () => {
+    const s = server([say('hi')])
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantSheet layout="full"><AssistantPanel /></AssistantSheet></AssistantProvider>)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('AssistantPage puts the chat on a screen of its own, with New chat and earlier chats beside it', async () => {
+    const s = server([say('First.'), say('Second.')])
+    render(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantPage><AssistantPanel /></AssistantPage></AssistantProvider>)
+    await ask('one')
+    await screen.findByText('First.')
+    const column = screen.getByRole('navigation', { name: 'Conversations' })
+    await userEvent.click(within(column).getByRole('button', { name: 'New chat' }))
+    await waitFor(() => expect(screen.queryByText('First.')).toBeNull())
+    await userEvent.click((await within(column).findByText('one', { selector: '.tv-thread-title' })).closest('button')!)
+    expect(await screen.findByText('First.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Make the chat full screen' })).toBeNull()
   })
 
   it("shows a card's lines, and after Confirm the app's note and a link to the result", async () => {

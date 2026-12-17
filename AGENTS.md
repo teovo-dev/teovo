@@ -169,7 +169,9 @@ useAssistantContext({ path: '/orders/142', title: 'Order', record: { type: 'orde
   chats, the remembered conversation (`rememberThread`), opening and sending from anywhere (`useAssistant().ask`),
   the page chip with its × , cards with `lines` and an after-confirm `note`/`link`, and closing the phone chat when
   a button opens a screen. If the chat has its own place (a full page, a side column) instead of `AssistantSheet`,
-  put `<AssistantHeader />` above `<AssistantPanel />`. If something chat-related is missing, add it to
+  put `<AssistantHeader />` above `<AssistantPanel />`. When the chat is the app's main screen, use
+  `<AssistantPage><AssistantPanel /></AssistantPage>`: earlier chats on the left, the conversation centred. The sheet
+  has a full-screen button that shows the same layout. If something chat-related is missing, add it to
   `@teovo/react`, not to the app.
 
 ### Optional features
