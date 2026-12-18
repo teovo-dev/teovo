@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.21
+
+### Added
+
+- **`answers: false` on `defineView`** marks a view that supports the answer without being it (an illustration, a
+  photo kept beside the words). It is drawn as before, but showing it no longer counts as the answer: a reply that
+  shows only such views and ends with no words still gets the ask to answer in words. Views without it are the answer,
+  as before (default `true`).
+
 ## 0.2.20
 
 ### Added

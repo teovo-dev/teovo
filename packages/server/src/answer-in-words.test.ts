@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { createAssistant, inWords } from './assistant'
 import { memoryStorage } from './storage'
 import { defineTool, type Identity } from './tools'
+import { defineView } from './views'
 
 const u1: Identity = { tenantId: 't', userId: 'u1', role: 'owner' }
 const find = defineTool({ name: 'find_place', kind: 'read', description: 'Find a place', input: z.object({ q: z.string() }), run: ({ q }) => ({ name: q, found: true }) })
@@ -51,5 +52,31 @@ describe('inWords', () => {
     // The tool's result and the ask both come from the user's side, so they join into one turn.
     expect(out[2]).toEqual({ role: 'user', content: '[From the app: find_place returned {"name":"Brazil"}]\nAnswer my last message in words now.' })
     expect(out).toHaveLength(3)
+  })
+})
+
+describe('views that are not the answer (answers: false)', () => {
+  const picture = defineView({ name: 'picture', description: 'An illustration', answers: false, data: z.object({ src: z.string() }) })
+  const map = defineView({ name: 'map', description: 'A map', data: z.object({ place: z.string() }) })
+  const ASK = 'Answer my last message in words now'
+  const script = (view: string, data: unknown) => scriptedModel((prompt, n) =>
+    n === 0 ? callTool(`show_${view}`, data)
+      : JSON.stringify(prompt).includes(ASK) ? say('Coral reefs are colonies of tiny animals.')
+      : say(''))
+
+  it('still get the reply its words when only such a view was shown', async () => {
+    const model = script('picture', { src: 'https://example.com/reef.jpg' })
+    const teovo = createAssistant({ identify: () => u1, asUser: () => null, instructions: 'Help.', storage: memoryStorage(), models: [model], tools: [], views: [picture, map] })
+    const r = await chat(teovo, 'coral reefs')
+    expect(r.text).toBe('Coral reefs are colonies of tiny animals.')
+    expect(JSON.stringify(model.doStreamCalls)).toContain(ASK)
+  })
+
+  it('a view without the flag is the answer, as before: no ask for words', async () => {
+    const model = script('map', { place: 'Great Barrier Reef' })
+    const teovo = createAssistant({ identify: () => u1, asUser: () => null, instructions: 'Help.', storage: memoryStorage(), models: [model], tools: [], views: [picture, map] })
+    const r = await chat(teovo, 'where is the great barrier reef?')
+    expect(r.text).toBe('')
+    expect(JSON.stringify(model.doStreamCalls)).not.toContain(ASK)
   })
 })
