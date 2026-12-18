@@ -2149,7 +2149,7 @@ export function createAssistant<DB>(config: AssistantConfig<DB>) {
                 // The button's words are the app's, not the model's.
                 pick.pick = { kind: pick.pick.kind, ...(spec.label ? { label: spec.label } : {}) } as { kind: string }
               }
-              shown = true
+              if (v.answers !== false) shown = true   // a supporting view (answers: false) still leaves the reply its words
               writer.write({ type: 'data-view', id: toolCallId, data: { view: v.name, data } })
               await storage.saveStep({ runId, seq: seq++, type: 'tool', toolCallId, name: `show_${v.name}`, input: clip(data, config.logLimit ?? 8000).value, truncated: false, durationMs: 0 })
               return v.name === 'choices' ? 'Shown as buttons. Stop here: their pick arrives as their next message.'

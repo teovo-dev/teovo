@@ -20,6 +20,12 @@ export interface TeovoView<D = any, DB = any> {
   refresh?: (data: D, ctx: ToolContext<DB>) => D | Promise<D>
   /** How often a live view is read again, in seconds. Default 30. */
   refreshSeconds?: number
+  /**
+   * Whether showing this view answers the question. Default true: a reply that shows it may end without words. Set
+   * `false` for a view that only supports the answer (an illustration, a photo kept beside the words): it is drawn the
+   * same, but if the model ends with no words and nothing that answers was shown, it is still asked to answer in words.
+   */
+  answers?: boolean
 }
 
 export function defineView<D>(view: TeovoView<D>): TeovoView<D> {
