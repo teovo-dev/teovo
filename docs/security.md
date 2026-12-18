@@ -35,7 +35,10 @@ Report a problem privately: see [SECURITY.md](../SECURITY.md).
   that loads, and the panel checks it again and draws nothing when it fails. Its actions are the panel's chips outside
   the frame, which only put a sentence in the message box; changes still go through cards. At most 2 drawings and
   30 000 characters per reply. Each frame says "Drawn by the assistant", and "after reading outside text" when the
-  reply did (`html-view.test.ts`, `html.test.tsx`).
+  reply did (`html-view.test.ts`, `html.test.tsx`). Full screen draws it again in the same sandbox. Saved as a web
+  page, the drawing is checked again and keeps its content policy and no script, so opened from a disk it still loads
+  and runs nothing. Printed (Save as PDF), it goes into a hidden frame sandboxed without `allow-scripts`
+  (`allow-same-origin allow-modals` only let the panel call its print), with the same policy (`frame.test.tsx`).
 - **Buttons and links open only the app's own screens.** Every path handed to `onAction` as `navigate` (read tools'
   `links`, help pages' `path`, a card's after-confirm `link`, action tools' and `open_screen`'s buttons) must pass
   `isAppPath`: one leading `/`, no backslash, control character or whitespace, and the same origin when read against a
@@ -270,6 +273,7 @@ every time.
 | Follow-ups the model wrote after outside text are never sent as the person's own: a tap only fills the box | Yes (`structured.test.ts`, `panel.test.tsx`) |
 | A live view is read again only as its person, in their own conversation, and must keep its shape | Yes (`structured.test.ts`) |
 | A report opens only for its person; its text is Markdown drawn without HTML, with the reply's link rules; its CSV can't run formulas in a spreadsheet | Yes (`reports.test.ts`) |
+| A table or chart copied for a spreadsheet can't run formulas either; a chart saved as SVG keeps only what is drawn (no handlers, no links); a drawing saved or printed keeps its content policy and runs no script; the full-screen viewer draws only what the chat already shows | Yes (`frame.test.tsx`) |
 | A table or chart saved as CSV can't run formulas in a spreadsheet; the page for Save as PDF is written as text, never as HTML, so a cell holding markup is shown, not run; the picture of a reply is a copy of what the panel already drew (its elements with their styles, fonts and pictures written in), drawn as an SVG image, which runs no script and loads nothing (where it can't be copied, as with a drawing in a frame, it is drawn from the reply's pieces as text); all three are made in the browser and sent nowhere | Yes (`share.test.tsx`) |
 | A picture or document added to a running reply counts as outside text for the rest of it, and a document reaches the model only as its fenced text, never as the file | Yes (`join.test.ts`) |
 | Outside text can't close its fence early, even if it knew the marker | Yes |

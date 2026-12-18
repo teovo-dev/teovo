@@ -51,11 +51,18 @@ export const HTML_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 
 /** A colour from the panel's theme, only if it is a plain colour (it goes into the frame's style). */
 const colour = (v: string) => (/^[#(),.%\w\s-]{1,60}$/.test(v.trim()) ? v.trim() : '')
 
-/** The frame's whole document: Teovo's policy first, the panel's colours, then the model's markup. */
-export function htmlDocument(html: string, theme: Record<string, string> = {}): string {
+const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/**
+ * The frame's whole document: Teovo's policy first, the panel's colours, then the model's markup. The same document
+ * is the saved web page (its policy goes with it, so opened from a disk it still loads and runs nothing); `title`
+ * names it.
+ */
+export function htmlDocument(html: string, theme: Record<string, string> = {}, title?: string): string {
   const vars = Object.entries(theme).map(([k, v]) => (colour(v) ? `--tv-${k}:${colour(v)};` : '')).join('')
   return '<!doctype html><html><head><meta charset="utf-8">' +
     `<meta http-equiv="Content-Security-Policy" content="${HTML_CSP}">` +
+    (title ? `<title>${escapeText(title.slice(0, 200))}</title>` : '') +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     `<style>:root{color-scheme:light dark;--tv-fg:#1f2328;--tv-muted:#6b7280;--tv-bg:#fff;--tv-border:#e5e7eb;--tv-accent:#b4532a;${vars}}` +
     'html,body{margin:0}body{padding:8px;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--tv-fg);background:var(--tv-bg);overflow-wrap:break-word}' +
@@ -64,7 +71,7 @@ export function htmlDocument(html: string, theme: Record<string, string> = {}): 
 
 const THEME = ['fg', 'muted', 'bg', 'border', 'accent'] as const
 
-export function Html({ part, current, ask }: ViewProps<HtmlData>) {
+export function Html({ part, current, ask, expanded }: ViewProps<HtmlData>) {
   const d = part.data
   const box = useRef<HTMLDivElement>(null)
   // Read the panel's colours first and only then make the frame, so it loads once (a frame whose document is
@@ -78,12 +85,12 @@ export function Html({ part, current, ask }: ViewProps<HtmlData>) {
   const ok = d && typeof d.title === 'string' && safeMarkup(d.html)
   const height = typeof d?.height === 'number' ? Math.min(Math.max(d.height, 120), 800) : 360
   return (
-    <div className="tv-html" ref={box}>
+    <div className={`tv-html${expanded ? ' tv-html-expanded' : ''}`} ref={box}>
       {ok ? (
         <>
           {d.title ? <div className="tv-html-title">{d.title}</div> : null}
           {theme ? <iframe className="tv-html-frame" title={`${d.title}: ${d.summary ?? ''}`} sandbox="" referrerPolicy="no-referrer"
-            srcDoc={htmlDocument(d.html, theme)} style={{ height }} /> : <div className="tv-html-frame" style={{ height }} aria-hidden="true" />}
+            srcDoc={htmlDocument(d.html, theme)} style={expanded ? undefined : { height }} /> : <div className="tv-html-frame" style={expanded ? undefined : { height }} aria-hidden="true" />}
           <div className="tv-html-note">{part.outside ? 'Drawn by the assistant after reading outside text' : 'Drawn by the assistant'}</div>
           {d.actions?.length && current ? (
             <div className="tv-html-actions">

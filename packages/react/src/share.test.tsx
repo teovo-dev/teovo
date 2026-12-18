@@ -2,7 +2,7 @@
 // Share and download: the CSV, the blocks a picture and a printed page are made of, and the buttons in the panel.
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
 import { builtinViews, createAssistant, memoryStorage } from '@teovo/server'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MockLanguageModelV4 } from 'ai/test'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -266,26 +266,29 @@ describe('in the panel', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download) })
     mount([call('show_table', table), say('Two are unpaid.')])
     await ask('unpaid?')
-    await userEvent.click(await screen.findByRole('button', { name: 'Download Unpaid as CSV' }))
+    await userEvent.click(within(await screen.findByRole('toolbar', { name: 'Unpaid' })).getByRole('button', { name: 'Download' }))
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['CSV, for a spreadsheet', 'Copy as a table', 'Picture (PNG)', 'Print or save as PDF'])
+    await userEvent.click(screen.getByRole('menuitem', { name: 'CSV, for a spreadsheet' }))
     expect(names).toEqual(['Unpaid.csv'])
     expect(made[0]!.type).toBe('text/csv;charset=utf-8')
     expect(new Uint8Array(await made[0]!.arrayBuffer()).slice(0, 3)).toEqual(new Uint8Array([0xef, 0xbb, 0xbf]))   // so Excel reads ₹ and other scripts
     expect(await made[0]!.text()).toContain("Customer,Due\r\nAsha,900\r\n'=cmd,50")
-    expect(screen.getByRole('button', { name: 'Save Unpaid as PDF' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Save as a picture' })).toBeTruthy()
   })
 
-  it('offers nothing to export under choices, and no buttons at all with share off', async () => {
+  it('offers nothing to export or open on choices, and no Download at all with share off', async () => {
     mount([call('show_choices', { question: 'Which Riya?', options: [{ label: 'Riya Sharma' }, { label: 'Riya K' }] }), say('Pick one.')])
     await ask('riya?')
     await screen.findByRole('group', { name: 'Which Riya?' })
-    expect(document.querySelector('.tv-view-export')).toBeNull()
+    await screen.findByText('Pick one.')
+    expect(document.querySelector('.tv-frame')).toBeNull()
     cleanup()
     mount([call('show_table', table), say('Two are unpaid.')], { share: false })
     await ask('unpaid?')
     await screen.findByText('Asha')
     await screen.findByText('Two are unpaid.')
-    expect(document.querySelector('.tv-view-export')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Download/ })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Full screen: Unpaid' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Save as a picture' })).toBeNull()
   })
 
