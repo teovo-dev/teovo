@@ -233,6 +233,10 @@ export function AssistantProvider(props: AssistantProviderProps) {
   const [startThread] = useState(() => props.threadId ?? (threadKey ? store.get('local', threadKey) ?? undefined : undefined))
   const [threadId, setThreadId] = useState(startThread)
   const thread = useRef(startThread)
+  // Bumped by every send, new chat and open: a conversation that arrives from the server after any of them is stale.
+  // A question sent while a remembered conversation was still loading (a link that asks one, /?q=…) was stopped, and
+  // its answer's tool results marked as seen, when that conversation landed on top of it.
+  const epoch = useRef(0)
   // Open at the start unless the app said no or the person closed it in this tab.
   const [opened, setOpenState] = useState(() => { const v = store.get('session', 'teovo:open'); return { open: v === null ? props.defaultOpen !== false : v === '1', byDefault: v === null && props.defaultOpen === undefined } })
   const open = opened.open
@@ -286,6 +290,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [keyFor])
   // Only the new message goes up: the server keeps the history and checks it belongs to this person.
   const bodyFor = (messages: TeovoMessage[]) => {
+    epoch.current++   // a conversation still loading must not replace what is being sent now
     const out = isLeftOut()
     const pg = out ? undefined : page.current
     // A screen the user left out tells the assistant nothing, its browser tools included.
@@ -490,8 +495,10 @@ export function AssistantProvider(props: AssistantProviderProps) {
   useEffect(() => { handResults.current(chat.messages) }, [chat.messages])
 
   const openThread = useCallback(async (id: string) => {
+    const mine = ++epoch.current
     const res = await request(`/threads/${encodeURIComponent(id)}`)
     const body = (await res.json().catch(() => ({}))) as { messages?: TeovoMessage[]; running?: string; error?: string }
+    if (epoch.current !== mine) return   // something was sent, or another conversation opened, while this one loaded
     if (!res.ok || !body.messages) throw new Error(body.error ?? 'That conversation could not be opened.')
     chat.stop()
     thread.current = id
@@ -590,6 +597,7 @@ export function AssistantProvider(props: AssistantProviderProps) {
   }, [chat, policy.longRuns, request])
 
   const newChat = useCallback(() => {
+    epoch.current++
     chat.stop()
     thread.current = undefined
     setThreadId(undefined)

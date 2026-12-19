@@ -39,6 +39,32 @@ function Screen({ path, title = 'Orders' }: { path: string; title?: string }) { 
 
 afterEach(() => { cleanup(); localStorage.clear(); sessionStorage.clear() })
 
+describe('a remembered conversation still loading', () => {
+  it('does not stop or replace a question sent before it arrives (a link that asks one)', async () => {
+    const { fetch, chats } = server([say('First.'), say('Second.')])
+    const first = mount({ fetch })
+    await ask('one')
+    await screen.findByText('First.')
+    first.unmount()
+    // Reopened: the remembered conversation loads slowly, and a question is sent meanwhile.
+    let release!: () => void
+    const held = new Promise<void>((r) => { release = r })
+    const slow = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (/\/threads\/[^/]+$/.test(String(input))) await held
+      return fetch(input, init)
+    }) as typeof globalThis.fetch
+    mount({ fetch: slow })
+    await ask('two')
+    await screen.findByText('Second.')
+    release()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(screen.getByText('Second.')).toBeTruthy()
+    expect(screen.queryByText('First.')).toBeNull()
+    expect(screen.queryByText(/Stopped/)).toBeNull()
+    expect(chats().length).toBe(2)
+  })
+})
+
 describe('UI-1: only paths inside the app reach onAction', () => {
   it('isAppPath refuses what a browser reads as another site', () => {
     for (const p of ['/', '/orders/142?unpaid=yes', '/help#refunds']) expect(isAppPath(p), p).toBe(true)
