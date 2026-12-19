@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.22
+
+### Fixed
+
+- **A question sent while a remembered conversation is still loading** (an app that opens on a question from its
+  address, `/?q=…`, right after a reload) is no longer stopped and replaced when that conversation arrives. The
+  conversation that loaded late is dropped, so the reply goes on streaming and its tool results still reach
+  `onToolResult`; before, they were marked as seen and never played. Opening a conversation is dropped the same way
+  after a new chat or another open.
+- **Chat:** the user's own bubble shows its text selection, and tooltips are no longer cut off.
+
 ## 0.2.21
 
 ### Added
