@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.23
+
+### Fixed
+
+- **Chat:** a slow scroll up from the end of a conversation is no longer pulled back down. The panel went to the end
+  each time it rendered while the person was within 40px of it; now any scroll up stops that, and coming back near the
+  end follows new text again.
+
 ## 0.2.22
 
 ### Fixed
