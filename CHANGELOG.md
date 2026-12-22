@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.23
+
+### Fixed
+
+- **A model that stalls is not waited on again in the same reply.** Each step of a reply (after each round of tool
+  calls) began at the first model again, so a model that stayed silent past `timeouts.firstChunkMs` cost that wait once
+  more at every step, and a long reply with several rounds of tools ran past `totalMs` and was stopped. Once a model
+  stalls, the rest of that reply goes straight to the model that answered.
+
 ## 0.2.22
 
 ### Fixed
