@@ -11,12 +11,12 @@
     "chat": "tsx try.ts"
   },
   "dependencies": {
-    "@ai-sdk/google": "4.0.134",
+    "@ai-sdk/google": "4.0.139",
     "@teovo/cloud": "^0.2.22",
     "@teovo/db": "^0.2.22",
     "@teovo/react": "^0.2.22",
     "@teovo/server": "^0.2.22",
-    "ai": "7.1.2",
+    "ai": "7.1.5",
     "pg": "^8.23.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -25,7 +25,7 @@
   "devDependencies": {
     "@types/pg": "^8.23.1",
     "@vitejs/plugin-react": "6.3.1",
-    "tsx": "4.23.15",
-    "vite": "8.4.2"
+    "tsx": "4.23.16",
+    "vite": "8.4.3"
   }
 }

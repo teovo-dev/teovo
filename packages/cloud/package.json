@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "@teovo/server": "^0.2.22",
-    "ai": "^7.1.2"
+    "ai": "^7.1.5"
   },
   "engines": {
     "node": ">=20"
