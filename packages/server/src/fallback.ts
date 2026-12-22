@@ -21,6 +21,10 @@ export class FirstOutputTimeout extends Error {
 export function fallbackModel(models: readonly LanguageModelV4[], canSwitch: () => boolean, onSwitch?: (from: string, error: unknown) => void, firstOutputMs?: number): LanguageModelV4 {
   if (!models.length) throw new Error('At least one model is required')
   const first = models[0]!
+  // A model that stayed silent past the first-output time is not asked again in this reply: each step of a reply
+  // (after each round of tool calls) began at the first model again, and a stalled Gemini cost 30 s more each time,
+  // until a long reply ran past its whole time and was stopped.
+  let from = 0
   return {
     specificationVersion: 'v4',
     provider: first.provider,
@@ -38,8 +42,9 @@ export function fallbackModel(models: readonly LanguageModelV4[], canSwitch: () 
 
     async doStream(options) {
       let last: unknown
-      for (const [i, m] of models.entries()) {
-        if (i > 0 && !canSwitch()) break
+      for (let i = from; i < models.length; i++) {
+        const m = models[i]!
+        if (i > from && !canSwitch()) break
         // This attempt's own signal: the caller's, plus the first-output timer, so a stalled model is cancelled.
         const attempt = new AbortController()
         const onAbort = () => attempt.abort(options.abortSignal?.reason)
@@ -79,6 +84,7 @@ export function fallbackModel(models: readonly LanguageModelV4[], canSwitch: () 
           options.abortSignal?.removeEventListener('abort', onAbort)
           if (options.abortSignal?.aborted) throw e   // the user stopped it: don't try the next model
           last = e
+          if (e instanceof FirstOutputTimeout && i + 1 < models.length && canSwitch()) from = i + 1
           onSwitch?.(m.modelId, e)
         }
       }
