@@ -139,6 +139,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
   const [queued, setQueued] = useState<string | null>(null)
   const log = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)   // at the bottom: keep following new text
+  const lastTop = useRef(0)     // where the messages were scrolled to, to tell a scroll up from a scroll down
   const [away, setAway] = useState(false)   // scrolled well up: offer a way back down
   // Text selected in a reply: a button to ask about it, placed over the selection.
   const [quote, setQuote] = useState<{ text: string; top: number; left: number } | null>(null)
@@ -157,8 +158,18 @@ export function AssistantPanel(props: AssistantPanelProps) {
   useEffect(() => { pinned.current = true }, [lastUser])   // the user just sent something: follow the reply
   useLayoutEffect(() => {
     const el = log.current
-    if (el && pinned.current) el.scrollTop = el.scrollHeight
+    if (el && pinned.current) { el.scrollTop = el.scrollHeight; lastTop.current = el.scrollTop }
   })
+  // Any scroll up stops the following, however small: this runs on every render, so a slow scroll that was still
+  // "near the bottom" was put back each time. Coming back down near the bottom starts it again.
+  function scrolled(el: HTMLElement) {
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (below <= 1) pinned.current = true
+    else if (el.scrollTop < lastTop.current) pinned.current = false
+    else if (el.scrollTop > lastTop.current) pinned.current = below < 40
+    lastTop.current = el.scrollTop
+    setAway(below > 200)
+  }
   // The empty box shows the screen's example questions in turn; Tab takes the one showing.
   const examples = suggestions.examples ?? []
   // Data checks and habits first, the ones this person taps most at the front (counted in this browser).
@@ -299,7 +310,7 @@ export function AssistantPanel(props: AssistantPanelProps) {
   return (
     <section className={`tv-panel ${props.className ?? ''}`} aria-label="Assistant" data-theme={props.theme?.mode} data-tv-blur={props.theme?.blur ? '' : undefined} style={themeStyle(props.theme)}>
       <div ref={log} className="tv-messages" role="log" aria-live="polite" data-count={count}
-        onScroll={(e) => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; setAway(el.scrollHeight - el.scrollTop - el.clientHeight > 200) }}
+        onScroll={(e) => scrolled(e.currentTarget)}
         onMouseUp={pickQuote} onKeyUp={pickQuote} onTouchEnd={() => setTimeout(pickQuote, 50)}>
         {chat.messages.length === 0 && props.welcome ? <div className="tv-welcome">{props.welcome}</div> : null}
         {chat.messages.map((m, i) => {

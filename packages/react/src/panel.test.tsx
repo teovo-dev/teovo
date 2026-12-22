@@ -1678,3 +1678,38 @@ describe('formatText', () => {
     expect(String(writeText.mock.calls[0]?.[0]).trim()).toBe('Two capitals.\nSee the **map**.')
   })
 })
+
+describe('scrolling up from the bottom', () => {
+  // No layout here, so the sizes are given: 1000px of messages in a 300px box, the bottom at 700.
+  async function chatAtBottom() {
+    const s = server([say('A long answer.')])
+    const { rerender } = mount({ fetch: s.fetch })
+    await ask('hi')
+    await screen.findByText('A long answer.')
+    const el = screen.getByRole('log')
+    let top = 700
+    Object.defineProperty(el, 'scrollHeight', { get: () => 1000 })
+    Object.defineProperty(el, 'clientHeight', { get: () => 300 })
+    Object.defineProperty(el, 'scrollTop', { get: () => top, set: (v: number) => { top = Math.min(v, 700) } })
+    const again = () => rerender(<AssistantProvider endpoint="/api/assistant" fetch={s.fetch}><AssistantPanel welcome="Ask about your shop" /></AssistantProvider>)
+    const to = (v: number) => { el.scrollTop = v; fireEvent.scroll(el) }
+    again(); fireEvent.scroll(el)
+    return { el, to, again }
+  }
+
+  it('a small scroll up stays where it is when the app renders again', async () => {
+    const { el, to, again } = await chatAtBottom()
+    to(692); again()
+    expect(el.scrollTop).toBe(692)
+    to(670); again()
+    expect(el.scrollTop).toBe(670)
+  })
+
+  it('back near the bottom, it follows new text again', async () => {
+    const { el, to, again } = await chatAtBottom()
+    to(500); again()
+    expect(el.scrollTop).toBe(500)
+    to(680); again()
+    expect(el.scrollTop).toBe(700)
+  })
+})
