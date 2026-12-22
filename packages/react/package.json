@@ -33,14 +33,14 @@
     "access": "public"
   },
   "dependencies": {
-    "@ai-sdk/react": "^4.0.197",
-    "ai": "^7.1.2"
+    "@ai-sdk/react": "^4.0.202",
+    "ai": "^7.1.6"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
-    "@testing-library/user-event": "^14.6.14",
-    "@types/react": "^19.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "happy-dom": "^21.0.4",
     "react": "^19.3.1",
